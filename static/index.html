@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Expenses · OpenBooks</title>
+  <link rel="icon" href="/book.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" class="symbols">
+    <symbol id="left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M16 3v4M8 3v4M3 10h18"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="disk" viewBox="0 0 24 24"><path d="m2 13 3.9-8a2 2 0 0 1 1.8-1h8.6a2 2 0 0 1 1.8 1l3.9 8"/><rect x="2" y="12" width="20" height="8" rx="2"/><path d="M6 16h.1M10 16h.1"/></symbol>
+    <symbol id="receipt" viewBox="0 0 24 24"><path d="M5 3 8 5l4-2 4 2 3-2v18l-3-2-4 2-4-2-3 2Z M9 10h6M9 14h4"/></symbol>
+    <symbol id="software" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M10 9l-2 2 2 2M14 9l2 2-2 2"/></symbol>
+    <symbol id="meals" viewBox="0 0 24 24"><path d="M3 3v6a4 4 0 0 0 8 0V3M7 3v18M20 21V3c-3 1-5 5-5 11h5"/></symbol>
+    <symbol id="travel" viewBox="0 0 24 24"><path d="m10 9-7-2-1 1 6 5-3 4H2l-1 1 4 1 1 4 1-1v-3l5-4 4 7 1-1-2-9 6-6c2.5-3 .2-5-2.5-3L12 9Z"/></symbol>
+    <symbol id="office" viewBox="0 0 24 24"><path d="M5 16 17 4q3-3 4 0 1 1-1 3L8 19l-5 2ZM15 6l3 3M12 21h9"/></symbol>
+    <symbol id="rent" viewBox="0 0 24 24"><path d="M3 21h18M5 21V4q0-2 2-2h8q2 0 2 2v17M9 7h.2M13 7h.2M9 11h.2M13 11h.2M10 21v-5h3v5"/></symbol>
+    <symbol id="utilities" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7Z"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap topbar">
+      <div class="brand"><img src="/book.svg" alt="" width="36" height="36">OpenBooks</div>
+      <div class="storage">
+        <span id="demo" hidden>Sample data</span>
+        <span class="local"><svg><use href="#disk"/></svg>Stored locally</span>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="toolbar">
+      <h1>Expenses</h1>
+      <div class="period">
+        <button class="icon" id="previous" aria-label="Previous month"><svg><use href="#left"/></svg></button>
+        <button id="choose" aria-haspopup="dialog"><svg><use href="#calendar"/></svg><span id="month"></span></button>
+        <button class="icon" id="next" aria-label="Next month"><svg><use href="#right"/></svg></button>
+      </div>
+      <button id="add" class="primary" disabled><svg><use href="#plus"/></svg>Add expense</button>
+    </div>
+    <div id="load-error" role="alert" hidden>
+      <span></span><button id="retry" class="secondary">Retry</button>
+    </div>
+    <noscript>Enable JavaScript to record and view expenses.</noscript>
+    <div id="report" hidden>
+      <div class="summary">
+        <section class="card monthly">
+          <h2>Total expenses</h2>
+          <div id="total" aria-live="polite"></div>
+          <div id="chart" aria-label="Monthly expense totals" role="group"></div>
+        </section>
+        <section class="card breakdown">
+          <h2>Spending by category</h2>
+          <div class="split">
+            <div class="donut">
+              <svg viewBox="0 0 120 120" id="ring" aria-hidden="true"></svg>
+              <div id="quantity"></div>
+            </div>
+            <ul id="legend"></ul>
+          </div>
+        </section>
+      </div>
+      <section class="card transactions">
+        <h2>Transactions<span id="count"></span></h2>
+        <div id="empty" hidden>
+          <svg><use href="#receipt"/></svg>
+          <h3 id="empty-title"></h3>
+          <p>Add an expense to see your monthly breakdown.</p>
+        </div>
+        <table>
+          <thead><tr><th>Payee</th><th>Payment date</th><th>Category</th><th>Description</th><th>Amount</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </section>
+    </div>
+  </main>
+  <dialog id="picker" aria-label="Select a month">
+    <div class="year-select">
+      <button class="icon" id="prev-year" aria-label="Previous year"><svg><use href="#left"/></svg></button>
+      <strong id="year"></strong>
+      <button class="icon" id="next-year" aria-label="Next year"><svg><use href="#right"/></svg></button>
+    </div>
+    <div id="months"></div>
+  </dialog>
+  <dialog id="entry" aria-labelledby="form-title">
+    <form id="expense-form">
+      <div class="form-heading">
+        <h2 id="form-title">Add expense</h2>
+        <button type="button" class="icon close" aria-label="Close"><svg><use href="#cross"/></svg></button>
+      </div>
+      <label>Payee
+        <input name="payee" required maxlength="100" placeholder="Who did you pay?" autofocus>
+      </label>
+      <div class="pair">
+        <label>Amount (USD)
+          <span class="currency"><span aria-hidden="true">$</span><input name="amount" inputmode="decimal" placeholder="0.00" required></span>
+        </label>
+        <label>Payment date
+          <input type="date" name="paid_on" min="1000-01-01" max="9999-12-31" required>
+        </label>
+      </div>
+      <label>Category
+        <select name="category" required><option value="" disabled selected>Select a category</option></select>
+      </label>
+      <label>Description <span class="optional">(optional)</span>
+        <input name="description" maxlength="200" placeholder="What was this for?">
+      </label>
+      <p id="form-error" role="alert" hidden></p>
+      <footer>
+        <button type="button" class="secondary close">Cancel</button>
+        <button class="primary" id="save">Save expense</button>
+      </footer>
+    </form>
+  </dialog>
+  <div id="notice" role="status"></div>
+</body>
+</html>
