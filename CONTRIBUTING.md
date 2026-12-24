@@ -1,0 +1,53 @@
+# Contributing to OpenBooks
+
+You can help by checking a total, improving a confusing step or submitting a small fix. Start with the [fictional expense walkthrough](README.md#try-correcting-a-25-purchase). You don't need a bank account or an accounting subscription to try it.
+
+## Pick a place to start
+
+| If you… | Try this |
+| --- | --- |
+| Keep the books | Walk through a month with invented purchases. Describe what you'd double-check before trusting the total. |
+| Like finding bugs | Add a payment on December 31 and another on January 1. Switch months, reload the page and check that each amount belongs to just one month. |
+| Write documentation | Follow the setup steps on your computer. Suggest the exact wording that would have saved you a search. |
+| Write code | Read the tests, reproduce a reported problem with fictional data and add a regression test with the fix. |
+
+[Search existing issues](https://github.com/glitchwizard/OpenBooks/issues) before opening a new one. For a **new feature**, describe the problem and wait for the maintainer to agree on the behavior and scope before implementing it. A suggestion is an invitation to discuss the work.
+
+## Give us a reproducible example
+
+[Open an issue](https://github.com/glitchwizard/OpenBooks/issues/new) with one problem, the steps to reproduce it, the result you expected and what happened instead. Include your operating system, browser and Python version for setup problems.
+
+For example, a useful test case for a month boundary would read like this.
+
+> I entered a fictional $10 payment on December 31 and a $4 payment on January 1. I expect December to increase by $10 and January by $4. Changing the January category should leave both monthly totals alone.
+
+This describes expected behavior. If you see something else, include the actual totals from your fictional example.
+
+**GitHub is public.** Keep financial records, customer and vendor details, receipts, bank exports, database files and login information out of issues and pull requests. Recreate the problem with made-up data. Keep screenshots, recordings and test output out of commits.
+
+## Run it locally
+
+Fork the repository, clone your fork and open the project directory. Use Python 3.10 or newer with SQLite and a recent browser. The server and tests use the Python standard library.
+
+```sh
+python3 -m unittest discover -s tests -v
+python3 openbooks.py --demo --port 8766
+```
+
+Open [the demo](http://127.0.0.1:8766) and check for **Sample data**. The tests use temporary databases and a local server on an available port. The interactive demo keeps changes. For a clean run, point `OPENBOOKS_DATA_DIR` to a new empty folder before starting the demo. Leave existing databases intact.
+
+## Find the right file
+
+| File | Responsibility |
+| --- | --- |
+| [openbooks.py](openbooks.py) | Local server, input validation, SQLite storage and monthly totals in integer cents |
+| [sample.py](sample.py) | Fictional expenses for the demo |
+| [static/index.html](static/index.html) and [static/styles.css](static/styles.css) | Page structure, forms and layout |
+| [static/app.js](static/app.js) | Month selection, category totals, charts and saving changes |
+| [tests/test_openbooks.py](tests/test_openbooks.py) | Storage, validation and local server tests |
+
+## Send a pull request
+
+Keep the change focused. Link the related issue, explain what changed for someone using the app and give reviewers steps with expected results. Say which checks you ran and where you still need help testing. For a money calculation, give the exact expected amount in cents. For a documentation change, follow the revised instructions once before submitting.
+
+A human maintainer reviews and merges changes. OpenBooks uses the [MIT license](LICENSE.md).
