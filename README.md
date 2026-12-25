@@ -2,7 +2,7 @@
 
 **Keep your books on your own computer, without a subscription.** Track spending, match receipts and bank entries, reconcile statements and turn billable time into invoices. OpenBooks runs in your browser and keeps the records in a local SQLite file.
 
-[Try the demo](#try-the-demo) · [Bank review](#bank-review) · [Walk through a month](docs/walkthrough.md) · [Rehearse a switch](docs/switching.md) · [Your data](#your-data) · [Contribute](CONTRIBUTING.md) · [MIT license](LICENSE.md)
+[Try the demo](#try-the-demo) · [Bank review](#bank-review) · [Explore history](docs/history.md) · [Walk through a month](docs/walkthrough.md) · [Rehearse a switch](docs/switching.md) · [Your data](#your-data) · [Contribute](CONTRIBUTING.md) · [MIT license](LICENSE.md)
 
 ![Example of correcting a $25 purchase. Office supplies falls by $25, Software rises by $25 and the monthly total stays at $4,138.14.](docs/expense-example.svg)
 
@@ -61,7 +61,7 @@ Open **Bank review** in the demo. Four fictional bank entries are waiting. Watch
 | $500 out of Checking and $500 into Savings | Review either side and confirm the transfer. Both entries move to **Reviewed** together. | $0 |
 | $18.75 at Oak Street Cafe | Choose **Create a new expense**, select **Meals** and confirm. | +$18.75 |
 
-Choose **Leave pending** if you aren't sure. Suggestions start with the exact date and amount. **Search within 7 days** widens the dates for purchases, transfers and individual payments. Compare the references and dates before choosing one. A transfer also needs the opposite sign in the other account. Confirming a match associates an existing expense with the selected bank account. No decisions happen automatically.
+Choose **Leave pending** if you aren't sure. Suggestions start with the exact date and amount. **Search within 7 days** widens the dates for purchases, transfers and individual payments. Compare the references and dates before choosing one. A transfer also needs the opposite sign in the other account. Confirming a match associates an existing expense with the selected bank account. A new demo waits for your decisions. If you enable automatic posting in Rules, qualifying new imports with stable bank IDs can post immediately.
 
 **Reviewed → Undo** releases an existing expense without changing it. Undoing a transfer returns both entries to review. Undoing a newly created expense asks for confirmation and removes that expense, including later category changes. Unlink any attached receipt first. Reopen the relevant statement before changing a cleared entry.
 
@@ -75,11 +75,21 @@ date,description,amount,id
 2026-05-02,"Paper, ink and pens",-19.95,example-2
 ```
 
-- Use the column names above. The `id` column is optional. Dates use `YYYY-MM-DD`. Money out is negative and money in is positive. Use plain dollar amounts with at most two decimal places. Files must be UTF-8, up to 1,000 transactions and 256 KB.
+- Use the column names above. The `id` and `bank_text` columns are optional. Keep original bank text distinct from the displayed description. Dates use `YYYY-MM-DD`. Money out is negative and money in is positive. Use plain dollar amounts with at most two decimal places. Files must be UTF-8, up to 1,000 transactions and 256 KB.
 - Use a stable, unique bank transaction ID when available. OpenBooks skips known IDs for the same account. Conflicting details or a malformed row stop the entire import.
 - Without IDs, reimporting the same batch in a different order still adds nothing. Different batches can overlap. OpenBooks keeps repeated rows for review because two identical purchases can be real. Check flagged rows before creating expenses.
 - Check the account code before importing. Imported rows persist locally and there is no batch removal. Card charges are negative. Repayments on the card and merchant refunds are positive. Review credits individually before recording income, owner funding or a refund.
 - For a second bank or a card, open **Books → Accounts** and [map a stable code](docs/switching.md#map-the-accounts). To start with existing balances, use empty books and verify the prior close **before** importing bank activity.
+
+### Try a rule safely
+
+In **Rules → + Bank rule**, give a Checking rule priority 10, select money in, and test whether the description contains `interest earned`. Choose income and the Interest account. Leave automatic posting unchecked. Import a fictional $6 credit with that description and a stable ID. Check the suggestion in **Bank review** before recording anything.
+
+Lower numbers run first. Exact and contains conditions ignore case. A bank text condition needs the original `bank_text` field. Choose the destination separately. A description that mentions a transfer might describe a movement in owner equity. A true transfer needs an opposite entry in the specified second account.
+
+Automatic posting requires a separate opt-in for each rule. Edits leave old imports alone. Overlapping rules, possible matches, duplicate candidates, missing bank IDs and dates covered by a completed statement stay in review. A unique transfer counterpart can arrive later. Find the rule on the reviewed entry and inspect **Activity** for changes. Undoing a decision keeps its history. Category suggestions still require confirmation.
+
+**Developers** can [simulate a local connection](docs/switching.md#simulate-a-bank-update) without a provider or credentials.
 
 ## What works today
 
@@ -89,10 +99,12 @@ OpenBooks is an early, single-user bookkeeping app for small businesses. The goa
 | --- | --- |
 | Record a payee, payment date, amount, category and optional description | Each payment uses US dollars and one expense account. Start with 12 categories or add your own. |
 | Correct the category directly in the transaction list | Only the category is editable. Manual expenses cannot be deleted. |
-| Match imported rows and link transfers | One bank row per side. Search up to seven days from the posting date. Each match needs confirmation. |
+| Match imported rows and link transfers | One bank row per side. Search up to seven days from the posting date. Invoice and purchase matches need confirmation. A transfer rule can pair a unique counterpart. |
 | Link a receipt to a purchase | Enter the details manually. One receipt per expense. Optional PDF, JPEG or PNG up to 5 MB. |
 | Suggest a category for repeating purchases | Rules match an exact debit description in one account. You confirm each new expense. |
-| Reconcile a statement | Verify the dates, row count and gross totals independently. Only the latest statement in each account can be reopened. |
+| Inspect earlier records and compare a restored copy | [History](docs/history.md) accepts prepared JSON. Its register stays separate from the current journal. |
+| Trace local changes | Activity begins when tracking is installed. Manual identifies an action in this single-user app. It cannot identify the person at the keyboard. |
+| Reconcile a statement | Verify the dates, row count and gross totals independently. Only the latest statement in each account can be reopened. Its earlier report stays available. |
 | Compare months and trace spending by category | Expenses shows gross purchases. Reports subtracts recorded refunds. Neither counts transfers or customer payments. |
 | Invoice time and record partial payments | Each invoice groups time for one customer. A deposit can match one payment for the full amount. |
 | Bring forward open invoices and view aging | Enter prior payments and due dates separately. Review missing due dates and disputes. |
@@ -101,7 +113,7 @@ OpenBooks is an early, single-user bookkeeping app for small businesses. The goa
 
 **Considering a switch?** [Preserve a readable archive](docs/archive.md) and [try a fictional month](docs/switching.md). The example follows a prior check, a card refund, a transfer and a customer payment through three statements and a restored copy. Compare your own books privately before relying on the results.
 
-OpenBooks runs independently of QuickBooks. It has no bank feed or company sync. It cannot send invoices, process payments, match grouped payouts, file taxes or produce accrual reports.
+OpenBooks runs independently of QuickBooks. It has no live bank feed or company sync. It cannot send invoices, process payments, match grouped payouts, file taxes or produce accrual reports.
 
 ## Your data
 
