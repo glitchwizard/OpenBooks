@@ -2,7 +2,7 @@
 
 **Keep your books on your own computer, without a subscription.** Track spending, match receipts and bank entries, reconcile statements and turn billable time into invoices. OpenBooks runs in your browser and keeps the records in a local SQLite file.
 
-[Try the demo](#try-the-demo) · [Bank review](#bank-review) · [Walk through a month](docs/walkthrough.md) · [Your data](#your-data) · [Contribute](CONTRIBUTING.md) · [MIT license](LICENSE.md)
+[Try the demo](#try-the-demo) · [Bank review](#bank-review) · [Walk through a month](docs/walkthrough.md) · [Rehearse a switch](docs/switching.md) · [Your data](#your-data) · [Contribute](CONTRIBUTING.md) · [MIT license](LICENSE.md)
 
 ![Example of correcting a $25 purchase. Office supplies falls by $25, Software rises by $25 and the monthly total stays at $4,138.14.](docs/expense-example.svg)
 
@@ -61,13 +61,13 @@ Open **Bank review** in the demo. Four fictional bank entries are waiting. Watch
 | $500 out of Checking and $500 into Savings | Review either side and confirm the transfer. Both entries move to **Reviewed** together. | $0 |
 | $18.75 at Oak Street Cafe | Choose **Create a new expense**, select **Meals** and confirm. | +$18.75 |
 
-Choose **Leave pending** if you aren't sure. Suggestions use the exact date and amount. A transfer also needs the opposite sign in the other account. Confirming a match associates an existing expense with the selected bank account. No decisions happen automatically.
+Choose **Leave pending** if you aren't sure. Suggestions start with the exact date and amount. **Search within 7 days** widens the dates for purchases, transfers and individual payments. Compare the references and dates before choosing one. A transfer also needs the opposite sign in the other account. Confirming a match associates an existing expense with the selected bank account. No decisions happen automatically.
 
 **Reviewed → Undo** releases an existing expense without changing it. Undoing a transfer returns both entries to review. Undoing a newly created expense asks for confirmation and removes that expense, including later category changes. Unlink any attached receipt first. Reopen the relevant statement before changing a cleared entry.
 
 ### Import a file
 
-Choose **Import CSV**, select Checking or Savings, then choose a file or paste its contents. Try the following fictional example in the demo.
+Choose **Import CSV**, select an active bank or card account, then choose a file or paste its contents. Try the following fictional example in the demo.
 
 ```csv
 date,description,amount,id
@@ -78,7 +78,8 @@ date,description,amount,id
 - Use the column names above. The `id` column is optional. Dates use `YYYY-MM-DD`. Money out is negative and money in is positive. Use plain dollar amounts with at most two decimal places. Files must be UTF-8, up to 1,000 transactions and 256 KB.
 - Use a stable, unique bank transaction ID when available. OpenBooks skips known IDs for the same account. Conflicting details or a malformed row stop the entire import.
 - Without IDs, reimporting the same batch in a different order still adds nothing. Different batches can overlap. OpenBooks keeps repeated rows for review because two identical purchases can be real. Check flagged rows before creating expenses.
-- Each account label represents one account. Check the label before importing. Imported rows persist locally and there is no batch removal. Credits can match a transfer or a recorded invoice payment. Other credits stay pending.
+- Check the account code before importing. Imported rows persist locally and there is no batch removal. Card charges are negative. Repayments on the card and merchant refunds are positive. Review credits individually before recording income, owner funding or a refund.
+- For a second bank or a card, open **Books → Accounts** and [map a stable code](docs/switching.md#map-the-accounts). To start with existing balances, use empty books and verify the prior close **before** importing bank activity.
 
 ## What works today
 
@@ -86,16 +87,21 @@ OpenBooks is an early, single-user bookkeeping app for small businesses. The goa
 
 | You can | Current limits |
 | --- | --- |
-| Record a payee, payment date, amount, category and optional description | Each payment uses US dollars and one of 12 fixed categories. |
+| Record a payee, payment date, amount, category and optional description | Each payment uses US dollars and one expense account. Start with 12 categories or add your own. |
 | Correct the category directly in the transaction list | Only the category is editable. Manual expenses cannot be deleted. |
-| Match imported rows and link transfers | One checking account and one savings account. A posting date that differs from the payment date prevents a match. |
+| Match imported rows and link transfers | One bank row per side. Search up to seven days from the posting date. Each match needs confirmation. |
 | Link a receipt to a purchase | Enter the details manually. One receipt per expense. Optional PDF, JPEG or PNG up to 5 MB. |
 | Suggest a category for repeating purchases | Rules match an exact debit description in one account. You confirm each new expense. |
-| Reconcile a statement | Select reviewed entries and finish at zero difference. Only the latest statement for each account can be reopened. |
-| Compare months and trace spending by category | Reports include paid expenses in a selected date range. They exclude transfers and customer payments. |
-| Invoice time and record partial payments | Each invoice groups unbilled minutes for one customer. A deposit matches one payment of the same date and amount. |
+| Reconcile a statement | Verify the dates, row count and gross totals independently. Only the latest statement in each account can be reopened. |
+| Compare months and trace spending by category | Expenses shows gross purchases. Reports subtracts recorded refunds. Neither counts transfers or customer payments. |
+| Invoice time and record partial payments | Each invoice groups time for one customer. A deposit can match one payment for the full amount. |
+| Bring forward open invoices and view aging | Enter prior payments and due dates separately. Review missing due dates and disputes. |
+| Map accounts and enter verified opening balances | Start in empty books. Prepare the account and balance files manually. Keep the original records. |
+| Inspect a balanced journal and export cash-basis reports | Calendar year, USD, supported entries only. Compare every account to independent records. |
 
-OpenBooks has no live bank connection. It does not send invoices, process payments, file taxes or produce full financial statements. It runs independently of QuickBooks and never connects to your company file.
+**Considering a switch?** [Preserve a readable archive](docs/archive.md) and [try a fictional month](docs/switching.md). The example follows a prior check, a card refund, a transfer and a customer payment through three statements and a restored copy. Compare your own books privately before relying on the results.
+
+OpenBooks runs independently of QuickBooks. It has no bank feed or company sync. It cannot send invoices, process payments, match grouped payouts, file taxes or produce accrual reports.
 
 ## Your data
 
@@ -110,7 +116,7 @@ python3 openbooks.py
 | Personal | `~/.local/share/openbooks/expenses.sqlite3` |
 | Demo | `~/.local/share/openbooks/demo.sqlite3` |
 
-`~` means your home folder. Set `OPENBOOKS_DATA_DIR` before starting the app to choose a different folder. Receipt attachments are stored inside the database. Stop the server and copy the file somewhere private before upgrading. When you start the new version it adds missing tables and columns and keeps existing records. Refresh any open tabs after upgrading.
+`~` means your home folder. Set `OPENBOOKS_DATA_DIR` before starting the app to choose a different folder. Receipt attachments are stored inside the database. Stop the server and copy the file somewhere private before upgrading. On first start the app upgrades the database and creates journal entries for existing activity. Review **Books → Accounts → Review funding** for purchases with no funding account. A statement opening alone does not create a ledger balance. Refresh open tabs after upgrading.
 
 **Keep the server on a trusted computer.** It listens on the local loopback address. There is no sign-in or application-level database encryption. Keep the port private and use fictional records when sharing examples.
 

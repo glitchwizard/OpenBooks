@@ -23,7 +23,7 @@ You can help without running the app. Think of a transaction you would want to d
 | What appeared in the records | My bank lists both $12 charges on Tuesday. I already recorded Monday’s lunch from a receipt. |
 | What you expect | I spent $24. I want to keep both lunches and avoid counting Monday’s twice. |
 
-OpenBooks currently suggests matches only when the date and amount agree. If you’ve tried your example, include what the app showed. Leave out bank files, receipts, screenshots of live accounts and customer information.
+In Bank review, try the exact date first and then **Search within 7 days**. Check which of the two purchases remains unmatched. If you’ve tried your example, include what the app showed. Leave out bank files, receipts, screenshots of live accounts and customer information.
 
 ## Give us a reproducible example
 
@@ -53,6 +53,10 @@ Open [the demo](http://127.0.0.1:8766) and check for **Sample data**. The tests 
 | File | Responsibility |
 | --- | --- |
 | [openbooks.py](openbooks.py) and [expenses.py](expenses.py) | Local server, expense validation, SQLite storage and monthly totals in integer cents |
+| [chart.py](chart.py), [opening.py](opening.py) and [ledger.py](ledger.py) | Account identity, opening checks, balanced entries, reversals and cash-basis reports |
+| [archive_check.py](archive_check.py) | Offline inventory and independent copy checks |
+| [static/books.js](static/books.js) | Mapping, journal, opening, aging, financial statements and CSV export |
+| [tests/test_books.py](tests/test_books.py) and [tests/test_archive.py](tests/test_archive.py) | Period boundaries, file overlap, balanced reports and restore checks |
 | [bank.py](bank.py) | Bank file validation, match candidates and reversible review decisions |
 | [receipts.py](receipts.py) | Receipt files, purchase links and category rules |
 | [statements.py](statements.py) | Reconciliation and spending by date range |

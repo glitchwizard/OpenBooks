@@ -55,7 +55,7 @@ In **Reconcile**, choose Checking and today’s date. Enter an opening balance o
 | Willow Studio payment | +$50.00 |
 | **Net change** | **−$513.75** |
 
-Try an ending balance of `486.24`. The difference is one cent and finishing is disabled. Correct it to `486.25`, choose **Finish statement** and confirm with **Finish**. The next statement starts at that closing balance. Unchecked entries carry forward.
+Try an ending balance of `486.24`. The difference is one cent and finishing is disabled. Correct it to `486.25`, choose **Finish statement** and confirm with **Finish**. The next statement starts at that closing balance. Unchecked entries carry forward. With the four optional statement checks blank, history shows **Statement coverage unverified**. This exercise only checks the arithmetic. The [switching example](switching.md) uses a source count and gross totals.
 
 Only reviewed bank entries dated on or before the end date are selectable. A cleared entry is locked. To correct a past decision, reopen statements in reverse order for the affected account. For a transfer, check both accounts.
 
