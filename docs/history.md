@@ -42,7 +42,8 @@ Use ISO dates such as `2024-02-01`. Monetary fields and hourly rates are integer
 | `entry` | `date`, `kind`, `description`, optional `party` and a balanced list of `postings` with `account` and `cents`. Link the two postings of a transfer across dates through an account for money in transit. |
 | `bank` | `date`, `account`, `cents` and `status`. Matched and posted rows require `entry`. Pending and excluded rows stay separate. Preserve `rule` when known. Use lowercase status values. |
 | `rule` | `name`, `account`, `destination`, `priority`, `direction`, `field`, `operator`, `pattern`, `kind`, `memo`, `enabled` and `auto`. Archived rules are inert. Unsupported conditions are for review. |
-| `receipt`, `attachment` | `date`, `filename` and original `file` as base64 data without a URL prefix. Up to 5 MB per PDF, JPEG or PNG. A receipt can carry `party` and `cents`. Use status `pending` or `reviewed` with an `entry` for reviewed items. Use `links` for other attachments. Missing originals are flagged. |
+| `receipt`, `attachment` | `date`, `filename` and original `file` as base64 data without a URL prefix. Up to 5 MB per PDF, JPEG or PNG. A receipt can carry `party` and `cents`. Use status `pending` or `reviewed` with an `entry` for reviewed items. Use `links` for other attachments. Missing originals are flagged. A pending receipt may omit the date, amount and vendor. Supply a vendor name in `vendor` or a vendor ID in `party`. |
+| `bill` | Use status `pending`. Preserve the original `reference`, `source`, `vendor` or vendor ID in `party`, `category`, `date`, `due`, `cents`, `filename` and `file` where available. The same file limits apply. |
 | `statement` | `account`, `start`, closing `date`, signed `opening` and `closing`, status `effective`, `superseded` or `unavailable`, and separate arrays of `cleared` and `outstanding` bank IDs. Keep missing detail explicit. |
 | `activity` | `date`, `action`, original `time` as an ISO timestamp, `actor`, `links` and available `changes`. Missing actor or time remains unknown. |
 | `time` | `customer`, `date`, `description`, `minutes`, hourly `rate`, `cents` and status `unbilled` or `billed`. Billed work requires `invoice` and its matching line. |
@@ -51,6 +52,33 @@ Use ISO dates such as `2024-02-01`. Monetary fields and hourly rates are integer
 | `deposit` | `date`, `cents`, `bank` when available and status pending, deposited, cleared or unknown. Grouped or net settlements need independent review. |
 
 To bill work that has never been invoiced, inspect an unbilled time record and select **Restore unbilled time**. This creates one editable time entry in Invoices. It preserves the customer ID in the label. It never sends an invoice. Repeating the import cannot restore that work a second time. Check the original before restoring it. A later change to its source record requires review outside this workflow.
+
+## Correct a pending receipt
+
+Start with **Receipts → Add receipt**. Attach a PDF, JPEG or PNG up to 5 MB or enter the details you have. Leave uncertain values blank. For a pending receipt already in **History**, open its record and choose **Copy for receipt review**. This copies the available document and proposed fields once. Changes in Receipts leave the source version intact.
+
+1. In a fresh demo, enter a $19 purchase dated January 11, 2024. Add a receipt with the same vendor and amount but a proposed payment date of January 12.
+2. Choose **Review**. Inspect the original when available. If your browser cannot preview a PDF, use the download link. Change the date to January 11 and choose **Save corrections**. The matching purchase should appear. Corrections never change spending.
+3. Check the payee, select the existing purchase and choose **Link expense**. **Unlink** returns the document to review and leaves the $19 expense in place.
+
+A date on a bank statement may differ from the purchase date. Keep the original receipt accurate. Search for the later posting in Bank review. Automatic field extraction and forwarding are outside this workflow.
+
+## Inspect a pending bill
+
+Open **History**, preview the following example in a fresh demo and save it. Select **Pending bills** in History or Receipts. Open `bill:31` to see the proposed details. This example omits the file, so expect a warning. For a real document, include its original bytes as base64 in `file` and keep the file private.
+
+```json
+{
+  "source": "Example shop",
+  "records": [
+    {"id":"bill:31","status":"pending","reference":"S-48","source":"Upload",
+     "vendor":"Example Supply","category":"Supplies","date":"2024-01-12",
+     "due":"2024-02-11","cents":4800,"filename":"supply-bill.pdf"}
+  ]
+}
+```
+
+Preview the same file again. Expect one unchanged bill, no new purchase and no change to spending. The pending list includes all dates. It preserves a request for payment without determining whether money is owed.
 
 ## Verify a restored copy
 

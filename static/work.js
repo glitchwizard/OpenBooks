@@ -202,7 +202,7 @@
 
   function receipts() {
     $("#intro").textContent = "Review the original, correct missing details and check for an existing purchase first.";
-    actions.append(action("+ Add receipt", receiptForm, "primary"));
+    actions.append(h("a", { href: "/history#bills" }, "Pending bills"), action("+ Add receipt", receiptForm, "primary"));
     page.replaceChildren();
     for (const linked of [false, true]) {
       const items = data.receipts.filter(r => !!r.expense_id === linked);

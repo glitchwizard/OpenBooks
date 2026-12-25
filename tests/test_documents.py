@@ -115,3 +115,43 @@ class DocumentTests(LocalServer):
         self.post("receipts/unlink", id=9, revision=1, expense_id=5)
         self.post("receipts/add", vendor="Next")
         self.assertEqual({r["id"] for r in self.get("receipts")["receipts"]}, {9, 10})
+
+    def test_pending_bill_replay_restore_and_original_are_separate_from_spending(self):
+        vendor = dict(id="vendor:22", name="Example Supply")
+        bill = dict(id="bill:31", reference="S-48", party=vendor["id"], source="Upload", category="Supplies",
+                    date="2024-01-12", due="2024-02-11", cents=4800, status="pending", filename="bill.pdf", file=FILE)
+        self.package(bill, vendor)
+        self.assertEqual(self.package(bill, vendor)["counts"], {"unchanged": 2})
+        copy = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(copy)) as target:
+            db.backup(target)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        queue = self.get("history?view=bills")
+        self.assertEqual((queue["total"], queue["bill_count"]), (1, 1))
+        item, = queue["items"]
+        self.assertEqual((item["label"], item["party"], item["date"], item["due"], item["cents"]),
+                         ("S-48", vendor["name"], bill["date"], bill["due"], 4800))
+        self.assertEqual((item["source"], item["category"]), ("Upload", "Supplies"))
+        saved, = self.get("history?ref=bill:31")["versions"]
+        self.assertEqual(self.original("history/file?version=" + str(saved["version"])), PDF)
+        self.post("history/receipt", 400, version=saved["version"])
+        self.assertEqual(self.get("receipts")["receipts"], [])
+        self.assertEqual(self.get("history")["report"]["totals"]["expense"], 0)
+        self.assertFalse(self.get("expenses?month=2024-01")["totals"])
+        self.assertEqual(self.get("books?start=2024-01-01&end=2024-02-29")["entries"], [])
+
+    def test_partial_pending_bills_stay_visible_and_cannot_post(self):
+        draft = dict(id="bill:7", reference="77", status="pending", vendor="Store")
+        for change in (dict(entry="entry:1"), dict(status="paid"), dict(due="2024-02-31"),
+                       dict(cents=0), dict(payment="pay"), dict(party="customer:8")):
+            plan = self.post("history/preview", source="Example books", records=[dict(draft, **change)])
+            self.assertFalse(plan["ready"])
+        self.package(draft, dict(draft, id="bill:8", vendor="Other", date="2099-01-01"))
+        queue = self.get("history?view=bills")
+        self.assertEqual(queue["bill_count"], 2)
+        self.assertEqual(queue["total"], 2)
+        self.assertIn("Original file unavailable.", queue["warnings"]["bill:7"])
+        self.assertIn("Bill date unknown.", queue["warnings"]["bill:7"])
+        self.assertIsNone(queue["items"][0]["cents"])
+        self.assertFalse(self.get("expenses?month=2024-01")["totals"])
