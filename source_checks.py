@@ -6,10 +6,10 @@ from datetime import datetime
 from expenses import validate_date
 from fields import required_text
 
-TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "attachment", "rule",
+TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "bill", "attachment", "rule",
          "time", "invoice", "payment", "deposit", "statement", "activity")
 SECTIONS = ("bank", "card", "income", "expense", "other_income", "other_expense", "asset", "liability", "equity")
-DOCUMENTS = ("receipt", "attachment")
+DOCUMENTS = ("receipt", "bill", "attachment")
 
 
 def kind(key):
@@ -64,7 +64,10 @@ def references(row, warning):
         return keys
 
     many("links")
-    if entity not in ("account", "vendor", "customer", "rule") or "date" in row:
+    undated = entity in ("receipt", "bill") and row.get("status") == "pending" and "date" not in row
+    if undated:
+        warning("Bill date unknown." if entity == "bill" else "Purchase date unknown.")
+    elif entity not in ("account", "vendor", "customer", "rule") or "date" in row:
         validate_date(row.get("date"))
     if entity in ("account", "vendor", "customer", "rule"):
         required_text(row, "name", 240)
@@ -104,8 +107,30 @@ def references(row, warning):
                 or type(row.get("enabled")) is not bool or not row.get("pattern") or "conditions" in row):
             warning("Unsupported rule. Preserved for review only.")
     elif entity in DOCUMENTS:
-        required_text(row, "filename", 255)
-        if entity == "receipt":
+        if entity != "bill" or row.get("sha256") or "filename" in row:
+            required_text(row, "filename", 255)
+        if entity == "bill":
+            status("pending")
+            require(not any(k in row for k in ("entry", "payment", "paid_on", "postings")),
+                    "A pending bill cannot record a payment or purchase.")
+            for field in ("reference", "vendor", "source", "category"):
+                if field in row:
+                    required_text(row, field, 240)
+            if "party" in row:
+                link(row["party"], "vendor")
+            if not row.get("party") and not row.get("vendor"):
+                warning("Vendor unknown.")
+            if not row.get("reference"):
+                warning("Bill number unknown. Check the source ID.")
+            if "due" in row:
+                validate_date(row["due"])
+                if "date" in row and row["due"] < row["date"]:
+                    warning("Due date precedes bill date. Check the original.")
+            if "cents" in row:
+                amount(row["cents"])
+            else:
+                warning("Bill amount unknown.")
+        elif entity == "receipt":
             if status("pending", "reviewed") == "reviewed":
                 link(row.get("entry"), "entry")
             else:

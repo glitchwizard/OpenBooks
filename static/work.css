@@ -107,3 +107,16 @@ footer { flex-wrap: wrap; }
 .source-line { margin: 12px 0; padding: 12px; background: #f6f9f8; border-radius: 8px; }
 .source-dialog .item { padding: 10px 0; }
 .source-dialog .item strong { white-space: pre-wrap; }
+
+.receipt-fields, .receipt-review, .receipt-original { display: grid; min-width: 0; gap: 14px; }
+.receipt-review { grid-template-columns: minmax(0, 1fr); align-items: start; }
+.receipt-original { padding: 14px; background: #f5f8f8; border: 1px solid var(--line); border-radius: 10px; }
+.receipt-original iframe, .receipt-original img { display: block; width: 100%; border: 0; }
+.receipt-original iframe { height: min(48vh, 480px); }
+.receipt-original img { object-fit: contain; max-height: 48vh; }
+.receipt-review [hidden] { display: none; }
+@media (min-width: 850px) {
+  #editor:has(.with-original) { width: min(980px, calc(100% - 48px)); }
+  .receipt-review.with-original { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 26px; }
+  .receipt-original { position: sticky; top: 0; }
+}

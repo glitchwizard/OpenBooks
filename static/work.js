@@ -81,10 +81,11 @@
       cancel.disabled = save.disabled = true;
       error.hidden = true;
       try {
-        const [endpoint, body, message] = await submit(fields);
+        const [endpoint, body, message, afterSave] = await submit(fields);
         await request("/api" + path + "/" + endpoint, "POST", body);
         dialog.close();
         await load();
+        if (afterSave) afterSave();
         notify(message);
       } catch (err) {
         error.textContent = err instanceof TypeError ? "Connection interrupted. Refresh before retrying." : err.message;
@@ -115,31 +116,75 @@
     });
   }
 
+  function receiptFields(r = {}) {
+    const vendor = input("vendor", r.vendor || "", { required: false, maxLength: 100 });
+    const amount = input("amount", r.cents ? decimal(r.cents) : "", { required: false, inputMode: "decimal",
+      placeholder: "0.00" });
+    const day = input("paid_on", r.paid_on || "", { type: "date", required: false, min: "1000-01-01" });
+    return box("receipt-fields", field("Vendor", vendor), box("pair", field("Amount ($)", amount),
+      field("Payment date", day)));
+  }
+
   function receiptForm() {
     editor("Add receipt", [
-      field("Vendor", input("vendor", "", { maxLength: 100 })),
-      box("pair", field("Amount ($)", amount("amount")), dateField("Payment date", "paid_on")),
-      field("File (optional)", input("file", "", { type: "file", required: false, accept: ".jpg,.jpeg,.png,.pdf" })),
-      small("PDF, JPEG or PNG up to 5 MB. The receipt stays in your local database."),
-      note("Adding a receipt leaves your spending unchanged until you choose to create an expense.")
-    ], "Add receipt", async fields => ["add", { ...fields, file: await attachment(fields.file) }, "Receipt added"]);
+      field("Original file", input("file", "", { type: "file", required: false, accept: ".jpg,.jpeg,.png,.pdf" })),
+      small("PDF, JPEG or PNG up to 5 MB. You can also start with just the details."),
+      receiptFields(), note("Leave uncertain fields blank. Saving a receipt does not record spending.")
+    ], "Add receipt", async fields => ["add", { ...fields, filename: fields.file.name,
+      file: await attachment(fields.file) }, "Receipt added for review"]);
+  }
+
+  function receiptOriginal(r) {
+    if (!r.extension) return null;
+    const src = "/api/receipts/preview?id=" + r.id;
+    const preview = r.extension === "pdf"
+      ? navigator.pdfViewerEnabled === false
+        ? note("This browser cannot preview PDFs. Download the original and open it alongside this form.")
+        : h("iframe", { src, title: "Original receipt" })
+      : h("img", { src, alt: "Original receipt" });
+    return box("receipt-original", small(r.filename || "Original receipt"), preview,
+      h("a", { href: "/api/receipts/file?id=" + r.id, download: "" }, "Download " + r.extension.toUpperCase()));
   }
 
   function matchReceipt(r) {
+    const proposed = receiptFields(r);
     const category = choices("category", data.categories);
     const group = box("choices");
     const create = field("Category", category);
     create.hidden = category.disabled = true;
-    const content = [caption(r.vendor, fmt(r.paid_on) + " · " + money(r.cents)),
-      note(r.choices.length ? "These expenses have the same date and amount. Check the payee before linking."
-        : "No unlinked expense has this date and amount. Check other payment dates before creating a purchase."),
-      group, create];
-    const submit = editor("Review receipt", content, "Confirm", fields => ["link", {
-      id: r.id, kind: fields.choice === "create" ? "create" : "match",
-      ...(fields.choice === "create" ? { category: fields.category, reviewed_matches: r.choices.map(e => e.id) }
-        : { expense_id: Number(fields.choice) })
-    }, fields.choice === "create" ? "Expense created" : "Receipt linked"]);
+    const instructions = r.complete
+      ? r.choices.length ? "Check the payee. These purchases have the same date and amount."
+        : "No match for this date and amount. Check the original before creating a purchase."
+      : "Complete all three fields to check for matching purchases.";
+    const review = box("choices", note(instructions), group, create);
+    const changed = note("Save your corrections to check for matches. This does not record a purchase.");
+    changed.hidden = true;
+    const edit = box("choices", r.source_ref ? small("From History · " + r.source_ref) : null, proposed, changed, review);
+    const content = box(r.extension ? "receipt-review with-original" : "receipt-review", receiptOriginal(r), edit);
+    const version = { id: r.id, revision: r.revision };
+    let dirty = false;
+    const submit = editor("Review receipt", [content], "Confirm", fields => {
+      if (dirty) return ["correct", { ...version, vendor: fields.vendor, amount: fields.amount, paid_on: fields.paid_on },
+        "Receipt updated", () => {
+          const fresh = data.receipts.find(item => item.id === r.id);
+          if (fresh && !fresh.expense_id) matchReceipt(fresh);
+        }];
+      return ["link", {
+        ...version, kind: fields.choice === "create" ? "create" : "match",
+        ...(fields.choice === "create" ? { category: fields.category, reviewed_matches: r.choices.map(e => e.id) }
+          : { expense_id: Number(fields.choice) })
+      }, fields.choice === "create" ? "Expense created" : "Receipt linked"];
+    });
     submit.disabled = true;
+    proposed.oninput = () => {
+      dirty = review.hidden = true;
+      changed.hidden = false;
+      group.replaceChildren();
+      category.disabled = true;
+      submit.textContent = "Save corrections";
+      submit.disabled = false;
+    };
+    if (!r.complete) return;
     const option = (value, title, hint) => {
       const radio = input("choice", value, { type: "radio" });
       radio.onchange = () => {
@@ -156,19 +201,21 @@
   }
 
   function receipts() {
-    $("#intro").textContent = "Attach a receipt to an existing purchase or record a new one.";
-    actions.append(action("+ Add receipt", receiptForm, "primary"));
+    $("#intro").textContent = "Review the original, correct missing details and check for an existing purchase first.";
+    actions.append(h("a", { href: "/history#bills" }, "Pending bills"), action("+ Add receipt", receiptForm, "primary"));
     page.replaceChildren();
     for (const linked of [false, true]) {
       const items = data.receipts.filter(r => !!r.expense_id === linked);
-      const rows = items.map(r => row(caption(r.vendor, fmt(r.paid_on)),
+      const rows = items.map(r => row(caption(r.vendor || r.filename || "Receipt #" + r.id,
+        (r.paid_on ? fmt(r.paid_on) : "Date unknown") + (r.source_ref ? " · " + r.source_ref : "")),
         r.extension ? h("a", { href: "/api/receipts/file?id=" + r.id, download: "" },
           "Download " + r.extension.toUpperCase()) : null,
         linked ? small(r.payee + " · " + r.category + " · #" + r.expense_id)
+          : !r.complete ? badge("Missing details", "neutral")
           : badge(r.choices.length ? r.choices.length === 1 ? "Possible match" : r.choices.length + " matches" : "No match"),
-        price(r.cents), linked ? action("Unlink", () => confirmAction("Unlink receipt?",
+        r.cents ? price(r.cents) : small("Amount unknown"), linked ? action("Unlink", () => confirmAction("Unlink receipt?",
           "The " + money(r.cents) + " expense stays in your books. Only the receipt returns to review.",
-          "Unlink", "unlink", { id: r.id, expense_id: r.expense_id }, "Receipt unlinked"))
+          "Unlink", "unlink", { id: r.id, expense_id: r.expense_id, revision: r.revision }, "Receipt unlinked"))
           : action("Review", () => matchReceipt(r))));
       page.append(card((linked ? "Linked" : "For review") + " · " + items.length,
         rows.length ? rows : empty(linked ? "Linked receipts will appear here." : "No receipts waiting for review.")));

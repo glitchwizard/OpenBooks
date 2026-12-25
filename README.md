@@ -100,7 +100,8 @@ OpenBooks is an early, single-user bookkeeping app for small businesses. The goa
 | Record a payee, payment date, amount, category and optional description | Each payment uses US dollars and one expense account. Start with 12 categories or add your own. |
 | Correct the category directly in the transaction list | Only the category is editable. Manual expenses cannot be deleted. |
 | Match imported rows and link transfers | One bank row per side. Search up to seven days from the posting date. Invoice and purchase matches need confirmation. A transfer rule can pair a unique counterpart. |
-| Link a receipt to a purchase | Enter the details manually. One receipt per expense. Optional PDF, JPEG or PNG up to 5 MB. |
+| [Review and correct a receipt](docs/history.md#correct-a-pending-receipt) | Start with incomplete details or a file. Correct the proposed fields before linking one receipt to one purchase. No automatic extraction. |
+| [Find pending vendor bills](docs/history.md#inspect-a-pending-bill) | Inspect documents from a prepared package. They stay separate from paid expenses. No payment or scheduling. |
 | Suggest a category for repeating purchases | Rules match an exact debit description in one account. You confirm each new expense. |
 | Inspect earlier records and compare a restored copy | [History](docs/history.md) accepts prepared JSON. Its register stays separate from the current journal. |
 | Trace local changes | Activity begins when tracking is installed. Manual identifies an action in this single-user app. It cannot identify the person at the keyboard. |

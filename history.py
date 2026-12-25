@@ -240,8 +240,9 @@ def reports(records, start, end):
 
 
 def listing(db, query):
+    bills = query.get("view") == "bills"
     start = query.get("start", "1000-01-01")
-    end = query.get("end", date.today().isoformat())
+    end = query.get("end", "9999-12-31" if bills else date.today().isoformat())
     validate_date(start)
     validate_date(end)
     require(end >= start, "Select dates in order.")
@@ -261,7 +262,8 @@ def listing(db, query):
                     db.execute("""SELECT version,payload,recorded FROM source_revisions
                                   WHERE ref=? ORDER BY version DESC""", (selected,))]
         work = db.execute("SELECT local_id FROM restored_work WHERE ref=?", (selected,)).fetchone()
-        return dict(versions=versions, related=sorted(related[selected]), warnings=warnings.get(selected, []),
+        receipt = db.execute("SELECT id FROM receipts WHERE source_ref=?", (selected,)).fetchone()
+        return dict(receipt=receipt[0] if receipt else None, versions=versions, related=sorted(related[selected]), warnings=warnings.get(selected, []),
                     restored=work[0] if work else None)
     found, counts = [], Counter()
     needle = query.get("q", "").casefold()
@@ -272,6 +274,8 @@ def listing(db, query):
             if k in names:
                 aliases[k].append(json.loads(payload)["name"])
     for key, row in records.items():
+        if bills and kind(key) != "bill":
+            continue
         if query.get("type") and query["type"] != kind(key):
             continue
         if "date" in row and not start <= row["date"] <= end:
@@ -287,10 +291,12 @@ def listing(db, query):
             continue
         found.append(dict(id=key, date=row.get("date"), label=row.get("reference") or names.get(key)
                           or row.get("description") or row.get("filename") or row.get("action") or key,
-                          status=state, party=names.get(str(row.get("customer") or row.get("party"))),
+                          status=state, party=names.get(str(row.get("customer") or row.get("party"))) or row.get("vendor"),
+                          due=row.get("due"), category=row.get("category"), source=row.get("source"),
                           cents=row.get("cents") if type(row.get("cents")) is int else None))
     found.sort(key=lambda r: (r["date"] or "", r["id"]), reverse=True)
     offset = max(0, int(query.get("offset", 0)))
     return dict(source=identity(db), types=TYPES, names=names, counts=dict(counts), total=len(found), warnings=warnings,
+                bill_count=sum(kind(k) == "bill" for k in records),
                 items=found[offset:offset + 100], report=reports(records, start, end)
-                if records else None)
+                if records and not bills else None)

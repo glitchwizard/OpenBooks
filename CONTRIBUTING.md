@@ -56,6 +56,7 @@ Open [the demo](http://127.0.0.1:8766) and check for **Sample data**. The tests 
 | [chart.py](chart.py), [opening.py](opening.py) and [ledger.py](ledger.py) | Account identity, opening checks, balanced entries, reversals and cash-basis reports |
 | [history.py](history.py) and [source_checks.py](source_checks.py) | Non-posting import, source identity, relationship checks and independent comparison |
 | [automation.py](automation.py), [activity.py](activity.py) and [feed.py](feed.py) | Bank decisions, change history and simulated updates |
+| [tests/test_documents.py](tests/test_documents.py) | Receipt corrections, stale decisions, document preservation and pending vendor bills |
 | [tests/test_parity.py](tests/test_parity.py) and [tests/test_history.py](tests/test_history.py) | Restore checks, stale imports, automatic posting safeguards and historical statements |
 | [archive_check.py](archive_check.py) | Offline inventory and independent copy checks |
 | [static/books.js](static/books.js) | Mapping, journal, opening, aging, financial statements and CSV export |

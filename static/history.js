@@ -2,8 +2,10 @@
 
 (() => {
   const page = $("#content"), dialog = $("#editor");
-  let criteria = { end: localToday(), offset: 0 };
+  const initial = () => location.hash === "#bills" ? { view: "bills", offset: 0 } : { end: localToday(), offset: 0 };
+  let criteria = initial();
   let data;
+  let revision = 0;
   const el = (tag, style, ...children) => {
     const node = element(tag, undefined, style);
     node.append(...children.flat().filter(v => v != null));
@@ -74,8 +76,18 @@
               await open(key);
             } catch (error) { dialog.querySelector(".source-dialog").prepend(element("p", error.message, "error")); }
           })) : null;
+    const bill = key.startsWith("bill:") ? panel(small("Awaiting review · This source document has no effect on cash spending.")) : null;
+    const receipt = key.startsWith("receipt:") && latest.record.status === "pending"
+      ? item.receipt ? Object.assign(element("a", "Open Receipts · #" + item.receipt), { href: "/receipts" }) :
+        panel(small("Copy these proposed details and the available document to Receipts. Spending stays unchanged."),
+          button("Copy for receipt review", async () => {
+            try {
+              await request("/api/history/receipt", "POST", { version: latest.version });
+              await open(key);
+            } catch (error) { dialog.querySelector(".source-dialog").prepend(element("p", error.message, "error")); }
+          })) : null;
     dialog.replaceChildren(block("source-dialog", block("between", element("h2", key),
-      button("Close", () => dialog.close())), restore, ...item.warnings.map(t => element("p", t, "error")),
+      button("Close", () => dialog.close())), restore, receipt, bill, ...item.warnings.map(t => element("p", t, "error")),
       item.related.length ? detail("Linked records · " + item.related.length, item.related.map(view)) : "",
       ...contents));
     if (!dialog.open) dialog.showModal();
@@ -209,24 +221,42 @@
   }
 
   async function load() {
+    const active = ++revision;
     page.setAttribute("aria-busy", "true");
     try {
-      data = await request("/api/history?" + new URLSearchParams(criteria));
+      const fresh = await request("/api/history?" + new URLSearchParams(criteria));
+      if (active !== revision) return;
+      data = fresh;
       $("#demo").hidden = !data.demo;
       $("#intro").textContent = (data.source || "Source history") + " · Records here never post to the current books. Verify coverage separately.";
-      const items = data.items.map(r => row(caption(r.label, [r.date, r.party, r.status].filter(Boolean).join(" · ")),
+      const bills = criteria.view === "bills";
+      $("#actions").replaceChildren(Object.assign(element("a", bills ? "All history" : "Pending bills · " + data.bill_count),
+        { href: bills ? "#all" : "#bills" }));
+      $("main h1").textContent = bills ? "Pending bills" : "History";
+      if (bills) $("#intro").textContent = "Vendor bills awaiting review · All dates. These records do not create expenses or payments.";
+      const items = data.items.map(r => row(caption(r.label, (bills
+        ? [r.party || "Unknown vendor", r.date ? "Billed " + r.date : "Date unknown", r.due ? "Due " + r.due : "Due date unknown",
+          r.category, r.source] : [r.date, r.party, r.status]).filter(Boolean).join(" · ")),
         data.warnings[r.id] ? small("Review") : "", r.cents != null ? strong(money(r.cents)) : "", view(r.id)));
       const move = delta => { criteria.offset += delta; return load(); };
       page.replaceChildren(importer());
       if (data.source) {
-        page.append(filters(), report(data.report), card("Source records · " + data.total,
-          items.length ? items : panel("No records matched. Check dates and source coverage."),
+        if (!bills) page.append(filters(), report(data.report));
+        page.append(card((bills ? "For review · " : "Source records · ") + data.total,
+          items.length ? items : panel(bills ? "No pending bills in this history. Import a package containing bill records."
+            : "No records matched. Check dates and source coverage."),
           row(criteria.offset ? button("Previous", () => move(-100)) : "",
             criteria.offset + 100 < data.total ? button("Next", () => move(100)) : "")));
       }
     } catch (err) {
-      page.replaceChildren(panel(err.message), button("Reset search", () => { criteria = { offset: 0 }; return load(); }));
-    } finally { page.removeAttribute("aria-busy"); }
+      if (active !== revision) return;
+      page.replaceChildren(panel(err.message), button("Reset search", () => { criteria = initial(); return load(); }));
+    } finally { if (active === revision) page.removeAttribute("aria-busy"); }
   }
+  window.addEventListener("hashchange", () => {
+    if (dialog.open) dialog.close();
+    criteria = initial();
+    load();
+  });
   load();
 })();
