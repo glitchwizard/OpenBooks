@@ -34,13 +34,33 @@
   const pretty = obj => element("pre", JSON.stringify(obj, null, 2), "source-values");
   const count = counts => Object.entries(counts).map(([k, v]) => v + " " + k).join(" · ");
 
+  function fields(record) {
+    const moneyFields = new Set(["cents", "opening", "closing", "rate"]);
+    const entries = [];
+    for (const [k, v] of Object.entries(record)) {
+      if (k === "id" || k === "sha256" || k === "format") continue;
+      const title = k[0].toUpperCase() + k.slice(1).replaceAll("_", " ");
+      if (Array.isArray(v)) {
+        entries.push(detail(title + " · " + v.length, v.map((part, i) => part && typeof part === "object"
+          ? block("source-line", strong("Item " + (i + 1)), fields(part)) : row(String(part)))));
+      } else if (v && typeof v === "object") {
+        entries.push(detail(title, fields(v)));
+      } else {
+        const value = typeof v === "number" && moneyFields.has(k) ? money(v) : String(v ?? "Unknown");
+        const name = typeof v === "string" && Object.hasOwn(data.names, v) ? data.names[v] : "";
+        entries.push(row(small(k === "cents" ? "Amount" : title), strong(name ? name + " · " + value : value)));
+      }
+    }
+    return entries;
+  }
+
   async function open(key) {
     const item = await request("/api/history?ref=" + encodeURIComponent(key));
     const contents = item.versions.map(({ version, recorded, record }, index) => {
       const file = record.sha256 ? Object.assign(element("a", "Download " + record.filename), {
         href: "/api/history/file?version=" + version, download: ""
       }) : null;
-      const part = detail((index ? "Earlier" : "Current") + " · saved " + recorded + " UTC", file, pretty(record));
+      const part = detail((index ? "Earlier" : "Current") + " · saved " + recorded + " UTC", file, ...fields(record), detail("Original fields and checksums", pretty(record)));
       part.open = index === 0;
       return part;
     });
@@ -88,12 +108,18 @@
         return body;
       }
       try {
-        const plan = await send(action);
+        const dates = new URLSearchParams({ end: criteria.end || localToday() });
+        if (criteria.start) dates.set("start", criteria.start);
+        const plan = await send(action, "?" + dates);
         if (current !== version) return;
         const review = Object.entries(plan.warnings);
         const summary = plan.agrees ? "Supplied copy agrees · coverage still needs independent verification" :
           action === "compare" ? "Differences or unresolved evidence" : "Preview";
         results.append(row(caption(summary, count(plan.counts))));
+        const value = v => v == null ? "Missing" : money(v);
+        if (plan.differences.length) results.append(detail("Report differences · " + plan.differences.length +
+          " · " + (criteria.start || "First available") + " through " + dates.get("end"),
+          plan.differences.map(d => row(caption(d.field, "Stored " + value(d.stored) + " · Source " + value(d.expected))))));
         if (review.length) results.append(detail("Needs review · " + review.length,
           review.map(([key, notes]) => row(caption(key, notes.join(" · "))))));
         const changed = plan.items.filter(r => !["new", "unchanged"].includes(r.state));

@@ -99,6 +99,10 @@ class HistoryTests(LocalServer):
                 entry("ops", "fee1", "cash", 3000), entry("extra", "fee2", "cash", 500),
                 entry("refund", "cash", "fee1", 600, "2025-01-02", kind="credit")]
         self.save(rows)
+        misclassified = deepcopy(rows)
+        misclassified[6].update(section="expense", parent="account:overhead")
+        diffs = self.post(misclassified, "compare?end=2024-12-31")["differences"]
+        self.assertEqual({d["field"] for d in diffs}, {"expense", "other_expense", "operating"})
         self.save([dict(rows[5], name="Fees and supplies"), dict(rows[6], active=False)], changed=True)
         totals = self.get("?end=2024-12-31")["report"]["totals"]
         self.assertEqual((totals["expense"], totals["other_expense"], totals["profit"]), (3000, 500, 8900))
@@ -189,3 +193,35 @@ class HistoryTests(LocalServer):
         self.save(rows)
         self.assertEqual([w["cents"] for w in self.api("GET", path="/api/invoices")["unbilled"]], [6000])
         self.assertFalse(self.post([dict(rows[4], invoice="invoice:A", status="billed")])["ready"])
+
+    def test_invoice_collection_deposit_and_activity_chain(self):
+        rows = [account("cash", "bank"), account("work", "income"), account("clearing", "asset"),
+                dict(id="customer:a", name="Studio"),
+                invoice("A", "a", 4000, status="deposited", delivery="unknown", terms="Net 8"),
+                payment("p", "a", "A", 4000, entry="entry:collect", deposit="deposit:d", method="unknown"),
+                entry("collect", "clearing", "work", 4000, kind="payment", party="customer:a"),
+                dict(id="deposit:d", date="2024-02-01", bank="bank:d", status="cleared", cents=4000),
+                entry("settle", "cash", "clearing", 4000, "2024-02-01", kind="deposit"),
+                dict(id="bank:d", date="2024-02-01", account="account:cash", status="matched",
+                     entry="entry:settle", cents=4000),
+                dict(id="activity:1", links=["deposit:d"], date="2024-02-01", time="2024-02-01T11:30:00Z",
+                     actor="System", action="recorded deposit", changes={"status": "cleared"})]
+        self.save(rows)
+        self.assertTrue(self.post(rows, "compare")["agrees"])
+        self.assertIn("payment:p", self.get("?ref=invoice:A")["related"])
+        self.assertIn("deposit:d", self.get("?ref=payment:p")["related"])
+        self.assertEqual(self.get("?start=2024-02-01")["report"]["totals"]["income"], 0)
+        self.assertEqual(self.get("?end=" + DAY)["report"]["totals"]["income"], 4000)
+        self.assertFalse(self.post([dict(rows[7], cents=3900)])["ready"])
+
+    def test_same_total_wrong_customer_and_missing_file(self):
+        rows = [dict(id="customer:a", name="A"), dict(id="customer:b", name="B"),
+                invoice("1", "a", 7500), invoice("2", "b", 2500)]
+        self.save(rows)
+        swapped = rows[:2] + [dict(rows[2], customer="customer:b"), dict(rows[3], customer="customer:a")]
+        result = self.post(swapped, "compare")
+        self.assertFalse(result["agrees"])
+        self.assertEqual(len([d for d in result["differences"] if d["field"].startswith("customer:")]), 2)
+        pending = dict(id="receipt:lost", date=DAY, status="pending", filename="missing.pdf")
+        self.assertIn("Original file unavailable.", self.save([pending])["warnings"]["receipt:lost"])
+        self.assertFalse(self.post(rows + [pending], "compare")["agrees"])

@@ -104,3 +104,6 @@ footer { flex-wrap: wrap; }
 .source-dialog button { overflow-wrap: anywhere; white-space: normal; }
 .source-values { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.55; }
 .source-results .item, .source-dialog .item { padding-inline: 12px; }
+.source-line { margin: 12px 0; padding: 12px; background: #f6f9f8; border-radius: 8px; }
+.source-dialog .item { padding: 10px 0; }
+.source-dialog .item strong { white-space: pre-wrap; }

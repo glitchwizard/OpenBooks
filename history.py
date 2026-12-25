@@ -63,7 +63,7 @@ def validate(records, db, problems):
     return refs, {k: v for k, v in warnings.items() if v}
 
 
-def plan(db, fields, compare=False, save=False):
+def plan(db, fields, compare=False, save=False, period=None):
     require(not set(fields) - {"records", "source", "token", "accept_changes"}, "Unexpected package fields.")
     source = required_text(fields, "source", 120)
     require(identity(db) in (None, source), "Use a separate company copy for another source.")
@@ -132,7 +132,20 @@ def plan(db, fields, compare=False, save=False):
                 key = item["id"]
                 db.execute("INSERT INTO source_revisions(source,ref,payload,content) VALUES (?,?,?,?)",
                            (source, key, json.dumps(changes[key], sort_keys=True), files[key]))
-    return dict(items=report, counts=dict(counts), warnings=warnings, token=token, ready=clear and not compare,
+    differences = []
+    if compare and clear:
+        period = period or {}
+        start, end = period.get("start", "1000-01-01"), period.get("end", date.today().isoformat())
+        validate_date(start)
+        validate_date(end)
+        require(start <= end, "Check the comparison dates.")
+        stored = controls(reports(before, start, end))
+        expected = controls(reports(changes, start, end))
+        for key in sorted(stored.keys() | expected.keys()):
+            if stored.get(key) != expected.get(key):
+                differences.append(dict(field=key, stored=stored.get(key), expected=expected.get(key)))
+    return dict(items=report, counts=dict(counts), differences=differences,
+                warnings=warnings, token=token, ready=clear and not compare,
                 agrees=compare and clear and not warnings and all(r["state"] == "unchanged" for r in report))
 
 
@@ -168,10 +181,21 @@ def download(db, version):
     return row[1], f"document-{version}." + details["format"]
 
 
+def controls(report):
+    values = dict(report["totals"])
+    values.update(report["balances"])
+    for row in report["accounts"]:
+        for field in ("opening", "debit", "credit", "ending"):
+            values[row["id"] + " · " + field] = row[field]
+    for row in report["aging"]:
+        values[row["id"] + " · " + row["customer"] + " · " + row["group"]] = row["cents"]
+    return values
+
+
 def reports(records, start, end):
     accounts = {}
     customer = Counter()
-    sections = Counter()
+    sections = Counter(dict.fromkeys(("income", "expense", "other_income", "other_expense"), 0))
     paid = Counter()
     aging = []
     for key, r in records.items():

@@ -154,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
             with closing(sqlite3.connect(self.server.db_path)) as db, db:
                 db.row_factory = sqlite3.Row
                 db.execute("BEGIN IMMEDIATE" if save else "BEGIN")
-                result = history.plan(db, fields, compare=path == "/history/compare", save=save)
+                result = history.plan(db, fields, compare=path == "/history/compare", save=save, period=query)
             return self.send_data(200, result)
         if self.command == "GET" and path == "/receipts/file":
             key = identifier(int(query.get("id", "0")))
