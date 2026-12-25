@@ -42,11 +42,17 @@ Open [the demo](http://127.0.0.1:8766) and check for **Sample data**. The tests 
 | --- | --- |
 | [openbooks.py](openbooks.py) and [expenses.py](expenses.py) | Local server, expense validation, SQLite storage and monthly totals in integer cents |
 | [bank.py](bank.py) | Bank file validation, match candidates and reversible review decisions |
-| [sample.py](sample.py) | Fictional expenses and bank entries for the demo |
+| [receipts.py](receipts.py) | Receipt files, purchase links and category rules |
+| [statements.py](statements.py) | Reconciliation and spending by date range |
+| [billing.py](billing.py) | Billable time, invoicing, payments and deposit links |
+| [fields.py](fields.py) | Shared validation for account names, record numbers and selections |
+| [sample.py](sample.py) | Fictional expenses, bank entries, receipt, rule and billable time |
 | [static/index.html](static/index.html) and [static/styles.css](static/styles.css) | Page structure, forms and layout |
 | [static/app.js](static/app.js) | Month selection, category totals, charts, shared browser requests and formatting |
 | [static/bank.html](static/bank.html), [static/bank.css](static/bank.css) and [static/bank.js](static/bank.js) | Import and bank review screens |
+| [static/work.html](static/work.html), [static/work.css](static/work.css) and [static/work.js](static/work.js) | Receipt review, rules, statements, reports and invoice screens |
 | [tests/test_openbooks.py](tests/test_openbooks.py) | Storage, validation, bank review and local server tests |
+| [tests/test_workflows.py](tests/test_workflows.py) | Cross-workflow totals, corrections, reconciliation locks and concurrent payments |
 
 ## Send a pull request
 

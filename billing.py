@@ -1,0 +1,161 @@
+"""Time-based invoices, applied payments and independent deposit links."""
+
+from expenses import amount_in_cents, validate_date
+from fields import identifier, required_text, selection
+
+
+def initialize(db):
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS invoices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, customer TEXT NOT NULL,
+            issued_on TEXT NOT NULL, voided INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS time_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, customer TEXT NOT NULL, worked_on TEXT NOT NULL,
+            description TEXT NOT NULL, minutes INTEGER NOT NULL CHECK (minutes BETWEEN 1 AND 1440),
+            rate INTEGER NOT NULL CHECK (rate > 0), cents INTEGER NOT NULL CHECK (cents > 0),
+            invoice_id INTEGER REFERENCES invoices(id)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, invoice_id INTEGER NOT NULL REFERENCES invoices(id),
+            paid_on TEXT NOT NULL, cents INTEGER NOT NULL CHECK (cents > 0)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS voided_items (
+            invoice_id INTEGER NOT NULL REFERENCES invoices(id), id INTEGER NOT NULL,
+            worked_on TEXT NOT NULL, description TEXT NOT NULL, minutes INTEGER NOT NULL,
+            rate INTEGER NOT NULL, cents INTEGER NOT NULL, PRIMARY KEY(invoice_id, id)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS deposit_links (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, payment_id INTEGER NOT NULL UNIQUE REFERENCES payments(id),
+            line_id INTEGER NOT NULL UNIQUE REFERENCES bank_lines(id)
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS payment_invoice ON payments(invoice_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS work_invoice ON time_entries(invoice_id)")
+
+
+def save_time(db, fields):
+    customer = required_text(fields, "customer", 100)
+    description = required_text(fields, "description", 200)
+    worked = fields.get("worked_on")
+    validate_date(worked)
+    minutes = fields.get("minutes")
+    if type(minutes) is not int or not 1 <= minutes <= 1440:
+        raise ValueError("Enter 1 to 1,440 whole minutes.")
+    rate = amount_in_cents(fields.get("rate"))
+    # Round a positive fractional cent once, per entry, using half-up rounding.
+    cents = (rate * minutes + 30) // 60
+    if not 1 <= cents <= 99_999_999_999:
+        raise ValueError("The line amount must be between $0.01 and $999,999,999.99.")
+    values = (customer, worked, description, minutes, rate, cents)
+    if "id" not in fields:
+        db.execute("""
+            INSERT INTO time_entries(customer, worked_on, description, minutes, rate, cents)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, values)
+    elif not db.execute("""
+        UPDATE time_entries SET customer=?, worked_on=?, description=?, minutes=?, rate=?, cents=?
+        WHERE id=? AND invoice_id IS NULL
+    """, (*values, identifier(fields["id"]))).rowcount:
+        raise ValueError("Only unbilled time can be edited.")
+
+
+def issue(db, fields):
+    issued = fields.get("issued_on")
+    validate_date(issued)
+    customer = required_text(fields, "customer", 100)
+    ids = selection(fields.get("entries"))
+    invoice = db.execute("INSERT INTO invoices(customer, issued_on) VALUES (?, ?)", (customer, issued)).lastrowid
+    for key in ids:
+        if not db.execute("""
+            UPDATE time_entries SET invoice_id = ? WHERE id = ? AND invoice_id IS NULL
+                AND customer = ? AND worked_on <= ?
+        """, (invoice, key, customer, issued)).rowcount:
+            raise ValueError("Check the customer, invoice date and whether this time was already billed.")
+    if invoice_total(db, invoice) != fields.get("expected_cents"):
+        raise ValueError("The amount changed. Refresh and review the entries again.")
+
+
+def invoice_total(db, key):
+    return db.execute("SELECT coalesce(sum(cents), 0) FROM time_entries WHERE invoice_id=?", (key,)).fetchone()[0]
+
+
+def void(db, fields):
+    key = identifier(fields.get("id"))
+    if db.execute("SELECT 1 FROM payments WHERE invoice_id = ?", (key,)).fetchone():
+        raise ValueError("Remove applied payments before voiding this invoice.")
+    if not db.execute("UPDATE invoices SET voided = 1 WHERE id = ? AND voided = 0", (key,)).rowcount:
+        raise ValueError("This invoice is unavailable.")
+    # Keep the original invoice readable after its time is edited or billed again.
+    db.execute("""
+        INSERT INTO voided_items(invoice_id, id, worked_on, description, minutes, rate, cents)
+        SELECT invoice_id, id, worked_on, description, minutes, rate, cents
+        FROM time_entries WHERE invoice_id = ?
+    """, (key,))
+    db.execute("UPDATE time_entries SET invoice_id = NULL WHERE invoice_id = ?", (key,))
+
+
+def pay(db, fields):
+    key = identifier(fields.get("invoice_id"))
+    paid_on = fields.get("paid_on")
+    validate_date(paid_on)
+    amount = amount_in_cents(fields.get("amount"))
+    invoice = db.execute("SELECT issued_on FROM invoices WHERE id=? AND voided=0", (key,)).fetchone()
+    if not invoice or paid_on < invoice[0]:
+        raise ValueError("Choose an open invoice and a date on or after it was issued.")
+    paid = db.execute("SELECT coalesce(sum(cents),0) FROM payments WHERE invoice_id=?", (key,)).fetchone()[0]
+    if amount > invoice_total(db, key) - paid:
+        raise ValueError("The payment exceeds the remaining balance.")
+    db.execute("INSERT INTO payments(invoice_id, paid_on, cents) VALUES (?, ?, ?)", (key, paid_on, amount))
+
+
+def remove_payment(db, fields):
+    if not db.execute("""
+        DELETE FROM payments WHERE id = ?
+          AND NOT EXISTS (SELECT 1 FROM deposit_links WHERE payment_id = payments.id)
+    """, (identifier(fields.get("id")),)).rowcount:
+        raise ValueError("Check the payment and unlink any matched deposit in Bank review first.")
+
+
+def payments_available(db):
+    return db.execute("""
+        SELECT p.id, p.invoice_id, i.customer, p.paid_on, p.cents
+        FROM payments p JOIN invoices i ON i.id = p.invoice_id
+        WHERE NOT EXISTS (SELECT 1 FROM deposit_links d WHERE d.payment_id = p.id)
+        ORDER BY p.id
+    """)
+
+
+def listing(db):
+    invoices = {r["id"]: {**dict(r), "entries": [], "payments": [], "total": 0, "balance": 0}
+                for r in db.execute("SELECT * FROM invoices ORDER BY issued_on DESC, id DESC")}
+    unbilled = []
+    for row in db.execute("SELECT * FROM voided_items ORDER BY worked_on DESC, id DESC"):
+        invoice = invoices[row["invoice_id"]]
+        invoice["entries"].append(dict(row))
+        invoice["total"] += row["cents"]
+    for row in db.execute("SELECT * FROM time_entries ORDER BY worked_on DESC, id DESC"):
+        if row["invoice_id"] is None:
+            unbilled.append(dict(row))
+        else:
+            invoice = invoices[row["invoice_id"]]
+            invoice["entries"].append(dict(row))
+            invoice["total"] += row["cents"]
+            invoice["balance"] += row["cents"]
+    for row in db.execute("""
+        SELECT p.*, l.account, l.memo FROM payments p
+        LEFT JOIN deposit_links d ON d.payment_id = p.id LEFT JOIN bank_lines l ON l.id = d.line_id
+        ORDER BY p.paid_on DESC, p.id DESC
+    """):
+        invoice = invoices[row["invoice_id"]]
+        invoice["payments"].append(dict(row))
+        invoice["balance"] -= row["cents"]
+    return {"invoices": list(invoices.values()), "unbilled": unbilled}

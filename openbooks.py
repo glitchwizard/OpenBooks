@@ -12,7 +12,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import bank
+import billing
+import receipts
+import statements
 from expenses import CATEGORIES, record, valid_category
+from fields import ACCOUNTS, identifier
 
 STATIC = Path(__file__).resolve().parent / "static"
 FILES = {
@@ -23,7 +27,28 @@ FILES = {
     "/app.js": ("app.js", "text/javascript"),
     "/styles.css": ("styles.css", "text/css"),
     "/book.svg": ("book.svg", "image/svg+xml"),
+    "/work.css": ("work.css", "text/css"),
+    "/work.js": ("work.js", "text/javascript"),
 }
+PAGES = {"/receipts": "Receipts", "/rules": "Rules", "/reconcile": "Reconcile",
+         "/reports": "Reports", "/invoices": "Invoices"}
+WRITES = {
+    "/receipts/add": receipts.add, "/receipts/link": receipts.link, "/receipts/unlink": receipts.unlink,
+    "/rules/save": receipts.save_rule, "/rules/remove": receipts.remove_rule,
+    "/invoices/time": billing.save_time, "/invoices/issue": billing.issue, "/invoices/void": billing.void,
+    "/invoices/pay": billing.pay, "/invoices/remove-payment": billing.remove_payment,
+    "/reconcile/finish": statements.finish, "/reconcile/reopen": statements.reopen,
+}
+
+
+def page(path):
+    filename = "work.html" if path in PAGES else FILES[path][0]
+    html = (STATIC / filename).read_text(encoding="utf-8")
+    links = []
+    for url, title in PAGES.items():
+        current = ' aria-current="page"' if path == url else ""
+        links.append(f'<a href="{url}"{current}>{title}</a>')
+    return html.replace("<!-- pages -->", "".join(links)).replace("<!-- title -->", PAGES.get(path, "")).encode()
 
 
 def initialize(path, demo=False):
@@ -45,6 +70,9 @@ def initialize(path, demo=False):
         # rebuilding their existing expenses table.
         db.execute("CREATE TABLE IF NOT EXISTS retired_expense_ids (id INTEGER PRIMARY KEY)")
         bank.initialize(db)
+        receipts.initialize(db)
+        billing.initialize(db)
+        statements.initialize(db)
         if demo and not db.execute("SELECT 1 FROM expenses LIMIT 1").fetchone():
             from sample import sample_expenses
             db.executemany(
@@ -55,6 +83,11 @@ def initialize(path, demo=False):
             from sample import sample_bank_files
             for account, content in sample_bank_files(date.today()).items():
                 bank.import_csv(db, account, content)
+        if demo:
+            db.execute("CREATE TABLE IF NOT EXISTS demo_samples (name TEXT PRIMARY KEY)")
+            if db.execute("INSERT OR IGNORE INTO demo_samples VALUES ('workflows')").rowcount:
+                from sample import sample_workflows
+                sample_workflows(db, date.today())
 
 
 def report(db, month):
@@ -74,6 +107,38 @@ def report(db, month):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def workflow_request(self, url):
+        path = url.path.removeprefix("/api")
+        query = {key: values[0] for key, values in parse_qs(url.query).items()}
+        if self.command == "GET" and path == "/receipts/file":
+            key = identifier(int(query.get("id", "0")))
+            with closing(sqlite3.connect(self.server.db_path)) as db:
+                row = db.execute("SELECT attachment, extension FROM receipts WHERE id=?", (key,)).fetchone()
+            if not row or not row[0]:
+                return self.send_data(404, {"error": "Receipt file unavailable."})
+            return self.send_data(200, row[0], "application/octet-stream", f"receipt-{key}.{row[1]}")
+        if self.command == "POST" and path in WRITES:
+            fields = self.read_fields(receipts.MAX_BYTES * 2 if path == "/receipts/add" else 128 * 1024)
+            with closing(sqlite3.connect(self.server.db_path)) as db, db:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA foreign_keys = ON")
+                db.execute("BEGIN IMMEDIATE")
+                WRITES[path](db, fields)
+            return self.send_data(200, {"saved": True})
+        if self.command != "GET" or path not in PAGES:
+            return self.send_data(404, {"error": "Page not found."})
+        with closing(sqlite3.connect(self.server.db_path)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            if path == "/reconcile":
+                result = statements.reconcile_data(db, query.get("account", ACCOUNTS[0]))
+            elif path == "/reports":
+                result = statements.spending(db, query.get("start"), query.get("end"))
+            else:
+                result = {"/receipts": receipts.listing, "/rules": receipts.rule_list,
+                          "/invoices": billing.listing}[path](db)
+        self.send_data(200, {**result, "demo": self.server.demo, "categories": CATEGORIES, "accounts": ACCOUNTS})
+
     def read_fields(self, limit=8192):
         size = int(self.headers.get("Content-Length", 0))
         if self.headers.get_content_type() != "application/json" or not 0 < size <= limit:
@@ -106,15 +171,19 @@ class Handler(BaseHTTPRequestHandler):
                 result = bank.import_csv(db, fields.get("account"), fields.get("csv"))
             elif url.path == "/api/bank/decide":
                 bank.decide(db, fields)
+            elif "deposit_id" in fields:
+                bank.undo_deposit(db, fields["deposit_id"])
             else:
                 bank.undo(db, fields.get("decision_id"))
         self.send_data(200, result)
 
-    def send_data(self, status, body, mime="application/json"):
+    def send_data(self, status, body, mime="application/json", attachment=None):
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
         self.send_response(status)
-        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Type", mime if attachment else mime + "; charset=utf-8")
+        if attachment:
+            self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -134,12 +203,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_data(403, {"error": "Use the local OpenBooks address."})
         try:
             url = urlsplit(self.path)
+            if self.command == "GET" and (url.path in PAGES or url.path in ("/", "/bank")):
+                return self.send_data(200, page(url.path), "text/html")
             if self.command == "GET" and url.path in FILES:
                 filename, mime = FILES[url.path]
                 return self.send_data(200, (STATIC / filename).read_bytes(), mime)
             if url.path == "/api/bank" or url.path.startswith("/api/bank/"):
                 return self.bank_request(url)
             if url.path != "/api/expenses":
+                if url.path.startswith("/api/"):
+                    return self.workflow_request(url)
                 return self.send_data(404, {"error": "Page not found."})
             if self.command == "GET":
                 month = parse_qs(url.query).get("month", [""])[0]

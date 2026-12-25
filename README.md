@@ -1,8 +1,8 @@
 # <img src="static/book.svg" width="36" height="36" alt=""> OpenBooks
 
-**Track business expenses on your own computer, without a subscription.** Record a payment, match it to a bank transaction and see where your money went each month. OpenBooks runs in your browser and keeps the records in a local SQLite file.
+**Keep your books on your own computer, without a subscription.** Track spending, match receipts and bank entries, reconcile statements and turn billable time into invoices. OpenBooks runs in your browser and keeps the records in a local SQLite file.
 
-[Try the demo](#try-the-demo) · [Bank review](#bank-review) · [What works today](#what-works-today) · [Your data](#your-data) · [Contribute](CONTRIBUTING.md) · [MIT license](LICENSE.md)
+[Try the demo](#try-the-demo) · [Bank review](#bank-review) · [Walk through a month](docs/walkthrough.md) · [Your data](#your-data) · [Contribute](CONTRIBUTING.md) · [MIT license](LICENSE.md)
 
 ![Example of correcting a $25 purchase. Office supplies falls by $25, Software rises by $25 and the monthly total stays at $4,138.14.](docs/expense-example.svg)
 
@@ -20,6 +20,8 @@ You need a recent browser and Python 3.10 or newer with SQLite. There are no pac
 3. Visit [127.0.0.1:8766](http://127.0.0.1:8766). Look for **Sample data**. Press **Ctrl+C** in the terminal when you're done.
 
 On Windows, use `py` in place of `python3` if you use the Python launcher.
+
+**Want to try the whole workflow?** Start with a fresh demo and [walk through a month of bookkeeping](docs/walkthrough.md). Follow one purchase from receipt to report and see why matching a deposit leaves the customer’s balance alone. The $25 example below is independent.
 
 ### Try correcting a $25 purchase
 
@@ -43,7 +45,7 @@ Open **Bank review** in the demo. Four fictional bank entries are waiting. Watch
 
 Choose **Leave pending** if you aren't sure. Suggestions use the exact date and amount. A transfer also needs the opposite sign in the other account. Confirming a match associates an existing expense with the selected bank account. No decisions happen automatically.
 
-**Reviewed → Undo** releases an existing expense without changing it. Undoing a transfer returns both entries to review. Undoing a newly created expense asks for confirmation and removes that expense, including later category changes. The source bank entry returns to review.
+**Reviewed → Undo** releases an existing expense without changing it. Undoing a transfer returns both entries to review. Undoing a newly created expense asks for confirmation and removes that expense, including later category changes. Unlink any attached receipt first. Reopen the relevant statement before changing a cleared entry.
 
 ### Import a file
 
@@ -58,20 +60,24 @@ date,description,amount,id
 - Use the column names above. The `id` column is optional. Dates use `YYYY-MM-DD`. Money out is negative and money in is positive. Use plain dollar amounts with at most two decimal places. Files must be UTF-8, up to 1,000 transactions and 256 KB.
 - Use a stable, unique bank transaction ID when available. OpenBooks skips known IDs for the same account. Conflicting details or a malformed row stop the entire import.
 - Without IDs, reimporting the same batch in a different order still adds nothing. Different batches can overlap. OpenBooks keeps repeated rows for review because two identical purchases can be real. Check flagged rows before creating expenses.
-- Each account label represents one account. Check the label before importing. Imported rows persist locally and there is no batch removal. Unmatched credits stay pending.
+- Each account label represents one account. Check the label before importing. Imported rows persist locally and there is no batch removal. Credits can match a transfer or a recorded invoice payment. Other credits stay pending.
 
 ## What works today
 
-OpenBooks is an early, single-user expense tracker. The longer-term goal is to give small businesses an open-source alternative to the parts of QuickBooks they rely on. **This version covers paid expenses only.**
+OpenBooks is an early, single-user bookkeeping app for small businesses. The goal is an open-source alternative to the everyday parts of QuickBooks.
 
 | You can | Current limits |
 | --- | --- |
 | Record a payee, payment date, amount, category and optional description | Each payment uses US dollars and one of 12 fixed categories. |
 | Correct the category directly in the transaction list | Only the category is editable. Manual expenses cannot be deleted. |
 | Match imported rows and link transfers | One checking account and one savings account. A posting date that differs from the payment date prevents a match. |
-| Compare months and see spending by category | Totals use the payment date and calendar month. The report covers spending only. |
+| Link a receipt to a purchase | Enter the details manually. One receipt per expense. Optional PDF, JPEG or PNG up to 5 MB. |
+| Suggest a category for repeating purchases | Rules match an exact debit description in one account. You confirm each new expense. |
+| Reconcile a statement | Select reviewed entries and finish at zero difference. Only the latest statement for each account can be reopened. |
+| Compare months and trace spending by category | Reports include paid expenses in a selected date range. They exclude transfers and customer payments. |
+| Invoice time and record partial payments | Each invoice groups unbilled minutes for one customer. A deposit matches one payment of the same date and amount. |
 
-There are no live bank connections, statement reconciliation, invoices or financial statements. OpenBooks runs independently of QuickBooks and never connects to your company file.
+OpenBooks has no live bank connection. It does not send invoices, process payments, file taxes or produce full financial statements. It runs independently of QuickBooks and never connects to your company file.
 
 ## Your data
 
@@ -86,7 +92,7 @@ python3 openbooks.py
 | Personal | `~/.local/share/openbooks/expenses.sqlite3` |
 | Demo | `~/.local/share/openbooks/demo.sqlite3` |
 
-`~` means your home folder. Set `OPENBOOKS_DATA_DIR` before starting the app to choose a different folder. To back up a file, stop the server first and copy the database somewhere private.
+`~` means your home folder. Set `OPENBOOKS_DATA_DIR` before starting the app to choose a different folder. Receipt attachments are stored inside the database. Stop the server and copy the file somewhere private before upgrading. When you start the new version it adds missing tables and keeps existing records.
 
 **Keep the server on a trusted computer.** It listens on the local loopback address. There is no sign-in or application-level database encryption. Keep the port private and use fictional records when sharing examples.
 

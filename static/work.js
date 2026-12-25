@@ -1,0 +1,422 @@
+"use strict";
+
+(() => {
+  const path = location.pathname;
+  const page = $("#content");
+  const dialog = $("#editor");
+  const actions = $("#actions");
+  let data;
+  let revision = 0;
+  let account = "Checking";
+  let start = localToday().slice(0, 4) + "-01-01";
+  let end = localToday();
+
+  // Insert user-provided strings as text nodes, including filenames and bank descriptions.
+  function h(tag, attributes, ...children) {
+    const node = document.createElement(tag);
+    Object.assign(node, attributes);
+    node.append(...children.flat().filter(value => value != null));
+    return node;
+  }
+
+  const box = (className, ...children) => h("div", { className }, ...children);
+  const note = text => h("p", {}, text);
+  const strong = text => h("strong", {}, text);
+  const small = text => h("small", {}, text);
+  const badge = (text, style = "") => h("span", { className: "badge " + style }, text);
+  const action = (text, onclick, style = "secondary") => h("button", { type: "button", className: style, onclick }, text);
+  const field = (text, input) => h("label", {}, text, input);
+  const input = (name, value = "", props = {}) => h("input", { name, value, required: true, ...props });
+  const dateField = (text, name, value = localToday()) => field(text, input(name, value, { type: "date", min: "1000-01-01" }));
+  const amount = (name, value = "") => input(name, value, { inputMode: "decimal", placeholder: "0.00" });
+  const fmt = day => new Date(day + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  const decimal = cents => (cents / 100).toFixed(2);
+  const tally = (list, key) => list.reduce((sum, row) => sum + row[key], 0);
+  const caption = (title, subtitle) => box("caption", strong(title), small(subtitle));
+  const price = cents => h("strong", { className: "price" }, money(cents));
+  const row = (...children) => box("item", ...children);
+  const empty = text => box("empty", text);
+  const card = (title, ...items) => h("section", { className: "card" }, h("h2", {}, title), ...items);
+  const metric = (label, value) => box("metric", small(label), strong(value));
+  const choices = (name, values, selected) => {
+    const node = h("select", { name, required: true });
+    if (!selected) node.add(new Option("Choose…", ""));
+    for (const v of values) node.add(new Option(v, v, false, v === selected));
+    return node;
+  };
+
+  async function load() {
+    const current = ++revision;
+    const params = path === "/reports" ? { start, end } : path === "/reconcile" ? { account } : {};
+    page.setAttribute("aria-busy", "true");
+    actions.replaceChildren();
+    try {
+      const fresh = await request("/api" + path + "?" + new URLSearchParams(params));
+      if (current !== revision) return;
+      data = fresh;
+      $("#demo").hidden = !data.demo;
+      const render = { "/receipts": receipts, "/rules": rules, "/invoices": billing,
+        "/reconcile": reconciliation, "/reports": reports }[path];
+      render();
+    } catch (error) {
+      if (current !== revision) return;
+      page.replaceChildren(box("empty", note(error.message), action("Retry", load)));
+    } finally {
+      if (current === revision) page.removeAttribute("aria-busy");
+    }
+  }
+
+  function editor(title, content, submitText, submit) {
+    const error = h("p", { className: "error", role: "alert", hidden: true });
+    const cancel = action(submit ? "Cancel" : "Close", () => dialog.close());
+    const save = submit ? h("button", { className: "primary" }, submitText) : null;
+    const form = h("form", { autocomplete: "off" }, h("h2", { id: "edit-heading" }, title),
+      ...content, error, h("footer", {}, cancel, save));
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (!submit || save.disabled) return;
+      const fields = Object.fromEntries(new FormData(form));
+      cancel.disabled = save.disabled = true;
+      error.hidden = true;
+      try {
+        const [endpoint, body, message] = await submit(fields);
+        await request("/api" + path + "/" + endpoint, "POST", body);
+        dialog.close();
+        await load();
+        notify(message);
+      } catch (err) {
+        error.textContent = err instanceof TypeError ? "Connection interrupted. Refresh before retrying." : err.message;
+        error.hidden = false;
+        cancel.disabled = save.disabled = false;
+        error.scrollIntoView({ block: "nearest" });
+      }
+    };
+    dialog.oncancel = event => { if (save?.disabled && cancel.disabled) event.preventDefault(); };
+    dialog.replaceChildren(form);
+    if (!dialog.open) dialog.showModal();
+    dialog.scrollTop = 0;
+    return save;
+  }
+
+  function confirmAction(title, detail, button, endpoint, body, message) {
+    editor(title, [note(detail)], button, () => [endpoint, body, message]);
+  }
+
+  async function attachment(file) {
+    if (!file.size) return null;
+    if (file.size > 5 * 1024 * 1024) throw new Error("Choose a file up to 5 MB.");
+    const reader = new FileReader();
+    return new Promise((resolve, reject) => {
+      reader.onload = () => resolve(reader.result.split(",")[1]);
+      reader.onerror = () => reject(new Error("Could not read this file."));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function receiptForm() {
+    editor("Add receipt", [
+      field("Vendor", input("vendor", "", { maxLength: 100 })),
+      box("pair", field("Amount ($)", amount("amount")), dateField("Payment date", "paid_on")),
+      field("File (optional)", input("file", "", { type: "file", required: false, accept: ".jpg,.jpeg,.png,.pdf" })),
+      small("PDF, JPEG or PNG up to 5 MB. The receipt stays in your local database."),
+      note("Adding a receipt leaves your spending unchanged until you choose to create an expense.")
+    ], "Add receipt", async fields => ["add", { ...fields, file: await attachment(fields.file) }, "Receipt added"]);
+  }
+
+  function matchReceipt(r) {
+    const category = choices("category", data.categories);
+    const group = box("choices");
+    const create = field("Category", category);
+    create.hidden = category.disabled = true;
+    const content = [caption(r.vendor, fmt(r.paid_on) + " · " + money(r.cents)),
+      note(r.choices.length ? "These expenses have the same date and amount. Check the payee before linking."
+        : "No unlinked expense has this date and amount. Check other payment dates before creating a purchase."),
+      group, create];
+    const submit = editor("Review receipt", content, "Confirm", fields => ["link", {
+      id: r.id, kind: fields.choice === "create" ? "create" : "match",
+      expense_id: Number(fields.choice), category: fields.category
+    }, fields.choice === "create" ? "Expense created" : "Receipt linked"]);
+    submit.disabled = true;
+    const option = (value, title, hint) => {
+      const radio = input("choice", value, { type: "radio" });
+      radio.onchange = () => {
+        create.hidden = category.disabled = value !== "create";
+        submit.textContent = value === "create" ? "Create expense" : "Link expense";
+        submit.disabled = false;
+      };
+      group.append(h("label", { className: "option" }, radio, caption(title, hint)));
+    };
+    for (const e of r.choices) {
+      option(String(e.id), e.payee + " · #" + e.id, [e.category, e.description].filter(Boolean).join(" · "));
+    }
+    option("create", "Create a new expense", "Adds " + money(r.cents) + " to spending");
+  }
+
+  function receipts() {
+    $("#intro").textContent = "Attach a receipt to an existing purchase or record a new one.";
+    actions.append(action("+ Add receipt", receiptForm, "primary"));
+    page.replaceChildren();
+    for (const linked of [false, true]) {
+      const items = data.receipts.filter(r => !!r.expense_id === linked);
+      const rows = items.map(r => row(caption(r.vendor, fmt(r.paid_on)),
+        r.extension ? h("a", { href: "/api/receipts/file?id=" + r.id, download: "" },
+          "Download " + r.extension.toUpperCase()) : null,
+        linked ? small(r.payee + " · " + r.category + " · #" + r.expense_id)
+          : badge(r.choices.length ? r.choices.length === 1 ? "Possible match" : r.choices.length + " matches" : "No match"),
+        price(r.cents), linked ? action("Unlink", () => confirmAction("Unlink receipt?",
+          "The " + money(r.cents) + " expense stays in your books. Only the receipt returns to review.",
+          "Unlink", "unlink", { id: r.id, expense_id: r.expense_id }, "Receipt unlinked"))
+          : action("Review", () => matchReceipt(r))));
+      page.append(card((linked ? "Linked" : "For review") + " · " + items.length,
+        rows.length ? rows : empty(linked ? "Linked receipts will appear here." : "No receipts waiting for review.")));
+    }
+  }
+
+  function ruleForm(old = {}) {
+    editor(old.id ? "Edit rule" : "New rule", [
+      field("Account", choices("account", data.accounts, old.account)),
+      field("Exact bank description", input("memo", old.memo, { maxLength: 200 })),
+      field("Suggested category", choices("category", data.categories, old.category)),
+      note("Only outgoing transactions in this account qualify. Capitalization and spaces at the ends are ignored.")
+    ], "Save rule", fields => ["save", { ...fields, id: old.id }, "Rule saved"]);
+  }
+
+  function rules() {
+    $("#intro").textContent = "Suggest a category for a repeated debit. You still decide what gets recorded in Bank review.";
+    actions.append(action("+ New rule", () => ruleForm(), "primary"));
+    const rows = data.rules.map(r => row(caption(r.memo, r.account + " · Money out"), badge(r.category),
+      action("Edit", () => ruleForm(r)), action("Remove", () => confirmAction("Remove rule?",
+        "Stop suggesting " + r.category + " for " + r.memo + ". Existing expenses keep their categories.",
+        "Remove", "remove", { id: r.id }, "Rule removed"), "plain")));
+    page.replaceChildren(card("Category suggestions · " + rows.length, rows.length ? rows :
+      empty("Create a rule using the description from an imported transaction.")));
+  }
+
+  function parseBalance(value) {
+    const parts = /^(-?)(\d{1,9})(?:\.(\d{1,2}))?$/.exec(value.trim());
+    if (!parts) return null;
+    return (Number(parts[2]) * 100 + Number((parts[3] || "").padEnd(2, "0"))) * (parts[1] ? -1 : 1);
+  }
+
+  function reconciliation() {
+    $("#intro").textContent = "Check reviewed bank entries against a statement. Unchecked entries carry forward.";
+    const selector = choices("account", data.accounts, account);
+    selector.onchange = () => { account = selector.value; load(); };
+    actions.append(field("Account", selector));
+    const prior = data.history[0];
+    const date = input("ended_on", localToday(), { type: "date", min: prior?.ended_on || "1000-01-01" });
+    const opening = amount("opening", prior ? decimal(prior.closing) : "0.00");
+    opening.readOnly = !!prior;
+    const closing = amount("closing");
+    const entries = box("entries");
+    const summary = box("metrics");
+    const submit = action("Finish statement", finish, "primary");
+    const hint = small("");
+    const selected = new Set();
+    const available = data.lines.filter(r => !r.statement_id);
+
+    function calculate() {
+      const before = parseBalance(opening.value);
+      const after = parseBalance(closing.value);
+      const cleared = tally(available.filter(r => selected.has(r.id)), "cents");
+      const computed = before === null ? null : before + cleared;
+      const delta = computed === null || after === null ? null : after - computed;
+      summary.replaceChildren(metric("Selected · " + selected.size, money(cleared)),
+        metric("Cleared balance", computed === null ? "—" : money(computed)),
+        metric("Difference", delta === null ? "—" : money(delta)));
+      summary.lastChild.classList.toggle("positive", delta === 0);
+      const invalidDate = !date.validity.valid || (prior && date.value <= prior.ended_on);
+      submit.disabled = !!invalidDate || delta !== 0;
+      hint.textContent = invalidDate ? "Choose a later statement date." : delta === null ? "Enter both balances."
+        : delta !== 0 ? "Select entries until the difference is zero." : "Balances agree.";
+    }
+
+    function displayEntries() {
+      entries.replaceChildren();
+      const visible = available.filter(r => r.posted_on <= date.value);
+      for (const r of available) if (r.posted_on > date.value) selected.delete(r.id);
+      for (const r of visible) {
+        const check = h("input", { type: "checkbox", checked: selected.has(r.id) });
+        check.onchange = () => { if (check.checked) selected.add(r.id); else selected.delete(r.id); calculate(); };
+        entries.append(h("label", { className: "item pick" }, check, caption(r.memo, fmt(r.posted_on)), price(r.cents)));
+      }
+      if (!visible.length) entries.append(empty("No reviewed entries through this date. Check Bank review for pending transactions."));
+      calculate();
+    }
+
+    function finish() {
+      const body = { account, ended_on: date.value, opening: opening.value.trim(), closing: closing.value.trim(),
+        entries: [...selected] };
+      confirmAction("Finish statement?", account + " · " + fmt(date.value) + " · " + selected.size +
+        " cleared entries. Closing balance " + money(parseBalance(closing.value)) +
+        ". Reopen the statement before changing a cleared entry.", "Finish", "finish", body, "Statement reconciled");
+    }
+
+    date.oninput = displayEntries;
+    opening.oninput = closing.oninput = calculate;
+    const history = data.history.map(s => {
+      const detail = h("details", {}, h("summary", {}, caption(fmt(s.ended_on), s.entries + " entries · Opening " +
+        money(s.opening)), price(s.closing)));
+      for (const r of data.lines.filter(line => line.statement_id === s.id)) {
+        detail.append(row(caption(r.memo, fmt(r.posted_on)), price(r.cents)));
+      }
+      if (s.id === prior.id) detail.append(box("panel", action("Reopen statement", () =>
+        confirmAction("Reopen latest statement?", "Release the cleared entries for " + account + " on " +
+          fmt(s.ended_on) + ". The completed statement will be removed. The bank entries remain available.",
+          "Reopen", "reopen", { account, id: s.id }, "Statement reopened"))));
+      return detail;
+    });
+    page.replaceChildren(card("Statement details", box("filters", field("Ending date", date),
+      field("Opening balance ($)", opening), field("Ending balance ($)", closing)), summary),
+      card("Entries to check", entries, box("panel between", hint, submit)),
+      card("Completed statements", history.length ? history : empty("No completed statements for " + account + ".")));
+    displayEntries();
+  }
+
+  function reports() {
+    $("#intro").textContent = "Trace paid expenses by category. Dates include both ends of the selected period.";
+    const from = dateField("From", "start", data.start);
+    const to = dateField("Through", "end", data.end);
+    const update = action("Run report", () => {
+      if (!from.lastChild.reportValidity() || !to.lastChild.reportValidity()) return;
+      if (from.lastChild.value > to.lastChild.value) { notify("Choose a start date on or before the end date."); return; }
+      start = from.lastChild.value;
+      end = to.lastChild.value;
+      load();
+    });
+    const groups = Object.entries(data.categories_total).sort((a, b) => b[1] - a[1]);
+    const sections = groups.map(([category, total]) => {
+      const items = data.expenses.filter(e => e.category === category);
+      const bar = box("fill");
+      bar.style.width = 100 * total / data.total + "%";
+      bar.style.background = colors[category];
+      return h("details", {}, h("summary", {}, caption(category, items.length === 1 ? "1 payment" : items.length + " payments"),
+        box("track", bar), price(total)), items.map(e => row(caption(e.payee, fmt(e.paid_on) +
+          " · Expense #" + e.id + (e.description ? " · " + e.description : "")),
+          small(e.account || "No bank link"), price(e.cents))));
+    });
+    page.replaceChildren(box("card filters", from, to, update),
+      box("card metrics", metric("Paid expenses", money(data.total)), metric("Payments", data.expenses.length),
+        metric("Categories", groups.length)), card("Spending by category",
+        sections.length ? sections : empty("No purchases in this period.")),
+      note("Transfers and invoice payments are excluded. This report covers recorded spending only."));
+  }
+
+
+  const duration = minutes => Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
+  const timeDetail = t => fmt(t.worked_on) + " · " + duration(t.minutes) + " at " + money(t.rate) + "/h";
+
+  function timeForm(entry = {}) {
+    const minutes = input("minutes", entry.minutes ?? 60, { type: "number", min: 1, max: 1440, step: 1 });
+    const rate = amount("rate", entry.rate ? decimal(entry.rate) : "");
+    const total = small("");
+    function update() {
+      const cents = parseBalance(rate.value);
+      total.textContent = cents > 0 && minutes.validity.valid ? "Line amount " +
+        money(Math.floor((Number(minutes.value) * cents + 30) / 60)) : "Use whole minutes and a positive hourly rate.";
+    }
+    rate.oninput = minutes.oninput = update;
+    update();
+    const customer = input("customer", entry.customer, { maxLength: 100 });
+    customer.setAttribute("list", "customers");
+    const names = [...new Set([...data.unbilled, ...data.invoices].map(r => r.customer))];
+    editor(entry.id ? "Edit billable time" : "Log billable time", [
+      field("Customer", customer), h("datalist", { id: "customers" }, names.map(n => new Option(n))),
+      dateField("Work date", "worked_on", entry.worked_on),
+      field("Description", input("description", entry.description, { maxLength: 200 })),
+      box("pair", field("Minutes", minutes), field("Hourly rate ($)", rate)), total
+    ], "Save time", f => ["time", { ...f, minutes: Number(f.minutes), id: entry.id }, "Billable time saved"]);
+  }
+
+  function newInvoice() {
+    const names = [...new Set(data.unbilled.map(r => r.customer))];
+    const customer = choices("customer", names, names[0]);
+    const list = box("choices");
+    const total = strong("");
+    const date = dateField("Invoice date", "issued_on");
+    const selected = new Set();
+    let cents = 0;
+    const submit = editor("Create invoice", [field("Customer", customer), date, note("Select unbilled time"), list,
+      total, small("The invoice stays local. No message will be sent.")], "Create invoice",
+      fields => ["issue", { customer: fields.customer, issued_on: fields.issued_on, entries: [...selected],
+        expected_cents: cents }, "Invoice created"]);
+    function update() {
+      const items = data.unbilled.filter(t => selected.has(t.id));
+      cents = tally(items, "cents");
+      total.textContent = "Invoice total " + money(cents);
+      submit.disabled = !items.length;
+      date.lastChild.min = items.map(t => t.worked_on).sort().pop() || "1000-01-01";
+    }
+    function show() {
+      selected.clear();
+      list.replaceChildren();
+      for (const t of data.unbilled.filter(t => t.customer === customer.value)) {
+        const check = h("input", { type: "checkbox" });
+        check.onchange = () => { if (check.checked) selected.add(t.id); else selected.delete(t.id); update(); };
+        list.append(h("label", { className: "option" }, check, caption(t.description, timeDetail(t)), price(t.cents)));
+      }
+      update();
+    }
+    customer.onchange = show;
+    show();
+  }
+
+  function payment(inv) {
+    const date = dateField("Payment date", "paid_on", localToday() < inv.issued_on ? inv.issued_on : localToday());
+    date.lastChild.min = inv.issued_on;
+    editor("Record payment", [
+      caption(inv.customer + " · Invoice #" + inv.id, "Remaining balance " + money(inv.balance)),
+      box("pair", field("Amount ($)", amount("amount", decimal(inv.balance))), date),
+      note("This applies a payment you already received. Match its deposit separately in Bank review.")
+    ], "Record payment", fields => ["pay", { ...fields, invoice_id: inv.id }, "Payment recorded"]);
+  }
+
+  function invoiceDetail(inv) {
+    const items = [
+      caption(inv.customer, "Issued " + fmt(inv.issued_on)),
+      ...inv.entries.map(t => row(caption(t.description, timeDetail(t)), price(t.cents))),
+      row(strong("Invoice total"), price(inv.total))
+    ];
+    if (inv.voided) {
+      editor("Voided invoice #" + inv.id, [...items, note("This invoice is void. No payment is due.")]);
+      return;
+    }
+    for (const p of inv.payments) {
+      items.push(row(caption("Payment #" + p.id + " · " + fmt(p.paid_on),
+        p.account ? "Matched · " + p.account + " · " + p.memo : "No deposit linked"),
+        price(-p.cents), p.account ? null : action("Undo", () => confirmAction("Undo payment?",
+          "The amount due will increase by " + money(p.cents) + ". This does not move funds.",
+          "Undo payment", "remove-payment", { id: p.id }, "Payment removed"), "plain")));
+    }
+    items.push(row(strong("Balance due"), price(inv.balance)));
+    if (inv.balance) items.push(action("Record payment", () => payment(inv), "primary"));
+    if (!inv.payments.length) items.push(action("Void invoice", () => confirmAction("Void invoice #" + inv.id + "?",
+      "Its time entries will return to unbilled time so you can correct and invoice them again.",
+      "Void invoice", "void", { id: inv.id }, "Invoice voided"), "plain"));
+    editor("Invoice #" + inv.id, items);
+  }
+
+  function billing() {
+    $("#intro").textContent = "Log time, invoice it once and record payments already received.";
+    const create = action("+ Create invoice", newInvoice, "primary");
+    create.disabled = !data.unbilled.length;
+    actions.append(action("Log time", () => timeForm()), create);
+    const unbilled = data.unbilled.map(t => row(caption(t.customer, t.description), small(timeDetail(t)),
+      price(t.cents), action("Edit", () => timeForm(t), "plain")));
+    const invoices = data.invoices.map(inv => {
+      const status = inv.voided ? "Void" : !inv.balance ? "Paid" : inv.balance === inv.total ? "Open" : "Partial";
+      return row(caption("#" + inv.id + " · " + inv.customer, fmt(inv.issued_on)),
+        badge(status, status === "Paid" ? "paid" : "neutral"),
+        caption(money(inv.balance) + " due", money(inv.total) + " total"),
+        action("View", () => invoiceDetail(inv)));
+    });
+    page.replaceChildren(box("card metrics", metric("Unbilled time", money(tally(data.unbilled, "cents"))),
+      metric("Outstanding", money(tally(data.invoices, "balance"))),
+      metric("Payments received", money(tally(data.invoices.flatMap(i => i.payments), "cents")))),
+      card("Unbilled time", unbilled.length ? unbilled : empty("Log billable time to prepare an invoice.")),
+      card("Invoices", invoices.length ? invoices : empty("Your invoices and payment history will appear here.")));
+  }
+
+  window.addEventListener("pageshow", event => { if (event.persisted) load(); });
+  load();
+})();
