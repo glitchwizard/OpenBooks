@@ -2,12 +2,18 @@
 
 import re
 from collections import defaultdict
+from datetime import date
 
 from expenses import amount_in_cents, validate_date
-from fields import identifier, selection, validate_account
+import chart
+from fields import identifier, selection
 
 
 def initialize(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS coverage (
+        statement INTEGER PRIMARY KEY REFERENCES statements(id) ON DELETE CASCADE,
+        start TEXT, outflow INTEGER, inflow INTEGER, count INTEGER, note TEXT NOT NULL, deferred TEXT NOT NULL
+    )""")
     db.execute("""
         CREATE TABLE IF NOT EXISTS statements (
             id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, ended_on TEXT NOT NULL,
@@ -32,10 +38,11 @@ def balance(text):
 
 def history(db, account):
     return [dict(r) for r in db.execute("""
-        SELECT s.*, count(c.line_id) AS entries FROM statements s
+        SELECT s.*, v.note, v.start, v.count AS checked, v.deferred, count(c.line_id) AS entries FROM statements s
+        LEFT JOIN coverage v ON v.statement=s.id
         LEFT JOIN cleared c ON c.statement_id = s.id
         WHERE s.account = ? GROUP BY s.id ORDER BY s.ended_on DESC
-    """, (validate_account(account),))]
+    """, (chart.check(db, account, "bank", "card"),))]
 
 
 def reconcile_data(db, account):
@@ -47,11 +54,17 @@ def reconcile_data(db, account):
         WHERE b.account = ? AND (b.decision_id IS NOT NULL OR d.id IS NOT NULL)
         ORDER BY b.posted_on, b.id
     """, (account,))
-    return {"history": statements, "lines": [dict(r) for r in lines]}
+    opening = db.execute("SELECT statement FROM opening_bank WHERE account=?", (account,)).fetchone()
+    pending = db.execute("""
+        SELECT id,posted_on,memo,cents FROM bank_lines b WHERE account=? AND decision_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM deposit_links WHERE line_id=b.id) ORDER BY posted_on,id
+    """, (account,))
+    return {"history": statements, "lines": [dict(r) for r in lines],
+            "pending": [dict(r) for r in pending], "opening": opening[0] if opening else None}
 
 
 def finish(db, fields):
-    account = validate_account(fields.get("account"))
+    account = chart.check(db, fields.get("account"), "bank", "card")
     end = fields.get("ended_on")
     validate_date(end)
     opening = balance(fields.get("opening"))
@@ -60,14 +73,39 @@ def finish(db, fields):
     prior = current["history"]
     if prior and (prior[0]["ended_on"] >= end or prior[0]["closing"] != opening):
         raise ValueError("Use the previous closing balance and a later statement date.")
+    if not prior and current["opening"] is not None and opening != current["opening"]:
+        raise ValueError("Start with the imported statement balance.")
     eligible = {r["id"]: r for r in current["lines"] if not r["statement_id"] and r["posted_on"] <= end}
     ids = selection(fields.get("entries"), allow_empty=True)
     if any(key not in eligible for key in ids):
         raise ValueError("A selection is unavailable. Check the account, date and cleared entries.")
     if opening + sum(eligible[key]["cents"] for key in ids) != closing:
         raise ValueError("The difference must be exactly $0.00 before finishing.")
+    pending = [r["id"] for r in current["pending"] if r["posted_on"] <= end]
+    deferred = sorted(set(eligible).difference(ids).union(pending))
+    note = fields.get("note", "")
+    if not isinstance(note, str) or len(note) > 500 or (pending and not note.strip()):
+        raise ValueError("Explain outstanding rows through the statement date in up to 500 characters.")
+    count = fields.get("count")
+    start = outflow = inflow = None
+    if count is not None:
+        start = fields.get("start")
+        validate_date(start)
+        close = db.execute("SELECT day FROM cutover").fetchone()
+        last = prior[0]["ended_on"] if prior else close[0] if close else None
+        if start > end or (last and (date.fromisoformat(start) - date.fromisoformat(last)).days != 1):
+            raise ValueError("Check statement coverage. Start the day after the previous close.")
+        outflow, inflow = balance(fields.get("outflow")), balance(fields.get("inflow"))
+        if (type(count) is not int or count != len(ids)
+                or outflow != sum(max(0, -eligible[k]["cents"]) for k in ids)
+                or inflow != sum(max(0, eligible[k]["cents"]) for k in ids)):
+            raise ValueError("Check the statement count and both totals. Offsetting entries may be missing.")
+        if deferred and not note.strip():
+            raise ValueError("Explain the outstanding rows before verifying coverage.")
     key = db.execute("INSERT INTO statements(account, ended_on, opening, closing) VALUES (?, ?, ?, ?)",
                      (account, end, opening, closing)).lastrowid
+    db.execute("INSERT INTO coverage VALUES (?,?,?,?,?,?,?)",
+               (key, start, outflow, inflow, count, note.strip(), ", ".join(map(str, deferred))))
     db.executemany("INSERT INTO cleared(statement_id, line_id) VALUES (?, ?)", [(key, i) for i in ids])
 
 
@@ -86,11 +124,18 @@ def spending(db, start, end):
     if start > end:
         raise ValueError("The start date must be on or before the end date.")
     rows = [dict(r) for r in db.execute("""
-        SELECT e.*, b.account FROM expenses e
+        SELECT e.*, coalesce(b.account, f.account) AS account FROM expenses e
+        LEFT JOIN funding f ON f.expense=e.id
         LEFT JOIN bank_decisions d ON d.expense_id = e.id
         LEFT JOIN bank_lines b ON b.decision_id = d.id
         WHERE e.paid_on BETWEEN ? AND ? ORDER BY e.paid_on DESC, e.id DESC
     """, (start, end))]
+    rows.extend(dict(r) for r in db.execute("""
+        SELECT b.id, b.account, b.posted_on AS paid_on, b.memo AS payee, d.target AS category,
+               'Refund' AS description, -b.cents AS cents FROM bank_lines b
+        JOIN bank_decisions d ON d.id=b.decision_id WHERE d.kind='refund' AND b.posted_on BETWEEN ? AND ?
+    """, (start, end)))
+    rows.sort(key=lambda r: r["paid_on"], reverse=True)
     totals = defaultdict(int)
     for r in rows:
         totals[r["category"]] += r["cents"]

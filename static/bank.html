@@ -33,7 +33,7 @@
         Import CSV
       </button>
     </div>
-    <p class="lead">Review transactions from both accounts. Only creating a new expense changes your spending.</p>
+    <p class="lead">Review bank and card transactions. Match existing records before adding income or spending.</p>
     <noscript>Enable JavaScript to review transactions.</noscript>
     <div id="load-error" role="alert" hidden>
       Could not load bank transactions. <button class="secondary" id="retry">Retry</button>
@@ -65,7 +65,7 @@
       <label>Review or paste CSV data
         <textarea id="csv" required spellcheck="false" rows="5" placeholder="date,description,amount,id&#10;2026-05-01,Studio rent,-1200.00,a1&#10;2026-05-02,Transfer,500.00,a2"></textarea>
       </label>
-      <p>Use YYYY-MM-DD dates and signed dollar amounts. Money out is negative. The id column is optional. Use bank IDs to recognize rows across overlapping files.</p>
+      <p>Use YYYY-MM-DD dates and signed dollar amounts. Money out is negative. For cards use negative charges and positive refunds and payments. The id column is optional. Use bank IDs to recognize rows across overlapping files.</p>
       <p>Up to 1,000 rows or 256 KB per file. Imported rows stay on this computer and wait for review.</p>
       <p class="error" role="alert" hidden></p>
       <footer>
@@ -81,7 +81,9 @@
       <div id="summary"></div>
       <p id="warning" hidden></p>
       <p id="reason"></p>
+      <button type="button" class="secondary" id="near">Search within 7 days</button>
       <div id="choices"></div>
+      <label id="destination" hidden>Post to<select id="posting" required disabled></select></label>
       <div id="create-fields" hidden>
         <label>Payee<input id="payee" maxlength="100" required></label>
         <label>Category<select id="category" required><option value="">Select a category</option></select></label>

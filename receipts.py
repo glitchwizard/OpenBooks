@@ -5,7 +5,8 @@ import binascii
 import hashlib
 
 from expenses import amount_in_cents, check_reviewed_matches, record, valid_category, validate_date
-from fields import identifier, required_text, validate_account
+import chart
+from fields import identifier, required_text
 
 MAX_BYTES = 5 * 1024 * 1024
 FORMATS = {b"%PDF-": "pdf", b"\xff\xd8\xff": "jpg", b"\x89PNG\r\n\x1a\n": "png"}
@@ -108,9 +109,9 @@ def rule_list(db):
 
 
 def save_rule(db, fields):
-    account = validate_account(fields.get("account"))
+    account = chart.check(db, fields.get("account"), "bank", "card")
     memo = required_text(fields, "memo", 200)
-    category = valid_category(fields.get("category"))
+    category = valid_category(fields.get("category"), db)
     if "id" in fields:
         remove_rule(db, fields)
     if db.execute("SELECT 1 FROM category_rules WHERE account = ? AND normalized = ?",

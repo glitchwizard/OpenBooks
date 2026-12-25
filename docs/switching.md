@@ -1,0 +1,167 @@
+# Rehearse a month before switching
+
+Start with a fictional business. You can check this example independently with a calculator. It uses the cash basis, a January fiscal year start and US dollars. Keep your current books authoritative during any private comparison. Do not send a second invoice, collect again or move funds for a rehearsal.
+
+[Archive the source first](archive.md) · [Try the smaller demo](walkthrough.md) · [Installation](../README.md#try-the-demo)
+
+## Start with empty books
+
+From the folder containing `openbooks.py`, run the following in a macOS or Linux terminal. Keep this terminal open so the folder names remain available. Use temporary folders only for invented examples.
+
+```sh
+trial="$(mktemp -d)" && mkdir "$trial/before" "$trial/working" "$trial/restored"
+OPENBOOKS_DATA_DIR="$trial/working" python3 openbooks.py --port 8781
+```
+
+Open [the empty books](http://127.0.0.1:8781/books). The sample demo already contains purchases, so it cannot take a new opening. On Windows, create three empty folders, set `$env:OPENBOOKS_DATA_DIR` to the working folder in PowerShell and run `py openbooks.py --port 8781`. Use File Explorer for the copies below, always with the server stopped.
+
+## Map the accounts
+
+In **Books → Accounts**, keep the built-in Checking and Savings accounts. Paste this block. Select **Preview accounts** and then **Confirm mapping**.
+
+```csv
+code,name,type,parent,active
+card1,Company card,card,,yes
+```
+
+Choose stable codes for additional accounts. Use up to 40 letters, digits, hyphens or underscores, starting with a letter or digit. Keep the codes distinct even when capitalization changes. Use `bank`, `card`, `income`, `expense`, `asset`, `liability` or `equity`. For subaccounts, supply the parent's code of the same type. A parent and a child each keep their own activity. Compare individual balances without adding a parent's subtotal twice.
+
+Convert a **copy** of the source list to these columns. Check duplicate warnings and resolve unknown types. Reuse the code to rename an account, or set active to `no` to retire it after review. Historical postings keep their codes. Reactivate a bank or card to reconcile it again. Built-in codes are reserved. Save your source-to-code mapping privately.
+
+Stop with **Ctrl+C**. Make the pre-import copy and restart.
+
+```sh
+cp "$trial/working/expenses.sqlite3" "$trial/before/"
+OPENBOOKS_DATA_DIR="$trial/working" python3 openbooks.py --port 8781
+```
+
+## Compare the opening
+
+In **Books → Opening**, use **January 31, 2024** as the prior close. February 1 is the first day for new transactions. Paste the following as balances. Enter debits as positive, credits as negative and card debt as negative. The last column is required only for bank and card accounts.
+
+```csv
+account,balance,statement
+Checking,940,1000
+Savings,100,100
+card1,0,0
+Owner equity,-1040,
+```
+
+The January books include a $60 payment still absent from the bank statement. Paste it in the outstanding items field.
+
+```csv
+account,reference,amount
+Checking,old-1,-60
+```
+
+Change the statement balance to `1000.01` and preview. The one-cent mismatch should stop the import. Restore `1000`, preview again and check each figure against the prior close. Checking should be $1,000 less $60, or $940. Confirm once. Repeating the same submission cannot add a second opening. Correct a wrong opening by [returning to the saved copy](#restore-and-check).
+
+Use verified balance sheet accounts. Do not enter income, expenses or earlier bank activity again. For a midyear start, retain the earlier profit and loss report separately. The app does not reconstruct that part of the year. Choose a year boundary if you need a complete year in one file. Stop if the closing figures include an unsupported outstanding balance.
+
+## Bring forward one customer and one purchase
+
+1. In **Books → Aging**, expand **Bring forward an open invoice**. Enter Studio, reference `INV-12`, original amount $100, issue date January 1 and due date January 31, 2024. Paste the earlier payment below and save.
+
+   ```csv
+   date,amount
+   2024-01-20,30
+   ```
+
+2. In **Invoices**, view Studio and record a $20 payment dated February 10. Rerun Aging as of January 31 and February 15. Expect $70 current, then $50 in the 1–30 day group. The January payment belongs to the prior books. Review disputes and missing dates separately.
+3. Under **Receipts**, add a $20 Paper receipt dated February 9. Attach a small fictional PDF, PNG or JPEG if available. Review it and create one **Other** expense. Its funding remains unassigned until the bank match.
+
+## Review three files
+
+In **Bank review → Import CSV**, import each block into the named account. Keep signed amounts. Reimport the first block and check that it adds nothing.
+
+**Checking**
+
+```csv
+date,description,amount,id
+2024-02-01,Earlier check,-60,a
+2024-02-10,Studio,20,b
+2024-02-11,Capital,150,c
+2024-02-12,Draw,-40,d
+2024-02-13,Paper,-20,e
+2024-02-14,Card,-50,f
+2024-02-15,Savings,-200,g
+```
+
+**Company card**
+
+```csv
+date,description,amount,id
+2024-02-03,Shop,-80,h
+2024-02-07,Return,15,i
+2024-02-14,Card,50,j
+```
+
+**Savings**
+
+```csv
+date,description,amount,id
+2024-02-16,Savings,200,k
+2024-02-28,Interest,8.65,l
+```
+
+| Entry | Decision | Expected effect |
+| --- | --- | --- |
+| Earlier check | Clear opening item `old-1` | No second expense |
+| Studio | Match the payment | $50 still due, no extra income |
+| Capital and Draw | Contribution and withdrawal to Owner equity | $110 increase in equity before profit |
+| Paper | Search within 7 days and match the existing expense | One $20 purchase dated February 9 |
+| Card payment and Savings movement | Link each pair as a transfer. Widen the dates for Savings. | Two transfers, four bank rows, no spending |
+| Shop and Return | Create an $80 Software expense. Record a $15 refund to Software. | $65 net card spending |
+| Interest | Record income to Interest | $8.65 income |
+
+Check references before confirming. An equal amount can belong to another transaction. Nearby payments must be received on or before their deposit date. An unmatched receipt of customer money stays in **Undeposited payments**. A transfer crossing month-end stays in **Transfers in transit** between its two posting dates. Investigate each remaining balance. Leave unexplained rows pending.
+
+## Close February
+
+On **Reconcile**, enter February 1–29, 2024 for each account. Enter the count and both positive totals from the independent statement. Select each listed entry. Only here, enter the card opening and closing **amount owed as positive**.
+
+| Account | Opening | Rows | Out or charges | In or credits | Closing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Checking | 1,000.00 | 7 | 370.00 | 170.00 | 800.00 |
+| Company card | 0.00 | 3 | 80.00 | 65.00 | 15.00 |
+| Savings | 100.00 | 2 | 0.00 | 208.65 | 308.65 |
+
+A missing $42 debit and $42 credit would leave the same closing balance. Check both totals, the count and the actual rows. If you omit all four coverage fields, the saved statement stays **unverified**. Explain outstanding rows, check excluded transactions in the source and verify each missing period independently. Check for late imports even after finishing. Reopen completed statements newest first if a correction is needed. Either cleared side locks a transfer.
+
+In **Books → Financials**, run February 1–29. Look for $28.65 income, $85 expense and a **$56.35 loss**. Gross purchases in Expenses are $100. Reports deducts the $15 refund. Assets are $1,108.65, liabilities $15 and equity $1,093.65. The $50 still due is in Aging and has no place in cash collected.
+
+Expand an account to trace the activity or use **Journal** to see both sides, original postings and reversals. Review any unassigned funding in **Accounts**. **Export reports** saves a private file with the basis, dates, totals and source entries. The trial balance is cumulative before closing income and expense accounts. The balance sheet separates prior results since opening from current calendar-year results. Align the source's closing convention before comparing.
+
+Paste the independent trial balance in **Check the trial balance**. Both sides total $1,193.65. Change Checking to 799 and Savings to 309.65 to see two errors even though the totals still balance. Return to the original figures before continuing.
+
+```csv
+account,balance
+Checking,800
+Savings,308.65
+card1,-15
+Owner equity,-1150
+Services,-20
+Interest,-8.65
+Software,65
+Other,20
+```
+
+## Restore and check
+
+Stop the server. Preserve the working copy. Start a separate copy with the same version.
+
+```sh
+cp "$trial/working/expenses.sqlite3" "$trial/restored/"
+OPENBOOKS_DATA_DIR="$trial/restored" python3 openbooks.py --port 8781
+```
+
+Reload and verify the same reports to the cent. Open the Paper receipt and download its file. Trace a transfer to both bank rows, Studio's payment to the deposit and the Checking statement to its seven entries. [Verify the separate archive](archive.md) with a second copy. A missing document or unexplained cent stops the decision.
+
+For rollback, stop again. Copy the untouched pre-import file into a fresh folder. Start that copy and confirm the chart is present with no opening or activity.
+
+```sh
+mkdir "$trial/rollback" && cp "$trial/before/expenses.sqlite3" "$trial/rollback/"
+OPENBOOKS_DATA_DIR="$trial/rollback" python3 openbooks.py --port 8781
+```
+
+For a real decision, use a private durable folder and a complete month on identical dates and reporting basis. Keep a variance list with the account or reference, expected amount, actual amount, cause, owner and resolution. Require zero unexplained differences, recoverable originals, all pending items explained and a decision on each connected service. The owner decides whether to switch.

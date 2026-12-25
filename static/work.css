@@ -90,3 +90,11 @@ footer { flex-wrap: wrap; }
   .pick .price { flex-shrink: 0; }
   footer button { min-width: min-content; }
 }
+
+.books .book-inputs { display: grid; gap: 14px; justify-items: start; }
+.books .book-inputs label { width: 100%; }
+.books textarea { display: block; margin-top: 8px; border: 1px solid #c4d2d3; border-radius: 9px;
+  font: 14px/1.6 ui-monospace, monospace; padding: 12px; resize: vertical; width: 100%; }
+.books select { min-width: 0; max-width: min(100%, 320px); }
+.books #book-error:not([hidden]) { color: #942e19; background: #fff1e9; padding: 16px; margin-bottom: 16px; }
+.books .item > strong { font-variant-numeric: tabular-nums; }

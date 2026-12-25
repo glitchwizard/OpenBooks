@@ -22,7 +22,10 @@ def amount_in_cents(value):
     return cents
 
 
-def valid_category(category):
+def valid_category(category, db=None):
+    if db is not None:
+        import chart
+        return chart.check(db, category, "expense")
     if category not in CATEGORIES:
         raise ValueError("Choose a category.")
     return category
@@ -54,7 +57,7 @@ def record(db, fields):
     description = fields.get("description", "")
     if not isinstance(description, str) or len(description) > 200:
         raise ValueError("Use up to 200 characters for the description.")
-    category = valid_category(fields.get("category"))
+    category = valid_category(fields.get("category"), db)
     cents = amount_in_cents(fields.get("amount"))
     # Allocate in the same statement as the insert, even for simultaneous saves.
     cursor = db.execute("""
