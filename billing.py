@@ -95,7 +95,7 @@ def issue(db, fields):
         validate_date(due)
         if due < issued:
             raise ValueError("The due date cannot precede the issue date.")
-        db.execute("INSERT INTO terms(invoice,due) VALUES (?,?)", (invoice.lastrowid, due))
+        db.execute("INSERT INTO terms(invoice,due) VALUES (?,?)", (invoice, due))
     for key in ids:
         revision = identifier(revisions.get(str(key), 1))
         if not db.execute("""
