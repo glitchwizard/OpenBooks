@@ -2,19 +2,21 @@
 
 This example uses only fictional records. You’ll match a receipt and a bank charge to one purchase, invoice two hours of work, and check a statement down to the cent.
 
-Start [the demo](../README.md#try-the-demo) with a fresh database. The sample month opens with 12 expenses totaling **$4,113.14**. If you’ve already changed the demo, choose an unused directory for `OPENBOOKS_DATA_DIR` before launching. Leave the original directory in place.
+Start [the demo](../README.md#try-the-demo). The sample month opens with 12 expenses totaling **$4,113.14**. If the total is different or you already reviewed some entries, [start a fresh demo](../README.md#start-a-fresh-demo). This leaves your earlier work intact.
 
 **Working in two tabs?** If another tab changes the possible expense matches, selected billable time or invoice balance, OpenBooks asks you to refresh before saving. Check what was already recorded before trying again. Two purchases or payments can legitimately have the same amount.
 
 ## 1. Keep one purchase on the books
 
-In **Receipts**, review the $45 Figma receipt. Select the existing Figma expense and choose **Link expense**. In **Bank review**, review the $45 debit and choose **Match Figma**. The receipt and the bank entry now refer to the same payment. Spending stays at $4,113.14.
+1. In **Receipts**, choose **Review** beside the $45 Figma receipt. Select the existing Figma expense and choose **Link expense**.
+2. In **Bank review**, choose **Review** beside the $45 debit. Select **Match Figma**, then **Match expense**.
+3. Return to **Expenses**. Spending stays at $4,113.14 because the receipt and the bank entry refer to the same purchase.
 
 If you link the wrong receipt, select **Unlink**. The expense remains in the books. A new receipt can also create an expense when there is no existing purchase to link. With several candidates, check the payee and description before choosing one.
 
 ## 2. Separate a transfer from a purchase
 
-In **Bank review**, open the $500 transfer from Checking and link it with Savings. Both rows move to **Reviewed** together. There is no change to spending.
+In **Bank review**, choose **Review** beside the $500 transfer out of Checking. Select **Link transfer with Savings**, then **Link transfer**. Both rows move to **Reviewed** together. There is no change to spending.
 
 In **Rules**, find the Oak Street Cafe rule. It suggests Meals for a debit in Checking with that exact description. The comparison ignores capitalization and leading or trailing spaces. A credit or a different account will not trigger the rule.
 
@@ -26,7 +28,7 @@ Under **Invoices**, select **Create invoice**. Check the Willow Studio entry and
 
 To add your own example, use **Log time**. Enter minutes and an hourly rate in US dollars. OpenBooks rounds each line to the nearest cent, with half a cent rounded up. An invoice can include several entries for the same customer.
 
-Open the Willow Studio invoice, select **Record payment**, enter $50 and keep today’s date. The customer now owes **$70**.
+Choose **View** beside the Willow Studio invoice, then **Record payment**. Replace the suggested $120 with $50 and keep today’s date. Choose **Record payment** to save. The customer now owes **$70**.
 
 ## 4. Match the deposit without applying a second payment
 
@@ -53,7 +55,7 @@ In **Reconcile**, choose Checking and today’s date. Enter an opening balance o
 | Willow Studio payment | +$50.00 |
 | **Net change** | **−$513.75** |
 
-Try an ending balance of `486.24`. The difference is one cent and finishing is disabled. Correct it to `486.25` and choose **Finish statement**. The next statement starts at that closing balance. Unchecked entries carry forward.
+Try an ending balance of `486.24`. The difference is one cent and finishing is disabled. Correct it to `486.25`, choose **Finish statement** and confirm with **Finish**. The next statement starts at that closing balance. Unchecked entries carry forward.
 
 Only reviewed bank entries dated on or before the end date are selectable. A cleared entry is locked. To correct a past decision, reopen statements in reverse order for the affected account. For a transfer, check both accounts.
 

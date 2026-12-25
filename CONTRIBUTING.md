@@ -13,6 +13,18 @@ You can help by checking a total, improving a confusing step or submitting a sma
 
 [Search existing issues](https://github.com/glitchwizard/OpenBooks/issues) before opening a new one. For a **new feature**, describe the problem and wait for the maintainer to agree on the behavior and scope before implementing it. A suggestion is an invitation to discuss the work.
 
+## Share a bookkeeping example
+
+You can help without running the app. Think of a transaction you would want to double-check. Make up the names, dates and amounts. [Open a GitHub issue](https://github.com/glitchwizard/OpenBooks/issues/new) with a short title and three details.
+
+| What to include | A fictional example |
+| --- | --- |
+| What happened | I paid $12 for lunch on Monday and bought the same lunch on Tuesday. |
+| What appeared in the records | My bank lists both $12 charges on Tuesday. I already recorded Monday’s lunch from a receipt. |
+| What you expect | I spent $24. I want to keep both lunches and avoid counting Monday’s twice. |
+
+OpenBooks currently suggests matches only when the date and amount agree. If you’ve tried your example, include what the app showed. Leave out bank files, receipts, screenshots of live accounts and customer information.
+
 ## Give us a reproducible example
 
 [Open an issue](https://github.com/glitchwizard/OpenBooks/issues/new) with one problem, the steps to reproduce it, the result you expected and what happened instead. Include your operating system, browser and Python version for setup problems.
@@ -34,7 +46,7 @@ python3 -m unittest discover -s tests -v
 python3 openbooks.py --demo --port 8766
 ```
 
-Open [the demo](http://127.0.0.1:8766) and check for **Sample data**. The tests use temporary databases and a local server on an available port. The interactive demo keeps changes. For a clean run, point `OPENBOOKS_DATA_DIR` to a new empty folder before starting the demo. Leave existing databases intact.
+Open [the demo](http://127.0.0.1:8766) and check for **Sample data**. The tests use temporary databases and a local server on an available port. The interactive demo keeps changes. For a clean run, [start a fresh demo](README.md#start-a-fresh-demo).
 
 ## Find the right file
 

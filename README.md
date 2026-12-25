@@ -21,7 +21,25 @@ You need a recent browser and Python 3.10 or newer with SQLite. There are no pac
 
 On Windows, use `py` in place of `python3` if you use the Python launcher.
 
-**Want to try the whole workflow?** Start with a fresh demo and [walk through a month of bookkeeping](docs/walkthrough.md). Follow one purchase from receipt to report and see why matching a deposit leaves the customer’s balance alone. The $25 example below is independent.
+**Pick one example to start.** [Correct a $25 purchase](#try-correcting-a-25-purchase) or [walk through a month of bookkeeping](docs/walkthrough.md). Both start with 12 purchases totaling $4,113.14. OpenBooks saves your changes. If you already tried one example, [start a fresh demo](#start-a-fresh-demo) for the other.
+
+### Start a fresh demo
+
+Run one of these commands from the folder containing `openbooks.py`. Each run uses a new temporary folder. Your saved demo and personal records stay where they are.
+
+**macOS or Linux**
+
+```sh
+OPENBOOKS_DATA_DIR="$(mktemp -d)" python3 openbooks.py --demo --port 8780
+```
+
+**Windows with the Python launcher**
+
+```powershell
+py -c "import os, tempfile, openbooks; os.environ['OPENBOOKS_DATA_DIR'] = tempfile.mkdtemp(); openbooks.main()" --demo --port 8780
+```
+
+Open [127.0.0.1:8780](http://127.0.0.1:8780) and check for **Sample data** and **$4,113.14**. Stop this copy with **Ctrl+C** before running the command again. Use fictional records only. Your operating system may clear the temporary folder.
 
 ### Try correcting a $25 purchase
 
@@ -98,7 +116,7 @@ python3 openbooks.py
 
 ## Help shape OpenBooks
 
-**Run the example and tell us where you got stuck.** If you keep books, describe one step you still need before you could rely on that monthly total. A fictional transaction and the result you expect are enough.
+**What would make you question the total?** If you keep books, [share a made-up transaction](CONTRIBUTING.md#share-a-bookkeeping-example) and the result you expect. You can contribute without installing OpenBooks or writing code. Keep your real records private.
 
 [Browse issues](https://github.com/glitchwizard/OpenBooks/issues) · [Report a problem or suggest a workflow](https://github.com/glitchwizard/OpenBooks/issues/new) · [Read the contributor guide](CONTRIBUTING.md)
 
