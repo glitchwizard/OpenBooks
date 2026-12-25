@@ -53,6 +53,7 @@ const colors = {
 const icons = { Rent: "rent", Travel: "travel", Software: "software", "Office supplies": "office",
   Utilities: "utilities", Meals: "meals" };
 
+let accountLabels = {};
 let month = localToday().slice(0, 7);
 let chartEnd = month;
 let requestId = 0;
@@ -76,11 +77,12 @@ async function showMonth(selected) {
     $("#demo").hidden = !data.demo;
     $("#sections").hidden = !data.bank_review;
     $("#total").textContent = money(data.totals[month] || 0);
+    accountLabels = data.labels;
     renderChart(data.totals);
     renderBreakdown(data.expenses);
     renderRows(data.expenses, data.categories);
     if (form.elements.category.length === 1) {
-      data.categories.forEach(name => form.elements.category.add(new Option(name, name)));
+      data.categories.forEach(name => form.elements.category.add(new Option(accountLabels[name], name)));
     }
     $("#add").disabled = false;
     $("#report").hidden = false;
@@ -168,25 +170,25 @@ function renderBreakdown(expenses) {
   }
   for (const [name, cents] of [...groups].sort((a, b) => b[1] - a[1])) {
     const item = element("li");
-    item.style.setProperty("--color", colors[name]);
+    item.style.setProperty("--color", colors[name] || colors.Other);
     item.append(element("span", name), element("strong", money(cents)));
     legend.append(item);
-    segment(cents / total * 100, colors[name], groups.size > 1 ? 0.55 : 0);
+    segment(cents / total * 100, colors[name] || colors.Other, groups.size > 1 ? 0.55 : 0);
   }
 }
 
 function categoryField(expense, categories) {
   const chip = element("div", undefined, "chip");
-  chip.style.setProperty("--color", colors[expense.category]);
+  chip.style.setProperty("--color", colors[expense.category] || colors.Other);
   const icon = icons[expense.category] || "receipt";
   // The only markup here is a reference to our own fixed set of symbols.
   chip.innerHTML = '<svg aria-hidden="true"><use href="#' + icon + '"/></svg>';
-  chip.append(element("span", expense.category));
+  chip.append(element("span", accountLabels[expense.category]));
   chip.insertAdjacentHTML("beforeend", '<svg class="arrow" aria-hidden="true"><use href="#down"/></svg>');
   const select = element("select");
   select.setAttribute("aria-label", "Category for " + expense.payee + " on " + expense.paid_on);
   for (const category of categories) {
-    select.add(new Option(category, category, false, category === expense.category));
+    select.add(new Option(accountLabels[category], category, false, category === expense.category));
   }
   select.onchange = async () => {
     const hadFocus = document.activeElement === select;
@@ -198,10 +200,10 @@ function categoryField(expense, categories) {
         document.getElementById(select.id)?.focus({ preventScroll: true });
       }
       notify("Category updated");
-    } catch {
+    } catch (err) {
       select.disabled = false;
       select.value = expense.category;
-      notify("Could not update category. Try again.");
+      notify(err.message);
     }
   };
   select.id = "category-" + expense.id;

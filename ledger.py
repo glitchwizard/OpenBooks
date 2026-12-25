@@ -1,0 +1,117 @@
+"""Cash ledger. Positive cents are debits, negative cents are credits.
+
+Within each SQLite write transaction compare economic events with their latest
+postings. A changed event reverses the original before posting its replacement.
+The journal and posting rows are never edited or removed by the application.
+"""
+
+import json
+from collections import defaultdict
+
+import chart
+from expenses import validate_date
+
+
+def initialize(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS journal (
+        id INTEGER PRIMARY KEY, source TEXT NOT NULL, day TEXT NOT NULL, memo TEXT NOT NULL,
+        reason TEXT NOT NULL, reversal_of INTEGER UNIQUE REFERENCES journal(id),
+        recorded TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS postings (
+        entry INTEGER REFERENCES journal(id), account TEXT REFERENCES chart(code),
+        cents INTEGER NOT NULL CHECK(typeof(cents)='integer' AND cents!=0),
+        PRIMARY KEY (entry,account))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS current_events (
+        source TEXT PRIMARY KEY, entry INTEGER UNIQUE REFERENCES journal(id), version TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS funding (
+        expense INTEGER PRIMARY KEY REFERENCES expenses(id), account TEXT NOT NULL REFERENCES chart(code))""")
+
+
+def post(db, source, day, memo, reason, amounts, reversal=None):
+    validate_date(day)
+    if (len(amounts) < 2 or any(type(n) is not int or not n for n in amounts.values())
+            or sum(amounts.values()) != 0):
+        raise ValueError("Journal debits and credits must agree to the cent.")
+    key = db.execute("""INSERT INTO journal(source,day,memo,reason,reversal_of)
+                        VALUES (?,?,?,?,?)""", (source, day, memo, reason, reversal)).lastrowid
+    db.executemany("INSERT INTO postings VALUES (?,?,?)", [(key, k, v) for k, v in amounts.items()])
+    return key
+
+
+def events(db):
+    for key, day, payee, category, cents, account in db.execute("""
+        SELECT e.id,e.paid_on,e.payee,e.category,e.cents,coalesce(b.account,f.account,'Unassigned funding')
+        FROM expenses e LEFT JOIN bank_decisions d ON d.expense_id=e.id
+        LEFT JOIN bank_lines b ON b.decision_id=d.id LEFT JOIN funding f ON f.expense=e.id
+    """):
+        yield f"Expense {key}", day, payee, {category: cents, account: -cents}
+    for key, day, cents, invoice, customer in db.execute("""
+        SELECT p.id,p.paid_on,p.cents,i.id,i.customer FROM payments p JOIN invoices i ON i.id=p.invoice_id
+    """):
+        yield f"Payment {key}", day, f"Invoice {invoice} · {customer}", {
+            "Undeposited payments": cents, "Services": -cents}
+    for key, day, account, cents, memo, kind, target, payment in db.execute("""
+        SELECT b.id,b.posted_on,b.account,b.cents,b.memo,d.kind,d.target,p.payment_id
+        FROM bank_lines b LEFT JOIN bank_decisions d ON d.id=b.decision_id
+        LEFT JOIN deposit_links p ON p.line_id=b.id
+        WHERE p.id IS NOT NULL OR d.kind IN ('transfer','income','owner','refund')
+    """):
+        if payment:
+            target = "Undeposited payments"
+            memo = f"Payment {payment} · {memo}"
+        if kind == "transfer":
+            target = "Transfers in transit"
+        yield f"Bank {key}", day, memo, {account: cents, target: -cents}
+
+
+def sync(db, reason):
+    # A single user, local books. Rebuilding the expected event index also
+    # handles old databases and undo operations without firing SQL triggers.
+    previous = {s: (k, v) for s, k, v in db.execute("SELECT * FROM current_events")}
+
+    def reverse(source, old):
+        entry, version = old
+        day, memo, amounts = json.loads(version)
+        post(db, source, day, memo, reason, {k: -v for k, v in amounts.items()}, entry)
+        db.execute("DELETE FROM current_events WHERE source=?", (source,))
+
+    for source, day, memo, amounts in events(db):
+        version = json.dumps([day, memo, amounts], sort_keys=True)
+        old = previous.pop(source, None)
+        if old and version == old[1]:
+            continue
+        if old:
+            reverse(source, old)
+        entry = post(db, source, day, memo, reason, amounts)
+        db.execute("INSERT INTO current_events VALUES (?,?,?)", (source, entry, version))
+    for source, old in previous.items():
+        reverse(source, old)
+
+
+def unassigned(db):
+    return [dict(row) for row in db.execute("""
+        SELECT id, paid_on, payee, cents FROM expenses e
+        WHERE NOT EXISTS (SELECT 1 FROM bank_decisions WHERE expense_id=e.id)
+          AND NOT EXISTS (SELECT 1 FROM funding WHERE expense=e.id)
+        ORDER BY paid_on DESC,id DESC
+    """)]
+
+
+def assign(db, fields):
+    from fields import identifier
+    key = identifier(fields.get("id"))
+    if not any(r["id"] == key for r in unassigned(db)):
+        raise ValueError("Funding changed. Refresh before assigning this purchase.")
+    account = chart.check(db, fields.get("account"), "bank", "card")
+    db.execute("INSERT INTO funding VALUES (?,?)", (key, account))
+
+
+def history(db, start, end):
+    validate_date(start)
+    validate_date(end)
+    if start > end:
+        raise ValueError("Use a start date on or before the end date.")
+    return [dict(r) for r in db.execute("""
+        SELECT j.*,p.account,p.cents FROM journal j JOIN postings p ON p.entry=j.id
+        WHERE j.day BETWEEN ? AND ? ORDER BY j.day DESC,j.id DESC,p.cents DESC
+    """, (start, end))]

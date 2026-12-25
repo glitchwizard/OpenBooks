@@ -1,6 +1,7 @@
 "use strict";
 
 let lines = [];
+let accounts;
 let reviewed = false;
 let active;
 let busy = false;
@@ -52,7 +53,7 @@ function render() {
       button.setAttribute("aria-label", "Cleared · reopen the statement to edit");
       button.disabled = true;
     }
-    item.append(label, element("span", row.account, "account"), detail, amount, button);
+    item.append(label, element("span", accounts.labels[row.account], "account"), detail, amount, button);
     list.append(item);
   }
   $("#no-lines").hidden = !!list.childElementCount;
@@ -69,9 +70,12 @@ async function load() {
   try {
     const data = await request("/api/bank");
     lines = data.lines;
+    accounts = data;
+    $("#account").replaceChildren(new Option("Select an account", ""),
+      ...data.accounts.map(code => new Option(data.labels[code], code)));
     $("#demo").hidden = !data.demo;
     if ($("#category").length === 1) {
-      for (const name of data.categories) $("#category").add(new Option(name, name));
+      for (const name of data.categories) $("#category").add(new Option(data.labels[name], name));
     }
     render();
     $("#bank-list").hidden = false;

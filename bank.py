@@ -9,25 +9,35 @@ from collections import Counter
 
 import billing
 from expenses import amount_in_cents, check_reviewed_matches, record, validate_date
-from fields import ACCOUNTS, identifier, validate_account
+import chart
+from fields import identifier
 
 MAX_FILE = 256 * 1024
 MAX_ROWS = 1000
 
 
 def initialize(db):
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS bank_decisions (
+    legacy = db.execute("PRAGMA table_info(bank_decisions)").fetchall()
+    upgrade = legacy and "target" not in {r[1] for r in legacy}
+    if upgrade:
+        # Rebuild both constrained tables in one transaction. Other tables
+        # keep referencing the original names, including cleared line IDs.
+        sequence = db.execute("SELECT seq FROM sqlite_sequence WHERE name='bank_decisions'").fetchone()
+    decisions = "new_decisions" if upgrade else "bank_decisions"
+    lines = "new_lines" if upgrade else "bank_lines"
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {decisions} (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            kind TEXT NOT NULL CHECK (kind IN ('match', 'create', 'transfer')),
+            kind TEXT NOT NULL CHECK (kind IN ('match','create','transfer','income','owner','refund','carry')),
             expense_id INTEGER UNIQUE REFERENCES expenses(id),
-            CHECK ((kind = 'transfer') = (expense_id IS NULL))
+            target TEXT,
+            CHECK ((kind IN ('match','create')) = (expense_id IS NOT NULL))
         )
     """)
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS bank_lines (
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {lines} (
             id INTEGER PRIMARY KEY,
-            account TEXT NOT NULL CHECK (account IN ('Checking', 'Savings')),
+            account TEXT NOT NULL REFERENCES chart(code),
             source_key TEXT NOT NULL,
             posted_on TEXT NOT NULL,
             memo TEXT NOT NULL,
@@ -36,6 +46,15 @@ def initialize(db):
             UNIQUE(account, source_key)
         )
     """)
+    if upgrade:
+        db.execute("INSERT INTO new_decisions SELECT *,NULL FROM bank_decisions")
+        db.execute("INSERT INTO new_lines SELECT * FROM bank_lines")
+        db.execute("DROP TABLE bank_lines")
+        db.execute("DROP TABLE bank_decisions")
+        db.execute("ALTER TABLE new_decisions RENAME TO bank_decisions")
+        db.execute("ALTER TABLE new_lines RENAME TO bank_lines")
+        if sequence:
+            db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='bank_decisions'", (sequence[0],))
     db.execute("CREATE INDEX IF NOT EXISTS bank_amount ON bank_lines(posted_on, cents)")
     db.execute("CREATE INDEX IF NOT EXISTS bank_review ON bank_lines(decision_id)")
 
@@ -81,7 +100,7 @@ def parse_csv(content):
 
 
 def import_csv(db, account, content):
-    validate_account(account)
+    chart.check(db, account, "bank", "card")
     rows = sorted(parse_csv(content))
     # Without stable IDs, recognize a whole repeated batch, including multiplicities.
     # A subset or overlapping batch stays reviewable rather than losing a real payment.
@@ -130,12 +149,13 @@ def queue(db):
             SELECT expense_id FROM bank_decisions WHERE expense_id IS NOT NULL
         )
     """))
+    accounts = [r[0] for r in db.execute("SELECT code FROM chart WHERE kind IN ('bank','card')")]
     for line in lines:
         if line["kind"]:
             continue
         account, day, cents = line["account"], line["posted_on"], line["cents"]
         line["similar"] = all_rows[account, day, cents] > 1
-        line["transfers"] = sum(available[a, day, -cents] for a in ACCOUNTS if a != account)
+        line["transfers"] = sum(available[a, day, -cents] for a in accounts if a != account)
         line["matches"] = expenses[day, cents] + deposits[day, cents]
         if cents < 0:
             line["suggested"] = rules.get((account, line["memo"].casefold()))
@@ -160,8 +180,9 @@ def candidates(db, key):
         SELECT id, payee, category, description FROM expenses
         WHERE paid_on = ? AND cents = ?
           AND NOT EXISTS (SELECT 1 FROM bank_decisions WHERE expense_id = expenses.id)
+          AND NOT EXISTS (SELECT 1 FROM funding WHERE expense=expenses.id AND account!=?)
         ORDER BY id
-    """, values)
+    """, (*values, line["account"]))
     transfers = db.execute("""
         SELECT id, account, memo FROM bank_lines
         WHERE posted_on = ? AND cents = ? AND account != ? AND decision_id IS NULL

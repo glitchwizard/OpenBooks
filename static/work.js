@@ -41,7 +41,7 @@
   const choices = (name, values, selected) => {
     const node = h("select", { name, required: true });
     if (!selected) node.add(new Option("Choose…", ""));
-    for (const v of values) node.add(new Option(v, v, false, v === selected));
+    for (const v of values) node.add(new Option(data.labels[v] || v, v, false, v === selected));
     return node;
   };
 

@@ -4,7 +4,8 @@ import re
 from collections import defaultdict
 
 from expenses import amount_in_cents, validate_date
-from fields import identifier, selection, validate_account
+import chart
+from fields import identifier, selection
 
 
 def initialize(db):
@@ -35,7 +36,7 @@ def history(db, account):
         SELECT s.*, count(c.line_id) AS entries FROM statements s
         LEFT JOIN cleared c ON c.statement_id = s.id
         WHERE s.account = ? GROUP BY s.id ORDER BY s.ended_on DESC
-    """, (validate_account(account),))]
+    """, (chart.check(db, account, "bank", "card"),))]
 
 
 def reconcile_data(db, account):
@@ -51,7 +52,7 @@ def reconcile_data(db, account):
 
 
 def finish(db, fields):
-    account = validate_account(fields.get("account"))
+    account = chart.check(db, fields.get("account"), "bank", "card")
     end = fields.get("ended_on")
     validate_date(end)
     opening = balance(fields.get("opening"))
