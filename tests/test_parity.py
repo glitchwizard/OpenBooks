@@ -94,6 +94,7 @@ class ParityTests(LocalServer):
 
     def test_overlapping_disabled_and_suggest_only_rules(self):
         self.rule(400, operator="regex")
+        self.rule(400, conditions=["unrecognized second condition"])
         self.rule()
         self.rule(priority=1, name="First", pattern="credit")
         self.rule(priority=2, name="Off", pattern="bank", enabled=False)
@@ -173,3 +174,18 @@ class ParityTests(LocalServer):
         self.assertEqual(report()["sections"]["other_expense"], 500)
         self.assertEqual(report("2025-01-01", "2025-01-10")["expense"], -200)
         self.assertEqual(len(self.get("activity?entity=chart&action=update")["events"]), 2)
+
+    def test_transfer_reverse_order_missing_id_and_match_conflicts(self):
+        self.rule(name="To savings", direction="out", kind="transfer", pattern="move", destination="Savings")
+        self.upload("2024-01-10,Credit,40,a", "Savings")
+        self.upload("2024-01-09,Move,-40,b")
+        self.assertTrue(all(r["kind"] == "transfer" for r in self.get("bank")["lines"]))
+        self.upload("2024-02-01,Move,-50,c")
+        self.upload("2024-02-01,Credit,50,d\n2024-02-02,Credit,50,e", "Savings")
+        self.post("bank/import", account="Checking", csv="date,description,amount\n2024-03-01,Move,-60")
+        self.upload("2024-03-01,Credit,60,f", "Savings")
+        self.api("POST", dict(paid_on="2024-04-01", payee="Sample", amount="70", category="Software"), status=201)
+        self.upload("2024-04-01,Move,-70,g")
+        self.upload("2024-04-01,Credit,70,h", "Savings")
+        self.assertEqual(sum(1 for r in self.get("bank")["lines"] if r["kind"]), 2)
+        self.assertEqual(len(self.get("activity?entity=rule_decisions")["events"]), 1)

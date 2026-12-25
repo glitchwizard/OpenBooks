@@ -199,7 +199,7 @@ def references(row, warning):
 
 def check_links(records, refs, chart, problems, warnings):
     used, mapped, effective, cleared, settled = {}, {}, {}, {}, {}
-    paid, deposited = Counter(), Counter()
+    paid, deposited, payments = Counter(), Counter(), Counter()
     for key, row in records.items():
         if key in problems:
             continue
@@ -263,6 +263,7 @@ def check_links(records, refs, chart, problems, warnings):
                 if row.get("deposit"):
                     require(records[row["deposit"]]["date"] >= row["date"], "Deposit precedes payment.")
                     deposited[row["deposit"]] += row["cents"]
+                    payments[row["deposit"]] += 1
                 if row.get("entry"):
                     event = records[row["entry"]]
                     unique(settled, ("collection", row["entry"]))
@@ -299,5 +300,5 @@ def check_links(records, refs, chart, problems, warnings):
                 problems[key] = "Payment exceeds invoice."
             if row["status"] != "void" and (row["status"] in ("paid", "deposited")) != (paid[key] == row["cents"]):
                 warnings[key].append("Invoice status and available payments disagree.")
-        if kind(key) == "deposit" and deposited[key] != row["cents"]:
+        if kind(key) == "deposit" and (deposited[key] != row["cents"] or payments[key] != 1):
             warnings[key].append("Unresolved deposit. Check grouped payments and fees.")

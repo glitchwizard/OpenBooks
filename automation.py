@@ -28,6 +28,10 @@ def rules(db):
 
 
 def configure(db, data):
+    allowed = {"id", "revision", "name", "priority", "account", "direction", "field", "operator",
+               "pattern", "kind", "destination", "memo", "enabled", "auto"}
+    if set(data) - allowed:
+        raise ValueError("Unsupported rule fields. Review all conditions before enabling.")
     key = identifier(data["id"]) if "id" in data else None
     name = required_text(data, "name", 80)
     priority = identifier(data.get("priority"))
