@@ -136,3 +136,40 @@ class ParityTests(LocalServer):
         self.assertFalse(poll("2024-01-01", "2024-01-05", both)["gaps"])
         old, new = sorted(self.get("bank")["lines"], key=lambda r: r["id"])
         self.assertEqual((new["kind"], old["locked"]), (None, 1))
+
+    def test_local_source_sections_and_mapping_replay(self):
+        header = "code,name,type,parent,active,source_id,section\n"
+        rows = header + ("fee,Fees,expense,,yes,F,expense\nextra,Other fees,expense,,yes,X,other_expense\n"
+                         "yield,Interest,income,,yes,I,other_income")
+
+        def apply(csv):
+            token = self.post("books/preview", csv=csv)["token"]
+            self.post("books/chart", csv=csv, token=token)
+
+        apply(rows)
+        apply(rows)
+        self.assertFalse(self.get("activity?entity=chart&action=update")["events"])
+        self.assertTrue(self.post("books/preview", csv=rows.replace(",X,", ",F,"))["errors"])
+        self.assertTrue(self.post("books/preview", csv=rows.replace(",I,", ",changed,"))["errors"])
+        self.upload("2024-01-01,Service,120,a\n2024-01-02,Bank,4,b\n2024-01-03,Tools,-30,c\n"
+                    "2024-01-04,Workshop,-5,d\n2025-01-01,Credit,2,e")
+        self.post("bank/decide", id=1, kind="income", account="Services")
+        self.post("bank/decide", id=2, kind="income", account="yield")
+        for i, code in [(3, "fee"), (4, "extra")]:
+            self.post("bank/decide", id=i, kind="create", category=code, payee=code)
+        self.post("bank/decide", id=5, kind="refund", account="fee")
+
+        def report(start="2024-01-01", end="2024-12-31"):
+            return self.get("books?start=" + start + "&end=" + end)["financials"]
+
+        self.assertEqual(report()["sections"], dict(income=12000, other_income=400, expense=3000,
+                                                     other_expense=500, operating=9000))
+        self.assertEqual(report()["profit"], 8900)
+        apply(rows.replace("X,other_expense", "X,expense"))
+        self.assertEqual(report()["profit"], 8900)
+        self.assertEqual(report()["sections"]["expense"], 3500)
+        self.assertEqual(report()["sections"]["other_expense"], 0)
+        apply(rows.replace("Other fees,expense,,yes", "Former fees,expense,,no"))
+        self.assertEqual(report()["sections"]["other_expense"], 500)
+        self.assertEqual(report("2025-01-01", "2025-01-10")["expense"], -200)
+        self.assertEqual(len(self.get("activity?entity=chart&action=update")["events"]), 2)

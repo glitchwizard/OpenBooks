@@ -72,15 +72,16 @@ def save_time(db, fields):
         raise ValueError("The line amount must be between $0.01 and $999,999,999.99.")
     values = (customer, worked, description, minutes, rate, cents)
     if "id" not in fields:
-        db.execute("""
+        return db.execute("""
             INSERT INTO time_entries(customer, worked_on, description, minutes, rate, cents)
             VALUES (?, ?, ?, ?, ?, ?)
-        """, values)
+        """, values).lastrowid
     elif not db.execute("""
         UPDATE time_entries SET customer=?, worked_on=?, description=?, minutes=?, rate=?, cents=?,
             revision = revision + 1
         WHERE id=? AND invoice_id IS NULL AND revision=?
-    """, (*values, identifier(fields["id"]), identifier(fields.get("revision", 1)))).rowcount:
+        AND NOT EXISTS (SELECT 1 FROM restored_work w WHERE w.local_id=time_entries.id AND time_entries.customer!=?)
+    """, (*values, identifier(fields["id"]), identifier(fields.get("revision", 1)), customer)).rowcount:
         raise ValueError("This time entry changed or was billed. Refresh and review it before editing.")
 
 

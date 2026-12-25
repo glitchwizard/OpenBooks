@@ -1,0 +1,206 @@
+"use strict";
+
+(() => {
+  const page = $("#content"), dialog = $("#editor");
+  let criteria = { end: localToday(), offset: 0 };
+  let data;
+  const el = (tag, style, ...children) => {
+    const node = element(tag, undefined, style);
+    node.append(...children.flat().filter(v => v != null));
+    return node;
+  };
+  const block = (style, ...items) => el("div", style, ...items);
+  const label = (text, field) => el("label", "", text, field);
+  const small = text => element("small", text);
+  const strong = text => element("strong", text);
+  const panel = (...content) => block("panel", ...content);
+  const card = (name, ...content) => el("section", "card", element("h2", name), ...content);
+  const row = (...content) => block("item", ...content);
+  const caption = (a, b) => block("caption", strong(a), small(b));
+  const metric = (a, b) => block("metric", small(a), strong(b));
+  const detail = (heading, ...items) => el("details", "", el("summary", "", heading), ...items);
+  const button = (name, fn, style = "secondary") => {
+    const b = element("button", name, style);
+    b.type = "button";
+    b.onclick = async () => {
+      b.disabled = true;
+      try { await fn(); }
+      catch (err) { notify(err.message); }
+      finally { b.disabled = false; }
+    };
+    return b;
+  };
+  const view = key => button(key, () => open(key), "plain");
+  const pretty = obj => element("pre", JSON.stringify(obj, null, 2), "source-values");
+  const count = counts => Object.entries(counts).map(([k, v]) => v + " " + k).join(" · ");
+
+  async function open(key) {
+    const item = await request("/api/history?ref=" + encodeURIComponent(key));
+    const contents = item.versions.map(({ version, recorded, record }, index) => {
+      const file = record.sha256 ? Object.assign(element("a", "Download " + record.filename), {
+        href: "/api/history/file?version=" + version, download: ""
+      }) : null;
+      const part = detail((index ? "Earlier" : "Current") + " · saved " + recorded + " UTC", file, pretty(record));
+      part.open = index === 0;
+      return part;
+    });
+    const latest = item.versions[0];
+    const restore = key.startsWith("time:") && latest.record.status === "unbilled" && !item.warnings.length
+      ? item.restored ? small("Restored to Invoices · #" + item.restored) :
+        panel(small("Make this work available for one local invoice. This does not issue an invoice."),
+          button("Restore unbilled time", async () => {
+            try {
+              await request("/api/history/time", "POST", { ref: key, version: latest.version });
+              await open(key);
+            } catch (error) { dialog.querySelector(".source-dialog").prepend(element("p", error.message, "error")); }
+          })) : null;
+    dialog.replaceChildren(block("source-dialog", block("between", element("h2", key),
+      button("Close", () => dialog.close())), restore, ...item.warnings.map(t => element("p", t, "error")),
+      item.related.length ? detail("Linked records · " + item.related.length, item.related.map(view)) : "",
+      ...contents));
+    if (!dialog.open) dialog.showModal();
+    dialog.scrollTop = 0;
+  }
+
+  function importer() {
+    const file = Object.assign(element("input"), { type: "file", accept: ".json,application/json" });
+    const results = block("source-results");
+    const status = element("p", "", "error");
+    status.setAttribute("role", "alert");
+    let version = 0;
+    file.onchange = () => { version++; results.replaceChildren(); status.textContent = ""; };
+    async function run(action) {
+      const current = ++version;
+      results.replaceChildren();
+      status.textContent = "";
+      const chosen = file.files[0];
+      if (!chosen || chosen.size > 16 * 1024 * 1024) {
+        status.textContent = "Choose an OpenBooks history JSON file up to 16 MB.";
+        return;
+      }
+      const text = await chosen.text();
+      async function send(endpoint, options = "") {
+        const res = await fetch("/api/history/" + endpoint + options, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: text
+        });
+        const body = await res.json();
+        if (!res.ok) throw Error(body.error || "Check the source package.");
+        return body;
+      }
+      try {
+        const plan = await send(action);
+        if (current !== version) return;
+        const review = Object.entries(plan.warnings);
+        const summary = plan.agrees ? "Supplied copy agrees · coverage still needs independent verification" :
+          action === "compare" ? "Differences or unresolved evidence" : "Preview";
+        results.append(row(caption(summary, count(plan.counts))));
+        if (review.length) results.append(detail("Needs review · " + review.length,
+          review.map(([key, notes]) => row(caption(key, notes.join(" · "))))));
+        const changed = plan.items.filter(r => !["new", "unchanged"].includes(r.state));
+        for (const group of [changed, plan.items.filter(r => r.state === "new"), plan.items.filter(r => r.state === "unchanged")]) {
+          if (group.length) results.append(detail(group === changed ? "Review differences" : group[0].state + " records",
+            group.map(r => block("panel", caption(r.id, [r.state, r.problem, ...(r.fields || [])].filter(Boolean).join(" · ")),
+              r.differences ? pretty(r.differences) : null))));
+        }
+        if (plan.ready && (plan.counts.new || plan.counts.changed)) {
+          const accept = Object.assign(element("input"), { type: "checkbox" });
+          if (plan.counts.changed) results.append(panel(label(" I reviewed the changes and want to keep both versions ", accept)));
+          results.append(panel(button("Save to history", async () => {
+            if (version !== current) return;
+            if (plan.counts.changed && !accept.checked) { status.textContent = "Review and accept the changes first."; return; }
+            try {
+              await send("save", "?token=" + plan.token + (accept.checked ? "&accept=1" : ""));
+              await load();
+              notify("History saved locally");
+            } catch (err) { status.textContent = err.message; }
+          }, "primary")));
+        }
+      } catch (err) { if (current === version) status.textContent = err.message; }
+    }
+    const box = detail("Import or compare a local copy",
+      panel(small("Use the OpenBooks history format. Compare expects an independent, complete inventory for this source.")),
+      row(label("History package", file), button("Preview", () => run("preview"), "primary"),
+        button("Compare", () => run("compare"))), status, results);
+    box.className = "card";
+    box.open = !data.source;
+    return box;
+  }
+
+  function filters() {
+    const fields = {};
+    const input = (name, type) => fields[name] = Object.assign(element("input"), { type, value: criteria[name] || "" });
+    const select = (name, options) => {
+      const control = fields[name] = el("select", "", new Option("All", ""), options.map(([k, v]) => new Option(v, k)));
+      control.value = criteria[name] || "";
+      return control;
+    };
+    const accounts = Object.entries(data.names).filter(([k]) => k.startsWith("account:")).map(([k,v]) => [k, v + " · " + k]);
+    const apply = button("Search records", () => {
+      criteria = { offset: 0 };
+      for (const [key, field] of Object.entries(fields)) if (field.value) criteria[key] = field.value;
+      return load();
+    }, "primary");
+    const controls = block("filters", label("Record type", select("type", data.types.map(t => [t, t]))),
+      label("Account", select("account", accounts)), label("Reference, name or text", input("q", "search")),
+      label("From", input("start", "date")), label("Through", input("end", "date")), label("Status", input("status", "text")));
+    controls.onkeydown = e => { if (e.key === "Enter") apply.click(); };
+    return card("Find records", controls, row(small(count(data.counts) || "No records in this selection"),
+      button("Clear", () => { criteria = { end: localToday(), offset: 0 }; return load(); }), apply));
+  }
+
+  function exportReport(report) {
+    const rows = [["Cash basis", criteria.start || "First available", criteria.end || localToday()],
+      ["Account", "Name", "Section", "Opening cents", "Debit cents", "Credit cents", "Ending cents"],
+      ...report.accounts.map(a => [a.id, a.name, a.section, a.opening, a.debit, a.credit, a.ending]),
+      ["Section", "Total cents"], ...Object.entries(report.totals),
+      ["Invoice", "Customer", "Due", "Aging", "Cents"], ...report.aging.map(r => [r.id, r.customer, r.due || "", r.group, r.cents])];
+    const csv = rows.map(r => r.map(v => {
+      const prefix = typeof v === "string" && /^\s*[=+@-]/.test(v) ? "'" : "";
+      return '"' + prefix + String(v).replaceAll('"', '""') + '"';
+    }).join(",")).join("\r\n");
+    const link = element("a");
+    link.download = "OpenBooks-history.csv";
+    link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  function report(r) {
+    const titles = { income: "Income", expense: "Expenses", operating: "Operating profit", other_income: "Other income",
+      other_expense: "Other expenses", profit: "Net profit", assets: "Assets", liabilities: "Liabilities",
+      equity: "Equity with results", debits: "Ending debits", credits: "Ending credits" };
+    const details = detail("Cash reports · " + (criteria.start || "First available") + " through " + (criteria.end || localToday()),
+      row(small("All source accounts in the selected dates. Other search filters apply only to the list. Check coverage before relying on totals."),
+        button("Export reports", () => exportReport(r))),
+      block("metrics", Object.entries(titles).map(([k, title]) => metric(title, money(r.totals[k] || 0)))),
+      detail("Account activity · debit positive", r.accounts.map(a => detail(caption(a.name + " · " + a.id + " · " + a.section,
+        "Opening " + money(a.opening) + " · Debits " + money(a.debit) + " · Credits " + money(a.credit) + " · Ending " + money(a.ending)),
+        row(view(a.id), ...[...new Set(a.entries)].map(view))))),
+      detail("Customer aging · " + r.aging.length, r.aging.map(a => row(caption(data.names[a.customer] + " · " + a.customer,
+        (a.due || "Due date unknown") + " · " + a.group), view(a.id), strong(money(a.cents))))));
+    details.className = "card";
+    return details;
+  }
+
+  async function load() {
+    page.setAttribute("aria-busy", "true");
+    try {
+      data = await request("/api/history?" + new URLSearchParams(criteria));
+      $("#demo").hidden = !data.demo;
+      $("#intro").textContent = (data.source || "Source history") + " · Records here never post to the current books. Verify coverage separately.";
+      const items = data.items.map(r => row(caption(r.label, [r.date, r.party, r.status].filter(Boolean).join(" · ")),
+        data.warnings[r.id] ? small("Review") : "", r.cents != null ? strong(money(r.cents)) : "", view(r.id)));
+      const move = delta => { criteria.offset += delta; return load(); };
+      page.replaceChildren(importer());
+      if (data.source) {
+        page.append(filters(), report(data.report), card("Source records · " + data.total,
+          items.length ? items : panel("No records matched. Check dates and source coverage."),
+          row(criteria.offset ? button("Previous", () => move(-100)) : "",
+            criteria.offset + 100 < data.total ? button("Next", () => move(100)) : "")));
+      }
+    } catch (err) {
+      page.replaceChildren(panel(err.message), button("Reset search", () => { criteria = { offset: 0 }; return load(); }));
+    } finally { page.removeAttribute("aria-busy"); }
+  }
+  load();
+})();

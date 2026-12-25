@@ -98,3 +98,9 @@ footer { flex-wrap: wrap; }
 .books select { min-width: 0; max-width: min(100%, 320px); }
 .books #book-error:not([hidden]) { color: #942e19; background: #fff1e9; padding: 16px; margin-bottom: 16px; }
 .books .item > strong { font-variant-numeric: tabular-nums; }
+
+.source-dialog { padding: 22px; }
+.source-dialog details { margin-top: 12px; }
+.source-dialog button { overflow-wrap: anywhere; white-space: normal; }
+.source-values { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.55; }
+.source-results .item, .source-dialog .item { padding-inline: 12px; }

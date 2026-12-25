@@ -17,6 +17,7 @@ import bank
 import billing
 import chart
 import feed
+import history
 import ledger
 import opening
 import receipts
@@ -34,12 +35,15 @@ FILES = {
     "/styles.css": ("styles.css", "text/css"),
     "/book.svg": ("book.svg", "image/svg+xml"),
     "/work.css": ("work.css", "text/css"),
+    "/history.js": ("history.js", "text/javascript"),
     "/books.js": ("books.js", "text/javascript"),
     "/work.js": ("work.js", "text/javascript"),
 }
 PAGES = {"/receipts": "Receipts", "/rules": "Rules", "/reconcile": "Reconcile",
-         "/reports": "Reports", "/invoices": "Invoices", "/books": "Books", "/activity": "Activity"}
+         "/reports": "Reports", "/invoices": "Invoices", "/books": "Books", "/activity": "Activity",
+         "/history": "History"}
 WRITES = {
+    "/history/time": history.restore_time,
     "/books/invoice": billing.bring_forward,
     "/books/open": opening.apply,
     "/books/chart": chart.apply, "/books/fund": ledger.assign,
@@ -55,8 +59,8 @@ WRITES = {
 def page(path):
     filename = "work.html" if path in PAGES else FILES[path][0]
     html = (STATIC / filename).read_text(encoding="utf-8")
-    if path == "/books":
-        html = html.replace("/work.js", "/books.js")
+    if path in ("/books", "/history"):
+        html = html.replace("/work.js", path + ".js")
     links = []
     for url, title in PAGES.items():
         current = ' aria-current="page"' if path == url else ""
@@ -89,6 +93,7 @@ def initialize(path, demo=False):
         bank.initialize(db)
         automation.initialize(db)
         feed.initialize(db)
+        history.initialize(db)
         ledger.initialize(db)
         opening.initialize(db)
         receipts.initialize(db)
@@ -110,7 +115,7 @@ def initialize(path, demo=False):
                 from sample import sample_workflows
                 sample_workflows(db, date.today())
         ledger.sync(db, "Opening the existing local books")
-        activity.initialize(db, ("bank_rules", "rule_decisions"))
+        activity.initialize(db, ("bank_rules", "rule_decisions", "restored_work"))
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("Check the database links before upgrading.")
 
@@ -135,6 +140,22 @@ class Handler(BaseHTTPRequestHandler):
     def workflow_request(self, url):
         path = url.path.removeprefix("/api")
         query = {key: values[0] for key, values in parse_qs(url.query).items()}
+        if self.command == "GET" and path == "/history/file":
+            version = identifier(int(query.get("version", "0")))
+            with closing(sqlite3.connect(self.server.db_path)) as db:
+                content, filename = history.download(db, version)
+            return self.send_data(200, content, "application/octet-stream", filename)
+        if self.command == "POST" and path in ("/history/preview", "/history/compare", "/history/save"):
+            fields = self.read_fields(history.LIMIT)
+            save = path == "/history/save"
+            if "token" in fields or "accept_changes" in fields:
+                raise ValueError("Keep review choices outside the source file.")
+            fields.update(token=query.get("token"), accept_changes=query.get("accept") == "1")
+            with closing(sqlite3.connect(self.server.db_path)) as db, db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN IMMEDIATE" if save else "BEGIN")
+                result = history.plan(db, fields, compare=path == "/history/compare", save=save)
+            return self.send_data(200, result)
         if self.command == "GET" and path == "/receipts/file":
             key = identifier(int(query.get("id", "0")))
             with closing(sqlite3.connect(self.server.db_path)) as db:
@@ -155,6 +176,11 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("PRAGMA foreign_keys = ON")
                 db.execute("BEGIN IMMEDIATE")
                 WRITES[path](db, fields)
+                if path == "/books/chart" and history.identity(db):
+                    issues = {}
+                    history.validate(history.current(db), db, issues)
+                    if issues:
+                        raise ValueError("Account mapping conflicts with source history. Check IDs and report sections.")
                 opening.check_dates(db)
                 ledger.sync(db, path.strip("/").replace("/", " · "))
             return self.send_data(200, {"saved": True})
@@ -163,7 +189,9 @@ class Handler(BaseHTTPRequestHandler):
         with closing(sqlite3.connect(self.server.db_path)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
-            if path == "/activity":
+            if path == "/history":
+                result = history.listing(db, query)
+            elif path == "/activity":
                 result = activity.listing(db, query)
             elif path == "/books":
                 close = db.execute("SELECT day FROM cutover").fetchone()
@@ -189,7 +217,16 @@ class Handler(BaseHTTPRequestHandler):
         size = int(self.headers.get("Content-Length", 0))
         if self.headers.get_content_type() != "application/json" or not 0 < size <= limit:
             raise ValueError("Expected a JSON request within the size limit.")
-        fields = json.loads(self.rfile.read(size))
+        def unique(pairs):
+            data = dict(pairs)
+            if len(pairs) != len(data):
+                raise ValueError("Repeated field in request.")
+            return data
+
+        def invalid(value):
+            raise ValueError("Use finite numbers.")
+
+        fields = json.loads(self.rfile.read(size), object_pairs_hook=unique, parse_constant=invalid)
         if not isinstance(fields, dict):
             raise ValueError("Invalid request.")
         return fields

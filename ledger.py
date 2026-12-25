@@ -166,8 +166,12 @@ def balances(db, start, end):
         totals["credits"] += max(0, -row["ending"])
         if row["kind"] in ("income", "expense"):
             totals["period_" + row["kind"]] += row["debit"] - row["credit"]
+            totals["section_" + row["section"]] += ((row["debit"] - row["credit"])
+                                                   * (-1 if row["kind"] == "income" else 1))
+    sections = {s: totals["section_" + s] for s in ("income", "expense", "other_income", "other_expense")}
+    sections["operating"] = sections["income"] - sections["expense"]
     income, expense = -totals["period_income"], totals["period_expense"]
-    return dict(rows=list(rows.values()), income=income, expense=expense, profit=income - expense,
+    return dict(rows=list(rows.values()), sections=sections, income=income, expense=expense, profit=income - expense,
                 assets=totals["bank"] + totals["asset"], liabilities=-totals["card"] - totals["liability"],
                 equity=-totals["equity"] + current + prior, earnings=current, prior=prior,
                 debits=totals["debits"], credits=totals["credits"])
