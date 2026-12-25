@@ -45,6 +45,23 @@ def actor(db, name):
         db.execute("UPDATE activity_context SET actor=? WHERE id=1", (previous,))
 
 
+def source_coverage(db, query):
+    """Known gaps are evidence supplied with the source, never inferred from a quiet interval."""
+    start, end = query.get("from", "1000-01-01"), query.get("to", "9999-12-31")
+    gaps = []
+    recorded = unknown = 0
+    for raw, in db.execute("SELECT payload FROM source_latest WHERE ref GLOB 'activity:*' ORDER BY ref"):
+        item = json.loads(raw)
+        if item.get("status") == "unavailable" and "start" in item and "action" not in item:
+            if item["start"] <= end and item["date"] >= start:
+                gaps.append(dict(ref=item["id"], start=item["start"], end=item["date"], reason=item.get("reason")))
+        elif start <= item["date"] <= end:
+            recorded += 1
+            if not item.get("actor"):
+                unknown += 1
+    return dict(gaps=sorted(gaps, key=lambda r: r["start"]), recorded=recorded, unknown=unknown)
+
+
 def listing(db, query):
     conditions, args = [], []
     for col, key in (("actor", "actor"), ("entity", "entity"), ("action", "action")):
@@ -66,6 +83,6 @@ def listing(db, query):
     for item in rows:
         for field in ("before_data", "after_data"):
             item[field] = json.loads(item[field]) if item[field] else None
-    return {"events": rows[:100], "more": len(rows) > 100,
+    return {"source": source_coverage(db, query), "events": rows[:100], "more": len(rows) > 100,
             "actors": [r[0] for r in db.execute("SELECT DISTINCT actor FROM activity ORDER BY actor")],
             "entities": [r[0] for r in db.execute("SELECT DISTINCT entity FROM activity ORDER BY entity")]}

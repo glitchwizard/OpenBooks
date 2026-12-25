@@ -258,6 +258,55 @@
       enabled: !!f.enabled, auto: !!f.auto }, "Bank rule saved"]);
   }
 
+  function rulePreview() {
+    const form = h("form", { className: "filters" });
+    const result = box("choices");
+    const run = h("button", { className: "secondary" }, "Test without posting");
+    form.append(field("Account", choices("sampleAccount", data.accounts, data.accounts[0])),
+      field("Direction", choices("sampleDirection", ["in", "out"], "in")),
+      field("Description", input("description", "", { maxLength: 200 })),
+      field("Bank text (optional)", input("bank_text", "", { required: false, maxLength: 500 })), run);
+    let version = 0;
+    form.oninput = () => { version++; result.replaceChildren(); };
+    const output = (title, matches) => box("panel", strong(title),
+      matches.length ? matches.map((m, i) => row(caption((i ? "Also matches" : "First match") + " · " + m.priority,
+        m.summary), badge(m.auto ? "Automatic preference" : "Suggest"))) : small("No supported match"),
+      matches.length > 1 ? small("Overlapping matches need manual review.") : null);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const current = ++version;
+      run.disabled = true;
+      try {
+        const { sampleAccount, sampleDirection, ...fields } = Object.fromEntries(new FormData(form));
+        const r = await request("/api/rules/preview", "POST", { ...fields, account: sampleAccount, direction: sampleDirection });
+        if (current !== version) return;
+        result.replaceChildren(output("Local bank rules", r.local));
+        if (r.source_count) result.append(output("History · supported rules", r.original));
+        if (r.skipped.length) result.append(box("panel", note("Incomplete comparison. Check " + r.skipped.join(", "))));
+      } catch (err) {
+        if (current === version) result.replaceChildren(box("panel", note(err.message)));
+      } finally { run.disabled = false; }
+    };
+    return h("details", { className: "card" }, h("summary", {}, caption("Test bank rules",
+      "Compare conditions on a fictional row. Nothing is saved or posted.")),
+      box("panel", small("Only conditions are tested. A real import still checks bank IDs, duplicates, matches and closed dates.")),
+      form, result);
+  }
+
+  function sourceRules() {
+    const rows = data.source_rules.map(r => {
+      if (r.problem) return row(caption(r.ref + " · " + r.name, r.problem), badge("Check source"));
+      const rule = r.definition;
+      const status = r.differences === null ? "No local rule with this name" : r.differences.length
+        ? "Different fields · " + r.differences.join(", ") : "All fields agree";
+      return row(caption(r.ref + " · " + rule.priority + " · " + r.summary,
+        [data.labels[rule.account], "Money " + rule.direction, rule.enabled ? "Enabled" : "Disabled",
+          rule.auto ? "Automatic preference" : "Suggest", status].join(" · ")),
+        r.differences === null ? action("Review as new", () => orderedForm({ ...rule, auto: false })) : null);
+    });
+    return card("Rules from History", box("panel", small("Comparison uses explicitly mapped account codes and matching rule names. New local copies start with automatic posting off.")), rows);
+  }
+
   function rules() {
     $("#intro").textContent = "Rules run in priority order. Category suggestions always need confirmation.";
     actions.append(action("+ Bank rule", () => orderedForm()));
@@ -270,7 +319,8 @@
       action("Edit", () => ruleForm(r)), action("Remove", () => confirmAction("Remove rule?",
         "Stop suggesting " + r.category + " for " + r.memo + ". Existing expenses keep their categories.",
         "Remove", "remove", { id: r.id }, "Rule removed"), "plain")));
-    page.replaceChildren(card("Bank rules · " + bankRules.length, bankRules.length ? bankRules :
+    page.replaceChildren(rulePreview(), ...(data.source_rules.length ? [sourceRules()] : []),
+      card("Bank rules · " + bankRules.length, bankRules.length ? bankRules :
       empty("Set up income, owner or transfer rules. Bank text requires the bank_text CSV column.")), card("Category suggestions · " + rows.length, rows.length ? rows :
       empty("Create a rule using the description from an imported transaction.")));
   }
@@ -417,7 +467,14 @@
     if (data.more) actions.append(action("Older", () => {
       cursors.push(activityQuery.before || ""); activityQuery.before = data.events.at(-1).id; load();
     }));
-    page.replaceChildren(filters, card("Change history", events.length ? events : empty("No matching events.")));
+    const source = data.source;
+    const coverage = card("Source activity coverage", box("panel", caption(
+      source.recorded + " source events · " + source.unknown + " with unknown actors",
+      "Selected dates only. Actor, record and change filters apply to the local log below. Inspect original events in History.")),
+      source.gaps.length ? source.gaps.map(g => row(caption(fmt(g.start) + " – " + fmt(g.end),
+        g.ref + (g.reason ? " · " + g.reason : "")), badge("Unavailable", "neutral")))
+        : box("panel", small("No missing periods were reported for these dates. Source coverage remains unverified.")));
+    page.replaceChildren(filters, coverage, card("Change history", events.length ? events : empty("No matching events.")));
   }
 
   function reports() {

@@ -83,6 +83,8 @@ date,description,amount,id
 
 ### Try a rule safely
 
+Use **Rules → Test bank rules** to try a description without posting. You can also [compare the results with rules saved in History](docs/rules.md) and check unavailable activity periods.
+
 In **Rules → + Bank rule**, give a Checking rule priority 10, select money in, and test whether the description contains `interest earned`. Choose income and the Interest account. Leave automatic posting unchecked. Import a fictional $6 credit with that description and a stable ID. Check the suggestion in **Bank review** before recording anything.
 
 Lower numbers run first. Exact and contains conditions ignore case. A bank text condition needs the original `bank_text` field. Choose the destination separately. A description that mentions a transfer might describe a movement in owner equity. A true transfer needs an opposite entry in the specified second account.

@@ -208,6 +208,14 @@ def references(row, warning):
             link(ref, "bank")
         if "cleared" not in row or "outstanding" not in row or row["status"] == "unavailable":
             warning("Statement detail incomplete.")
+    elif entity == "activity" and row.get("status") == "unavailable" and "action" not in row:
+        validate_date(row.get("start"))
+        require(row["start"] <= row["date"], "Check missing activity dates.")
+        require(not any(k in row for k in ("actor", "time", "changes")),
+                "An unavailable period is separate from an event.")
+        if "reason" in row:
+            required_text(row, "reason", 500)
+        warning("Activity unavailable from " + row["start"] + " through " + row["date"] + ".")
     elif entity == "activity":
         required_text(row, "action", 200)
         if not row.get("actor"):
