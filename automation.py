@@ -1,6 +1,7 @@
 """Ordered bank rules. Only rows arriving after explicit opt-in can post."""
 
 import json
+from collections import Counter
 
 import activity
 import chart
@@ -27,12 +28,13 @@ def rules(db):
     return [dict(r) for r in db.execute("SELECT * FROM bank_rules ORDER BY priority")]
 
 
-def configure(db, data):
-    allowed = {"id", "revision", "name", "priority", "account", "direction", "field", "operator",
-               "pattern", "kind", "destination", "memo", "enabled", "auto"}
-    if set(data) - allowed:
+FIELDS = ("name", "priority", "account", "direction", "field", "operator",
+          "pattern", "kind", "destination", "memo", "enabled", "auto")
+
+
+def definition(db, data):
+    if set(data) - set(FIELDS) - {"id", "revision"}:
         raise ValueError("Unsupported rule fields. Review all conditions before enabling.")
-    key = identifier(data["id"]) if "id" in data else None
     name = required_text(data, "name", 80)
     priority = identifier(data.get("priority"))
     account = chart.check(db, data.get("account"), "bank", "card")
@@ -57,11 +59,17 @@ def configure(db, data):
     memo = data.get("memo", "")
     if not isinstance(memo, str) or len(memo) > 200 or "\x00" in memo:
         raise ValueError("Enter a memo of up to 200 characters.")
+    return (name, priority, account, direction, field, operator, pattern, kind, dest, memo,
+            data.get("enabled") is True, data.get("auto") is True)
+
+
+def configure(db, data):
+    key = identifier(data["id"]) if "id" in data else None
+    values = definition(db, data)
+    name, priority = values[:2]
     if db.execute("SELECT 1 FROM bank_rules WHERE (name=? OR priority=?) AND id!=?",
                   (name, priority, key or 0)).fetchone():
         raise ValueError("Choose a unique rule name and priority.")
-    values = (name, priority, account, direction, field, operator, pattern, kind, dest, memo,
-              data.get("enabled") is True, data.get("auto") is True)
     if key is None:
         db.execute("INSERT INTO bank_rules VALUES(NULL,1,?,?,?,?,?,?,?,?,?,?,?,?)", values)
     elif not db.execute("""UPDATE bank_rules SET revision=revision+1, name=?,priority=?,account=?,
@@ -167,3 +175,62 @@ def process(db, first):
             bank.decide(db, payload)
             db.execute("""INSERT INTO rule_decisions SELECT decision_id,?,? FROM bank_lines WHERE id=?""",
                        (json.dumps(rule), reason(rule), payload["id"]))
+
+def mapped(db):
+    """Resolve explicit source account references without guessing from names."""
+    sources = [json.loads(r[0]) for r in db.execute(
+        "SELECT payload FROM source_latest WHERE ref GLOB 'rule:*' ORDER BY ref")]
+    if not sources:
+        return []
+    codes = {k: json.loads(raw).get("code") for k, raw in db.execute(
+        "SELECT ref,payload FROM source_latest WHERE ref GLOB 'account:*'")}
+    local = {r["name"]: r for r in rules(db)}
+    order = Counter(r.get("priority") for r in sources if type(r.get("priority")) is int)
+    names = Counter(r["name"].strip() for r in sources)
+    rows = []
+    for record in sources:
+        item = dict(ref=record["id"], name=record["name"])
+        rows.append(item)
+        try:
+            extra = set(record) - set(FIELDS) - {"id", "links", "date"}
+            if extra:
+                raise ValueError("Unsupported rule fields · " + ", ".join(sorted(extra)))
+            if any(type(record.get(k)) is not bool for k in ("enabled", "auto")):
+                raise ValueError("Check the original enabled and automatic settings.")
+            rule = {k: record[k] for k in FIELDS if k in record}
+            for key in ("account", "destination"):
+                ref = rule[key]
+                if not codes.get(ref):
+                    raise ValueError("Missing local code for " + ref)
+                rule[key] = codes[ref]
+            match = dict(zip(FIELDS, definition(db, rule)))
+            if order[match["priority"]] > 1 or names[match["name"]] > 1:
+                raise ValueError("Repeated name or priority. Check the original order.")
+            saved = local.get(match["name"])
+            item["definition"] = match
+            item["summary"] = reason(match)
+            item["differences"] = [k for k in FIELDS if saved[k] != match[k]] if saved else None
+        except ValueError as exc:
+            item["problem"] = str(exc)
+    return sorted(rows, key=lambda r: r.get("definition", {}).get("priority", 2**63))
+
+
+def preview(db, fields):
+    account = chart.check(db, fields.get("account"), "bank", "card")
+    direction = fields.get("direction")
+    if direction not in ("in", "out"):
+        raise ValueError("Select money in or money out.")
+    line = dict(account=account, cents=1 if direction == "in" else -1,
+                memo=required_text(fields, "description", 200), bank_text=fields.get("bank_text", ""))
+    if not isinstance(line["bank_text"], str) or len(line["bank_text"]) > 500:
+        raise ValueError("Use up to 500 characters of original bank text.")
+    line["bank_text"] = line["bank_text"].strip()
+    source = mapped(db)
+    supported = [r["definition"] for r in source if "definition" in r]
+
+    def evaluate(ordered):
+        return [dict(summary=reason(rule), priority=rule["priority"], auto=bool(rule["auto"]))
+                for rule in matches(ordered, line)]
+
+    return dict(local=evaluate(rules(db)), original=evaluate(supported), source_count=len(source),
+                skipped=[r["ref"] for r in source if "problem" in r])

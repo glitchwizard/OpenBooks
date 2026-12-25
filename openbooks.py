@@ -140,6 +140,13 @@ class Handler(BaseHTTPRequestHandler):
     def workflow_request(self, url):
         path = url.path.removeprefix("/api")
         query = {key: values[0] for key, values in parse_qs(url.query).items()}
+        if self.command == "POST" and path == "/rules/preview":
+            fields = self.read_fields()
+            with closing(sqlite3.connect(self.server.db_path)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                return self.send_data(200, automation.preview(db, fields))
         if self.command == "GET" and path == "/history/file":
             version = identifier(int(query.get("version", "0")))
             with closing(sqlite3.connect(self.server.db_path)) as db:
@@ -210,6 +217,7 @@ class Handler(BaseHTTPRequestHandler):
                           "/invoices": billing.listing}[path](db)
             if path == "/rules":
                 result["ordered"] = automation.rules(db)
+                result["source_rules"] = automation.mapped(db)
             result.update(chart.options(db))
         self.send_data(200, {**result, "demo": self.server.demo})
 

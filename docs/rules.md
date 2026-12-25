@@ -1,0 +1,37 @@
+# Compare a bank rule with its original
+
+Use **Rules → Test bank rules** to check a description without adding a transaction. The check runs on a read-only database connection. It shows matches in priority order for your saved bank rules and the supported rules in [History](history.md). Category suggestions are separate.
+
+## Try a fictional example
+
+Use a fresh local company. Save this example as a JSON file, then open **History → Import or compare a local copy**. Preview it and save the five records. Expect a warning about the unavailable period.
+
+```json
+{
+  "source": "Example",
+  "records": [
+    {"id":"account:bank","name":"Operating","section":"bank","active":true,"code":"Checking"},
+    {"id":"account:earned","name":"Interest","section":"income","active":true,"code":"Interest"},
+    {"id":"rule:1","name":"Interest credit","priority":10,"enabled":true,"auto":true,
+     "account":"account:bank","direction":"in","field":"description","operator":"contains",
+     "pattern":"earned","kind":"income","destination":"account:earned","memo":"Monthly"},
+    {"id":"rule:2","name":"First","priority":1,"enabled":true,"auto":false,
+     "account":"account:bank","direction":"in","field":"description","operator":"contains",
+     "pattern":"interest","kind":"income","destination":"account:earned"},
+    {"id":"activity:gap","start":"2024-01-01","date":"2024-01-10",
+     "status":"unavailable","reason":"Source history unavailable"}
+  ]
+}
+```
+
+1. In **Rules**, test a credit to Checking with the description `Interest earned`. History shows **First** at priority 1 and **Interest credit** at priority 10. An overlap requires manual review. Change the direction to out and test again. Neither rule matches.
+2. Under **Rules from History**, choose **Review as new** for **Interest credit**. Review the destination and save with automatic posting off. The saved definition differs from the original in `auto`. Test the credit again to see the local result alongside the two original matches.
+3. In **Activity**, choose dates that include January 5. The unavailable period appears even when only part of it is in the selected range. It contributes zero events. No one is assigned responsibility for a gap.
+
+## What to check
+
+Each source account needs an explicit local `code`. Check the account and destination before saving a rule. OpenBooks compares definitions with the same name, including the original automatic posting preference. History keeps the original. Copying requires a separate save and starts with automatic posting off.
+
+Unsupported conditions, missing mappings and duplicate names or priorities make the comparison incomplete. Check flagged originals in History before relying on the result. A real import also checks bank identifiers, duplicates, possible matches, closed dates and transfer counterparts.
+
+An unavailable period runs from `start` through `date`, inclusive. Supply an optional `reason` and omit event fields such as `action`, `actor`, `time` and `changes`. For an actual event with no known actor, omit `actor` and keep the event details. Activity counts these events separately. A quiet period alone says nothing about whether the source history is complete.
