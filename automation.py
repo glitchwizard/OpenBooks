@@ -1,0 +1,165 @@
+"""Ordered bank rules. Only rows arriving after explicit opt-in can post."""
+
+import json
+
+import activity
+import chart
+from fields import identifier, required_text
+
+
+def initialize(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS bank_rules(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, revision INTEGER NOT NULL,
+        name TEXT NOT NULL UNIQUE, priority INTEGER NOT NULL UNIQUE,
+        account TEXT NOT NULL REFERENCES chart(code), direction TEXT NOT NULL,
+        field TEXT NOT NULL, operator TEXT NOT NULL, pattern TEXT NOT NULL,
+        kind TEXT NOT NULL, destination TEXT NOT NULL REFERENCES chart(code),
+        memo TEXT NOT NULL, enabled INTEGER NOT NULL, auto INTEGER NOT NULL)""")
+    # Freeze the suggestion at arrival. Editing a rule cannot enable it retroactively.
+    db.execute("""CREATE TABLE IF NOT EXISTS arrivals(
+        line INTEGER PRIMARY KEY REFERENCES bank_lines(id), rule TEXT, blocked TEXT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS rule_decisions(
+        decision INTEGER PRIMARY KEY REFERENCES bank_decisions(id) ON DELETE CASCADE,
+        rule TEXT NOT NULL, reason TEXT NOT NULL)""")
+
+
+def rules(db):
+    return [dict(r) for r in db.execute("SELECT * FROM bank_rules ORDER BY priority")]
+
+
+def configure(db, data):
+    key = identifier(data["id"]) if "id" in data else None
+    name = required_text(data, "name", 80)
+    priority = identifier(data.get("priority"))
+    account = chart.check(db, data.get("account"), "bank", "card")
+    direction = data.get("direction")
+    field, operator = data.get("field"), data.get("operator")
+    if direction not in ("in", "out") or field not in ("description", "bank_text") or operator not in (
+            "contains", "exact"):
+        raise ValueError("Use one direction and one exact or contains condition on description or bank text.")
+    pattern = required_text(data, "pattern", 200)
+    kind = data.get("kind")
+    if kind == "income" and direction == "in":
+        chart.check(db, account, "bank")
+        dest = chart.check(db, data.get("destination"), "income")
+    elif kind == "transfer":
+        dest = chart.check(db, data.get("destination"), "bank", "card")
+        if dest == account:
+            raise ValueError("Choose a different transfer account.")
+    elif kind == "owner" and data.get("destination") != "Retained earnings":
+        dest = chart.check(db, data.get("destination"), "equity")
+    else:
+        raise ValueError("Choose incoming income, a transfer or an owner movement.")
+    memo = data.get("memo", "")
+    if not isinstance(memo, str) or len(memo) > 200 or "\x00" in memo:
+        raise ValueError("Enter a memo of up to 200 characters.")
+    if db.execute("SELECT 1 FROM bank_rules WHERE (name=? OR priority=?) AND id!=?",
+                  (name, priority, key or 0)).fetchone():
+        raise ValueError("Choose a unique rule name and priority.")
+    values = (name, priority, account, direction, field, operator, pattern, kind, dest, memo,
+              data.get("enabled") is True, data.get("auto") is True)
+    if key is None:
+        db.execute("INSERT INTO bank_rules VALUES(NULL,1,?,?,?,?,?,?,?,?,?,?,?,?)", values)
+    elif not db.execute("""UPDATE bank_rules SET revision=revision+1, name=?,priority=?,account=?,
+                        direction=?,field=?,operator=?,pattern=?,kind=?,destination=?,memo=?,enabled=?,auto=?
+                        WHERE id=? AND revision=?""", (*values, key, identifier(data.get("revision")))).rowcount:
+        raise ValueError("Refresh the rules before changing this version.")
+
+
+def matches(ordered, line):
+    for rule in ordered:
+        if not rule["enabled"] or rule["account"] != line["account"]:
+            continue
+        if (line["cents"] > 0) != (rule["direction"] == "in"):
+            continue
+        value = (line["memo"] if rule["field"] == "description" else line["bank_text"]) or ""
+        needle = rule["pattern"].casefold()
+        if needle == value.casefold() or (rule["operator"] == "contains" and needle in value.casefold()):
+            yield rule
+
+
+def reason(rule):
+    return (f'{rule["name"]} · {rule["field"].replace("_", " ")} {rule["operator"]} '
+            f'“{rule["pattern"]}” → {rule["kind"]} · {rule["destination"]}'
+            + (" · " + rule["memo"] if rule["memo"] else ""))
+
+
+def explain(db, lines):
+    ordered = rules(db)
+    posted = dict(db.execute("SELECT decision,reason FROM rule_decisions"))
+    blocked = dict(db.execute("SELECT line,blocked FROM arrivals WHERE blocked IS NOT NULL"))
+    for line in lines:
+        if line["kind"]:
+            line["automatic"] = posted.get(line["decision_id"])
+        else:
+            rule = next(matches(ordered, line), None)
+            if rule:
+                line["proposal"] = reason(rule)
+                line["hold"] = blocked.get(line["id"])
+
+
+def process(db, first):
+    """Evaluate only fresh arrivals and their still-eligible transfer counterparts."""
+    import bank
+    ordered = rules(db)
+    if not ordered:
+        return
+    active = {r[0] for r in db.execute("SELECT code FROM chart WHERE active")}
+    pending = {r["id"]: r for r in bank.queue(db) if not r["kind"]}
+    fresh = {key for key in pending if key >= first}
+    if not fresh:
+        return
+    frozen = dict(db.execute("SELECT line,rule FROM arrivals WHERE blocked IS NULL"))
+    plans = {}
+    for key, row in pending.items():
+        matching = list(matches(ordered, row))
+        rule = matching[0] if matching else None
+        if key in fresh:
+            frozen[key] = json.dumps(rule, sort_keys=True)
+            db.execute("INSERT INTO arrivals VALUES (?,?,NULL)", (key, frozen[key]))
+        if rule and rule["auto"] and frozen.get(key) == json.dumps(rule, sort_keys=True):
+            plans[key] = (rule, len(matching))
+    # Evaluate all conflicts before posting anything in this batch.
+    def conflict(row, choices):
+        return (row["similar"] or row.get("suggested") or not row["source_key"].startswith("id:")
+                or any(v for k, v in choices.items() if k != "transfer")
+                or db.execute("SELECT 1 FROM statements WHERE account=? AND ended_on>=?",
+                              (row["account"], row["posted_on"])).fetchone())
+
+    ready = []
+    for key, (rule, count) in plans.items():
+        transfer = rule["kind"] == "transfer"
+        if key not in fresh and not transfer:
+            continue
+        row = pending[key]
+        choices = bank.candidates(db, key, near=True)
+        pairs = choices["transfer"]
+        if key not in fresh and not any(x["id"] in fresh for x in pairs):
+            continue
+        payload = dict(id=key, kind=rule["kind"], account=rule["destination"], near=True)
+        if (count > 1 or conflict(row, choices) or (not transfer and pairs)
+                or rule["destination"] not in active or row["account"] not in active):
+            hold = "Check overlapping rules, matches, dates and bank IDs"
+        elif transfer and not pairs:
+            continue
+        elif transfer:
+            other = pending[pairs[0]["id"]]
+            back = bank.candidates(db, other["id"], near=True)
+            if (len(pairs) != 1 or other["account"] != rule["destination"]
+                    or len(back["transfer"]) != 1 or conflict(other, back)
+                    or other.get("proposal") or frozen.get(other["id"]) != "null"):
+                hold = "Check both sides of the transfer"
+            else:
+                payload["target"] = other["id"]
+                hold = None
+        else:
+            hold = None
+        if hold:
+            db.execute("UPDATE arrivals SET blocked=? WHERE line=?", (hold, key))
+        else:
+            ready.append((payload, rule))
+    for payload, rule in ready:
+        with activity.actor(db, "Rule · " + rule["name"]):
+            bank.decide(db, payload)
+            db.execute("""INSERT INTO rule_decisions SELECT decision_id,?,? FROM bank_lines WHERE id=?""",
+                       (json.dumps(rule), reason(rule), payload["id"]))

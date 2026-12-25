@@ -385,7 +385,7 @@ footer { justify-content: flex-end; gap: 12px; margin-top: 6px; }
 /* The expanded navigation is served only by versions with the extra routes. */
 .topbar:has(a[href="/receipts"]) nav { margin-inline: auto; gap: 2px; }
 .topbar:has(a[href="/receipts"]) nav a { padding-inline: 10px; font-size: 13px; }
-@media (max-width: 1260px) {
+@media (max-width: 1480px) {
   .topbar:has(a[href="/receipts"]) { flex-wrap: wrap; height: auto; padding: 14px 0 9px; row-gap: 10px; }
   .topbar:has(a[href="/receipts"]) nav {
     order: 3; width: 100%; margin: 0; display: flex; flex-wrap: wrap; gap: 3px;

@@ -12,9 +12,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import activity
+import automation
 import bank
 import billing
 import chart
+import feed
 import ledger
 import opening
 import receipts
@@ -42,6 +44,7 @@ WRITES = {
     "/books/open": opening.apply,
     "/books/chart": chart.apply, "/books/fund": ledger.assign,
     "/receipts/add": receipts.add, "/receipts/link": receipts.link, "/receipts/unlink": receipts.unlink,
+    "/rules/configure": automation.configure,
     "/rules/save": receipts.save_rule, "/rules/remove": receipts.remove_rule,
     "/invoices/time": billing.save_time, "/invoices/issue": billing.issue, "/invoices/void": billing.void,
     "/invoices/pay": billing.pay, "/invoices/remove-payment": billing.remove_payment,
@@ -84,6 +87,8 @@ def initialize(path, demo=False):
         db.row_factory = sqlite3.Row
         chart.initialize(db)
         bank.initialize(db)
+        automation.initialize(db)
+        feed.initialize(db)
         ledger.initialize(db)
         opening.initialize(db)
         receipts.initialize(db)
@@ -105,7 +110,7 @@ def initialize(path, demo=False):
                 from sample import sample_workflows
                 sample_workflows(db, date.today())
         ledger.sync(db, "Opening the existing local books")
-        activity.initialize(db)
+        activity.initialize(db, ("bank_rules", "rule_decisions"))
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("Check the database links before upgrading.")
 
@@ -175,6 +180,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 result = {"/receipts": receipts.listing, "/rules": receipts.rule_list,
                           "/invoices": billing.listing}[path](db)
+            if path == "/rules":
+                result["ordered"] = automation.rules(db)
             result.update(chart.options(db))
         self.send_data(200, {**result, "demo": self.server.demo})
 
@@ -195,7 +202,7 @@ class Handler(BaseHTTPRequestHandler):
                 if key:
                     result = bank.candidates(db, int(key[0]), parse_qs(url.query).get("near") == ["1"])
                 else:
-                    result = {"lines": bank.queue(db), "demo": self.server.demo, **chart.options(db)}
+                    result = {"lines": bank.queue(db), "feeds": feed.status(db), "watching": getattr(self.server, "watching", []), "demo": self.server.demo, **chart.options(db)}
             return self.send_data(200, result)
 
         actions = ("/api/bank/import", "/api/bank/decide", "/api/bank/undo")
@@ -297,7 +304,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--demo", action="store_true", help="Use a separate database with fictional expenses")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--simulate-feed", action="append", nargs=2, default=[], metavar=("ACCOUNT", "FILE"),
+                        help="Poll a fictional local JSON snapshot every 30 seconds in demo mode")
     options = parser.parse_args()
+    if options.simulate_feed and not options.demo:
+        parser.error("Use --demo for simulated connections.")
     if os.name == "posix":
         os.umask(0o077)
     folder = Path(os.environ.get("OPENBOOKS_DATA_DIR", Path.home() / ".local" / "share" / "openbooks"))
@@ -305,6 +316,11 @@ def main():
     with ThreadingHTTPServer(("127.0.0.1", options.port), Handler) as server:
         initialize(path, options.demo)
         server.db_path, server.demo = path, options.demo
+        server.watching = [account for account, _ in options.simulate_feed]
+        for account, file in options.simulate_feed:
+            if not Path(file).is_file():
+                parser.error("Choose a regular simulated snapshot file.")
+            feed.monitor(path, account, Path(file))
         print(f"OpenBooks at http://127.0.0.1:{server.server_port}  •  {path.resolve()}", flush=True)
         try:
             server.serve_forever()

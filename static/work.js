@@ -184,14 +184,47 @@
     ], "Save rule", fields => ["save", { ...fields, id: old.id }, "Rule saved"]);
   }
 
+  function orderedForm(old = {}) {
+    const kind = choices("kind", ["income", "transfer", "owner"], old.kind || "income");
+    const target = choices("destination", [], "");
+    const destinations = () => {
+      const options = { income: data.income, transfer: data.accounts, owner: data.equity.filter(v => v !== "Retained earnings") };
+      target.replaceChildren(new Option("Choose…", ""),
+        ...options[kind.value].map(k => new Option(data.labels[k], k, false, k === old.destination)));
+    };
+    kind.onchange = destinations;
+    destinations();
+    const check = (name, checked) => input(name, "yes", { type: "checkbox", checked: !!checked, required: false });
+    editor("Bank rule", [
+      field("Rule name", input("name", old.name)), field("Priority · lowest first",
+        input("priority", old.priority || ((data.ordered.at(-1)?.priority || 0) + 10), { type: "number", min: 1 })),
+      field("Account", choices("account", data.accounts, old.account)),
+      field("Money", choices("direction", ["in", "out"], old.direction || "in")),
+      field("Test", choices("field", ["description", "bank_text"], old.field || "description")),
+      field("Condition", choices("operator", ["contains", "exact"], old.operator || "contains")),
+      field("Text to find", input("pattern", old.pattern)), field("Post as", kind), field("Destination", target),
+      field("Memo", input("memo", old.memo, { required: false })),
+      field("Enabled", check("enabled", old.enabled ?? true)),
+      field("Automatically post eligible new rows", check("auto", old.auto)),
+      note("Only new imports with stable bank IDs qualify. Overlaps and incomplete transfers stay in review.")
+    ], "Save bank rule", f => ["configure", { id: old.id, revision: old.revision, ...f, priority: Number(f.priority),
+      enabled: !!f.enabled, auto: !!f.auto }, "Bank rule saved"]);
+  }
+
   function rules() {
-    $("#intro").textContent = "Suggest a category for a repeated debit. You still decide what gets recorded in Bank review.";
+    $("#intro").textContent = "Rules run in priority order. Category suggestions always need confirmation.";
+    actions.append(action("+ Bank rule", () => orderedForm()));
+    const bankRules = data.ordered.map(r => row(caption(r.priority + " · " + r.name,
+      data.labels[r.account] + " · Money " + r.direction + " · " + r.field.replace("_", " ") + " " + r.operator +
+      " “" + r.pattern + "” → " + r.kind + " · " + data.labels[r.destination] + (r.memo ? " · " + r.memo : "")),
+      badge(!r.enabled ? "Disabled" : r.auto ? "Automatic" : "Suggest"), action("Edit", () => orderedForm(r))));
     actions.append(action("+ New rule", () => ruleForm(), "primary"));
     const rows = data.rules.map(r => row(caption(r.memo, data.labels[r.account] + " · Money out"), badge(data.labels[r.category]),
       action("Edit", () => ruleForm(r)), action("Remove", () => confirmAction("Remove rule?",
         "Stop suggesting " + r.category + " for " + r.memo + ". Existing expenses keep their categories.",
         "Remove", "remove", { id: r.id }, "Rule removed"), "plain")));
-    page.replaceChildren(card("Category suggestions · " + rows.length, rows.length ? rows :
+    page.replaceChildren(card("Bank rules · " + bankRules.length, bankRules.length ? bankRules :
+      empty("Set up income, owner or transfer rules. Bank text requires the bank_text CSV column.")), card("Category suggestions · " + rows.length, rows.length ? rows :
       empty("Create a rule using the description from an imported transaction.")));
   }
 

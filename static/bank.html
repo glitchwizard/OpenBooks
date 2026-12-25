@@ -39,6 +39,16 @@
       Could not load bank transactions. <button class="secondary" id="retry">Retry</button>
     </div>
     <section id="bank-list" class="card" aria-label="Bank transactions" hidden>
+      <div id="feed-status"></div>
+      <div class="bank-filters">
+        <label>Account<select id="bank-account"></select></label>
+        <label>From<input type="date" id="bank-start"></label>
+        <label>Through<input type="date" id="bank-end"></label>
+        <label>Review state<select id="bank-state"><option value="">All states</option>
+          <option value="match">Matched</option><option value="post">Posted</option>
+          <option value="auto">Automatic</option><option value="lock">Cleared</option>
+        </select></label>
+      </div>
       <div class="switcher" role="group" aria-label="Review status">
         <button id="pending" aria-pressed="true">For review <span></span></button>
         <button id="reviewed" aria-pressed="false">Reviewed <span></span></button>
@@ -65,8 +75,8 @@
       <label>Review or paste CSV data
         <textarea id="csv" required spellcheck="false" rows="5" placeholder="date,description,amount,id&#10;2026-05-01,Studio rent,-1200.00,a1&#10;2026-05-02,Transfer,500.00,a2"></textarea>
       </label>
-      <p>Use YYYY-MM-DD dates and signed dollar amounts. Money out is negative. For cards use negative charges and positive refunds and payments. The id column is optional. Use bank IDs to recognize rows across overlapping files.</p>
-      <p>Up to 1,000 rows or 256 KB per file. Imported rows stay on this computer and wait for review.</p>
+      <p>Use YYYY-MM-DD dates and signed dollar amounts. Money out is negative. For cards use negative charges and positive refunds and payments. The id and bank_text columns are optional. Use bank IDs to recognize rows across overlapping files.</p>
+      <p>Up to 1,000 rows or 256 KB per file. Enabled automatic rules can post new rows with bank IDs. Other rows wait for review.</p>
       <p class="error" role="alert" hidden></p>
       <footer>
         <button type="button" class="secondary cancel">Cancel</button>

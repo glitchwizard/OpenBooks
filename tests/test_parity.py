@@ -1,6 +1,8 @@
+import json
 import sqlite3
 from contextlib import closing
 
+import feed
 import openbooks
 from test_openbooks import LocalServer
 
@@ -55,3 +57,82 @@ class ParityTests(LocalServer):
         audit = self.get("activity?entity=statements&action=delete")["events"]
         self.assertEqual(len(audit), 1)
         self.assertEqual(audit[0]["before_data"]["closing"], 16000)
+
+    def rule(self, status=200, **changes):
+        fields = dict(name="Interest", priority=10, account="Checking", direction="in", field="description",
+                      operator="contains", pattern="interest", kind="income", destination="Interest",
+                      enabled=True, auto=True)
+        return self.post("rules/configure", status, **dict(fields, **changes))
+
+    def test_automatic_rules_transfer_retry_lock_and_undo(self):
+        self.rule()
+        self.rule(name="Move", priority=20, direction="out", kind="transfer", destination="Savings",
+                  pattern="sweep", field="bank_text", memo="Monthly")
+        self.upload("2024-01-01,Interest credit,6,i")
+        self.post("bank/import", account="Checking",
+                  csv="date,description,amount,id,bank_text\n2024-01-31,Moving,-40,m,SWEEP 31")
+        self.assertFalse(self.get("bank")["lines"][0]["kind"])
+        self.upload("2024-02-01,Incoming,40,s", "Savings")
+        openbooks.initialize(self.server.db_path)
+        self.upload("2024-01-01,Interest credit,6,i")
+        self.upload("2024-02-01,Incoming,40,s", "Savings")
+        a, b, c = self.get("bank")["lines"]
+        self.assertEqual((a["decision_id"], b["decision_id"], c["kind"]), (2, 2, "income"))
+        self.assertIn("Monthly", a["automatic"])
+        self.assertEqual(self.get("books?start=2024-01-01&end=2024-02-29")["financials"]["income"], 600)
+        close = dict(account="Checking", opening="0", closing="-34", ended_on="2024-01-31", entries=[1, 2])
+        self.post("reconcile/finish", **close)
+        self.post("bank/undo", 400, decision_id=2)
+        self.upload("2024-01-08,Interest,1,late")
+        self.assertIsNone(next(r for r in self.get("bank")["lines"] if r["id"] == 4)["kind"])
+        self.post("reconcile/reopen", account="Checking", id=1)
+        self.post("bank/undo", decision_id=2)
+        self.upload("2024-02-01,Incoming,40,s", "Savings")
+        self.assertIsNone(self.get("bank")["lines"][0]["kind"])
+        self.assertEqual(len(self.get("activity?entity=rule_decisions&action=insert")["events"]), 2)
+        self.assertEqual(self.get("activity?entity=rule_decisions&action=delete")["events"][0]["actor"], "Manual")
+
+    def test_overlapping_disabled_and_suggest_only_rules(self):
+        self.rule(400, operator="regex")
+        self.rule()
+        self.rule(priority=1, name="First", pattern="credit")
+        self.rule(priority=2, name="Off", pattern="bank", enabled=False)
+        self.rule(priority=3, name="Owner", pattern="move", kind="owner", destination="Owner equity", auto=False)
+        self.upload("2024-01-01,Interest Credit,6,i\n2024-01-02,Bank,1,b\n2024-01-03,Move,10,m")
+        self.upload("2024-01-04,Interest,-6,d")
+        self.upload("2024-01-05,Interest,6,x", "Savings")
+        x, d, owner, off, first = self.get("bank")["lines"]
+        self.assertTrue(first["proposal"].startswith("First"))
+        self.assertIn("Owner equity", owner["proposal"])
+        self.assertFalse(any(r.get("proposal") for r in (off, d, x)))
+        self.assertFalse(any(r["kind"] for r in (first, owner, off, d, x)))
+        self.rule(id=4, revision=1, priority=3, name="Owner", pattern="move", kind="owner", destination="Owner equity")
+        self.upload("2024-01-03,Move,10,m")
+        self.assertFalse(any(r["kind"] for r in self.get("bank")["lines"]))
+
+    def test_feed_failure_recovery_overlap_and_gap(self):
+        path = self.server.db_path
+        file = path.with_suffix(".json")
+
+        def poll(start, end, rows=None):
+            file.write_text(json.dumps(dict(start=start, end=end,
+                                          csv="date,description,amount,id\n" + rows if rows else None)))
+            feed.poll(path, "Checking", file)
+            return self.get("bank")["feeds"][0]
+
+        first = "2024-01-01,Kit,-25,a"
+        poll("2024-01-01", "2024-01-01", first)
+        self.post("bank/decide", id=1, kind="owner", account="Owner equity")
+        self.post("reconcile/finish", account="Checking", opening="100", closing="75",
+                  ended_on="2024-01-01", entries=[1])
+        self.assertEqual(self.upload(first)["added"], 0)
+        missing = file.with_suffix(".absent")
+        feed.poll(path, "Checking", missing)
+        self.assertTrue(self.get("bank")["feeds"][0]["error"])
+        both = first + "\n2024-01-01,Kit,-25,b"
+        self.assertTrue(poll("2024-01-01", "2024-01-01", both)["recovered"])
+        self.assertEqual(poll("2024-01-05", "2024-01-05")["gaps"], [["2024-01-02", "2024-01-04"]])
+        self.assertTrue(poll("2024-01-01", "2024-01-05", "2024-01-01,A,-5,c\n" + first.replace("25", "26"))["error"])
+        self.assertFalse(poll("2024-01-01", "2024-01-05", both)["gaps"])
+        old, new = sorted(self.get("bank")["lines"], key=lambda r: r["id"])
+        self.assertEqual((new["kind"], old["locked"]), (None, 1))
