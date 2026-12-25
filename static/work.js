@@ -146,22 +146,39 @@
       h("a", { href: "/api/receipts/file?id=" + r.id, download: "" }, "Download " + r.extension.toUpperCase()));
   }
 
-  function matchReceipt(r) {
+  function matchReceipt(r, near = false) {
     const proposed = receiptFields(r);
     const category = choices("category", data.categories);
     const group = box("choices");
     const create = field("Category", category);
     create.hidden = category.disabled = true;
-    const instructions = r.complete
+    const instructions = near
+      ? "Receipt · " + fmt(r.paid_on) + " · " + money(r.cents) + ". " +
+        (r.choices.length ? "Check each purchase within seven days before or after this date." :
+          "No available purchases for this amount within seven days either way.")
+      : r.complete
       ? r.choices.length ? "Check the payee. These purchases have the same date and amount."
         : "No match for this date and amount. Check the original before creating a purchase."
       : "Complete all three fields to check for matching purchases.";
-    const review = box("choices", note(instructions), group, create);
+    const version = { id: r.id, revision: r.revision };
+    const searchError = h("small", { className: "error", role: "alert", hidden: true });
+    const search = action("Search nearby dates", async () => {
+      if (submit.form.querySelector("footer button").disabled) return;
+      searchError.hidden = true;
+      search.disabled = true;
+      try {
+        const result = await request("/api/receipts?near=1&" + new URLSearchParams(version));
+        if (dialog.open && search.isConnected && !dirty) matchReceipt({ ...r, choices: result.choices }, true);
+      } catch (error) {
+        searchError.hidden = false;
+        searchError.textContent = error.message;
+      } finally { search.disabled = false; }
+    });
+    const review = box("choices", note(instructions), r.complete && !near ? search : null, searchError, group, create);
     const changed = note("Save your corrections to check for matches. This does not record a purchase.");
     changed.hidden = true;
     const edit = box("choices", r.source_ref ? small("From History · " + r.source_ref) : null, proposed, changed, review);
     const content = box(r.extension ? "receipt-review with-original" : "receipt-review", receiptOriginal(r), edit);
-    const version = { id: r.id, revision: r.revision };
     let dirty = false;
     const submit = editor("Review receipt", [content], "Confirm", fields => {
       if (dirty) return ["correct", { ...version, vendor: fields.vendor, amount: fields.amount, paid_on: fields.paid_on },
@@ -169,10 +186,12 @@
           const fresh = data.receipts.find(item => item.id === r.id);
           if (fresh && !fresh.expense_id) matchReceipt(fresh);
         }];
+      if (search.disabled) throw new Error("Wait for the nearby purchases and check your selection.");
       return ["link", {
-        ...version, kind: fields.choice === "create" ? "create" : "match",
+        ...version, near, kind: fields.choice === "create" ? "create" : "match",
         ...(fields.choice === "create" ? { category: fields.category, reviewed_matches: r.choices.map(e => e.id) }
-          : { expense_id: Number(fields.choice) })
+          : { expense_id: Number(fields.choice),
+            expected_expense: near ? r.choices.find(e => e.id === Number(fields.choice)) : undefined })
       }, fields.choice === "create" ? "Expense created" : "Receipt linked"];
     });
     submit.disabled = true;
@@ -195,7 +214,7 @@
       group.append(h("label", { className: "option" }, radio, caption(title, hint)));
     };
     for (const e of r.choices) {
-      option(String(e.id), e.payee + " · #" + e.id, [e.category, e.description].filter(Boolean).join(" · "));
+      option(String(e.id), e.payee + " · #" + e.id, [near ? fmt(e.paid_on) : "", e.category, e.description].filter(Boolean).join(" · "));
     }
     option("create", "Create a new expense", "Adds " + money(r.cents) + " to spending");
   }
@@ -210,7 +229,8 @@
         (r.paid_on ? fmt(r.paid_on) : "Date unknown") + (r.source_ref ? " · " + r.source_ref : "")),
         r.extension ? h("a", { href: "/api/receipts/file?id=" + r.id, download: "" },
           "Download " + r.extension.toUpperCase()) : null,
-        linked ? small(r.payee + " · " + r.category + " · #" + r.expense_id)
+        linked ? small(r.payee + " · " + r.category + " · #" + r.expense_id +
+          (r.paid_on !== r.expense_date ? " · Expense " + fmt(r.expense_date) : ""))
           : !r.complete ? badge("Missing details", "neutral")
           : badge(r.choices.length ? r.choices.length === 1 ? "Possible match" : r.choices.length + " matches" : "No match"),
         r.cents ? price(r.cents) : small("Amount unknown"), linked ? action("Unlink", () => confirmAction("Unlink receipt?",

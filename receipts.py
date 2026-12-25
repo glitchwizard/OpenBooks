@@ -119,7 +119,7 @@ def correct(db, fields):
 def listing(db):
     rows = [dict(row) for row in db.execute("""
         SELECT r.id, r.vendor, r.cents, r.paid_on, r.extension, r.filename, r.expense_id,
-               r.revision, r.source_ref, e.payee, e.category
+               r.revision, r.source_ref, e.payee, e.category, e.paid_on AS expense_date
         FROM receipts r LEFT JOIN expenses e ON r.expense_id = e.id
         ORDER BY r.paid_on DESC, r.id DESC
     """)]
@@ -139,10 +139,10 @@ def listing(db):
     return {"receipts": rows}
 
 
-def link(db, fields):
-    key = identifier(fields.get("id"))
-    receipt = db.execute("SELECT * FROM receipts WHERE id = ? AND expense_id IS NULL", (key,)).fetchone()
-    if not receipt or receipt["revision"] != identifier(fields.get("revision", 1)):
+def pending(db, key, revision):
+    receipt = db.execute("""SELECT paid_on,vendor,cents,revision,source_ref,source_version
+                         FROM receipts WHERE id=? AND expense_id IS NULL""", (key,)).fetchone()
+    if not receipt or receipt["revision"] != revision:
         raise ValueError("This receipt changed. Refresh and review the current details.")
     if not all(receipt[k] for k in ("paid_on", "cents", "vendor")):
         raise ValueError("Complete the vendor, payment date and amount before linking a purchase.")
@@ -150,14 +150,29 @@ def link(db, fields):
         "SELECT 1 FROM source_latest WHERE version=?", (receipt["source_version"],)
     ).fetchone():
         raise ValueError("The original receipt changed in History. Review the source before posting.")
-    available = {row[0] for row in db.execute("""
-        SELECT id FROM expenses e WHERE paid_on = ? AND cents = ?
+    return receipt
+
+
+def candidates(db, receipt, near):
+    return [dict(row) for row in db.execute("""
+        SELECT e.id, e.payee, e.category, e.paid_on, e.cents, e.description FROM expenses e
+        WHERE e.cents = ? AND abs(julianday(e.paid_on) - julianday(?)) <= ?
           AND NOT EXISTS (SELECT 1 FROM receipts WHERE expense_id = e.id)
-    """, (receipt["paid_on"], receipt["cents"]))}
+        ORDER BY abs(julianday(e.paid_on) - julianday(?)), e.paid_on, e.id
+    """, (receipt["cents"], receipt["paid_on"], 7 if near else 0, receipt["paid_on"]))]
+
+
+def link(db, fields):
+    key = identifier(fields.get("id"))
+    receipt = pending(db, key, identifier(fields.get("revision", 1)))
+    near = fields.get("near") is True
+    available = {e["id"]: e for e in candidates(db, receipt, near)}
     if fields.get("kind") == "match":
         expense_id = identifier(fields.get("expense_id"))
         if expense_id not in available:
-            raise ValueError("Choose an available payment with the same date and amount.")
+            raise ValueError("Choose an available purchase with the same amount in the dates reviewed.")
+        if near and fields.get("expected_expense") != available[expense_id]:
+            raise ValueError("Refresh and check the selected expense and both dates again.")
     elif fields.get("kind") == "create":
         check_reviewed_matches(fields, available)
         whole, part = divmod(receipt["cents"], 100)

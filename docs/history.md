@@ -63,6 +63,8 @@ Start with **Receipts → Add receipt**. Attach a PDF, JPEG or PNG up to 5 MB or
 2. Choose **Review**. Inspect the original when available. If your browser cannot preview a PDF, use the download link. Change the date to January 11 and choose **Save corrections**. The matching purchase should appear. Corrections never change spending.
 3. Check the payee, select the existing purchase and choose **Link expense**. **Unlink** returns the document to review and leaves the $19 expense in place.
 
+If both dates are accurate, leave the receipt unchanged. Choose **Search nearby dates** to see available purchases for the same amount up to seven days before or after the receipt date. Check the dates, payee and expense number, then select the right purchase and choose **Link expense**. If you cannot tell which purchase matches, cancel and leave the receipt pending. The link preserves both dates, the original file and the recorded spending.
+
 A date on a bank statement may differ from the purchase date. Keep the original receipt accurate. Search for the later posting in Bank review. Automatic field extraction and forwarding are outside this workflow.
 
 ## Inspect a pending bill
