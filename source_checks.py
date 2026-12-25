@@ -38,6 +38,29 @@ def lines(row, key):
     return result
 
 
+def check_time(row, warning):
+    """A register can show a zero total without disclosing duration or rate."""
+    description = row.get("description")
+    if description is None or (isinstance(description, str) and not description.strip()):
+        warning("Description unavailable.")
+    else:
+        required_text(row, "description", 500)
+    complete = True
+    for field, label in (("minutes", "Minutes"), ("rate", "Hourly rate"), ("cents", "Amount")):
+        value = row.get(field)
+        if value is None:
+            warning(label + " unavailable.")
+        else:
+            limit = 1440 if field == "minutes" else 99_999_999_999
+            require(type(value) is int and 0 <= value <= limit, "Check " + field + ".")
+            if value == 0:
+                warning(label + " recorded as zero.")
+        if not value:
+            complete = False
+    if complete and (row["minutes"] * row["rate"] + 30) // 60 != row["cents"]:
+        warning("Duration and hourly rate differ from the line amount after rounding.")
+
+
 def references(row, warning):
     """Return typed source links. Validate shape before checking relationships."""
     entity = kind(row.get("id"))
@@ -145,15 +168,14 @@ def references(row, warning):
             warning("Original file unavailable.")
     elif entity == "time":
         link(row.get("customer"), "customer")
-        required_text(row, "description", 500)
-        minutes = row.get("minutes")
-        require(type(minutes) is int and 0 < minutes <= 1440, "Check minutes.")
-        if (minutes * amount(row.get("rate")) + 30) // 60 != amount(row.get("cents")):
-            warning("Duration and hourly rate differ from the line amount after rounding.")
-        if status("billed", "unbilled") == "billed":
+        state = status("open", "billed", "unbilled")
+        check_time(row, warning)
+        if state == "billed":
             link(row.get("invoice"), "invoice")
         else:
-            require("invoice" not in row, "Unbilled time cannot be allocated.")
+            require("invoice" not in row, "Only billed time can be allocated.")
+            if state == "open":
+                warning("Open status does not establish whether this work is billable.")
     elif entity == "invoice":
         link(row.get("customer"), "customer")
         required_text(row, "reference", 160)

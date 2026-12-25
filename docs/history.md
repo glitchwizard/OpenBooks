@@ -46,10 +46,12 @@ Use ISO dates such as `2024-02-01`. Monetary fields and hourly rates are integer
 | `bill` | Use status `pending`. Preserve the original `reference`, `source`, `vendor` or vendor ID in `party`, `category`, `date`, `due`, `cents`, `filename` and `file` where available. The same file limits apply. |
 | `statement` | `account`, `start`, closing `date`, signed `opening` and `closing`, status `effective`, `superseded` or `unavailable`, and separate arrays of `cleared` and `outstanding` bank IDs. Keep missing detail explicit. |
 | `activity` | `date`, `action`, original `time` as an ISO timestamp, `actor`, `links` and available `changes`. Missing actor or time remains unknown. |
-| `time` | `customer`, `date`, `description`, `minutes`, hourly `rate`, `cents` and status `unbilled` or `billed`. Billed work requires `invoice` and its matching line. |
+| `time` | `customer`, `date` and status `open`, `unbilled` or `billed`. Include `description`, `minutes`, hourly `rate` and `cents` where known. Billed work requires `invoice` and its matching line. |
 | `invoice` | `customer`, `date`, `reference`, `terms`, `due` when known, `cents`, and `lines` with original `id`, `cents` and any `time` and `income` references. Status can be open, partial, paid, deposited, overdue, disputed or void. |
 | `payment` | `customer`, `date`, `cents` and `allocations` with `invoice` and `cents`. Include the collection `entry` and subsequent `deposit` if known. |
 | `deposit` | `date`, `cents`, `bank` when available and status pending, deposited, cleared or unknown. Grouped or net settlements need independent review. |
+
+Use the original time ID, even when the date and description repeat. Enter `0` only for an explicit zero. Omit unavailable values or use `null`. For example, `{"id":"time:42","customer":"customer:7","date":"2024-01-31","status":"open","cents":0}` preserves a zero total with unknown minutes and rate. Open, incomplete or zero-value time stays in History for review. Verify the details independently before accepting a corrected revision with the same ID.
 
 To bill work that has never been invoiced, inspect an unbilled time record and select **Restore unbilled time**. This creates one editable time entry in Invoices. It preserves the customer ID in the label. It never sends an invoice. Repeating the import cannot restore that work a second time. Check the original before restoring it. A later change to its source record requires review outside this workflow.
 
