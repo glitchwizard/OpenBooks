@@ -1,0 +1,290 @@
+"use strict";
+
+const $ = (selector) => document.querySelector(selector);
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const money = (cents) => usd.format(cents / 100);
+const pad = (number) => String(number).padStart(2, "0");
+const monthName = (month, style = "long") => new Date(month + "-01T12:00:00")
+  .toLocaleDateString("en-US", { month: style, ...(style === "long" && { year: "numeric" }) });
+
+function localToday() {
+  const now = new Date();
+  return [now.getFullYear(), pad(now.getMonth() + 1), pad(now.getDate())].join("-");
+}
+
+function shiftMonth(month, delta) {
+  const [year, index] = month.split("-").map(Number);
+  const d = new Date(year, index - 1 + delta, 1);
+  return d.getFullYear() + "-" + pad(d.getMonth() + 1);
+}
+
+const colors = {
+  Rent: "#108c70", Travel: "#8a79dc", Software: "#539eeb", "Office supplies": "#efa64b",
+  Utilities: "#e5788d", Meals: "#47b9bd", Advertising: "#c16bc1", Equipment: "#6aab69",
+  Insurance: "#687cce", "Professional services": "#b98162", Transport: "#84982e", Other: "#8694ab",
+};
+const icons = { Rent: "rent", Travel: "travel", Software: "software", "Office supplies": "office",
+  Utilities: "utilities", Meals: "meals" };
+
+let month = localToday().slice(0, 7);
+let chartEnd = month;
+let requestId = 0;
+let noticeTimer;
+const form = $("#expense-form");
+
+function element(tag, text, className) {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  if (className) el.className = className;
+  return el;
+}
+
+function notify(message) {
+  clearTimeout(noticeTimer);
+  $("#notice").textContent = message;
+  noticeTimer = setTimeout(() => { $("#notice").textContent = ""; }, 3200);
+}
+
+async function api(path, method = "GET", data) {
+  const response = await fetch("/api/expenses" + path, {
+    method,
+    headers: data ? { "Content-Type": "application/json" } : {},
+    body: JSON.stringify(data),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}
+
+async function showMonth(selected) {
+  const id = ++requestId;
+  month = selected;
+  $("#month").textContent = monthName(month);
+  $("#previous").disabled = month === "1000-01";
+  $("#next").disabled = month === "9999-12";
+  $("#load-error").hidden = true;
+  $("#report").setAttribute("aria-busy", "true");
+  try {
+    const data = await api("?month=" + month);
+    if (id !== requestId) return;
+    $("#demo").hidden = !data.demo;
+    $("#total").textContent = money(data.totals[month] || 0);
+    renderChart(data.totals);
+    renderBreakdown(data.expenses);
+    renderRows(data.expenses, data.categories);
+    if (form.elements.category.length === 1) {
+      data.categories.forEach(name => form.elements.category.add(new Option(name, name)));
+    }
+    $("#add").disabled = false;
+    $("#report").hidden = false;
+  } catch (error) {
+    if (id !== requestId) return;
+    $("#load-error span").textContent = "Could not load expenses. Check the local server and retry.";
+    $("#load-error").hidden = false;
+    $("#report").hidden = true;
+    $("#add").disabled = true;
+    console.error(error);
+  } finally {
+    if (id === requestId) $("#report").removeAttribute("aria-busy");
+  }
+}
+
+function renderChart(totals) {
+  // Keep the bars stationary when someone selects a different visible month.
+  if (month > chartEnd) chartEnd = month;
+  if (month < shiftMonth(chartEnd, -5)) chartEnd = shiftMonth(month, 5);
+  const months = Array.from({ length: 6 }, (_, i) => shiftMonth(chartEnd, i - 5));
+  const max = Math.max(...months.map(key => totals[key] || 0));
+  const unit = 10 ** Math.floor(Math.log10(Math.max(1, max / 3)));
+  const tick = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map(x => Math.round(x * unit))
+    .find(n => n * 3 >= max);
+  const chart = $("#chart");
+  chart.replaceChildren();
+  for (let i = 0; i <= 3; i++) {
+    const amount = tick * i / 100;
+    const label = amount >= 1000
+      ? "$" + (amount >= 1e6 ? amount / 1e6 + "m" : amount / 1000 + "k")
+      : "$" + amount;
+    const line = element("div", undefined, "gridline");
+    line.style.bottom = (i / 3 * 100) + "%";
+    line.setAttribute("aria-hidden", "true");
+    if (max || i === 0) line.append(element("span", label));
+    chart.append(line);
+  }
+  for (const key of months) {
+    const cents = totals[key] || 0;
+    const button = element("button", undefined, "bar");
+    button.setAttribute("aria-label", monthName(key) + ", " + money(cents));
+    button.setAttribute("aria-pressed", String(key === month));
+    const column = element("span", undefined, "column");
+    column.style.height = (100 * cents / (3 * tick)) + "%";
+    if (cents) column.style.minHeight = "3px";
+    column.append(element("span", money(cents), "tooltip"));
+    button.append(column, element("span", monthName(key, "short"), "bar-label"));
+    button.onclick = async () => {
+      const byKeyboard = button.matches(":focus-visible");
+      await showMonth(key);
+      if (byKeyboard) $('.bar[aria-pressed="true"]')?.focus();
+    };
+    chart.append(button);
+  }
+}
+
+function renderBreakdown(expenses) {
+  const groups = new Map();
+  let total = 0;
+  for (const { category, cents } of expenses) {
+    groups.set(category, (groups.get(category) || 0) + cents);
+    total += cents;
+  }
+  const ring = $("#ring");
+  const legend = $("#legend");
+  legend.replaceChildren();
+  ring.replaceChildren();
+  $("#quantity").replaceChildren(element("strong", expenses.length),
+    element("span", expenses.length === 1 ? "expense" : "expenses"));
+  let offset = 0;
+  function segment(portion, color, gap) {
+    const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    const space = Math.min(gap, portion / 3);
+    for (const [name, value] of Object.entries({
+      cx: 60, cy: 60, r: 51, fill: "none", stroke: color, "stroke-width": 16,
+      pathLength: 100, "stroke-dasharray": (portion - space) + " 100",
+      "stroke-dashoffset": -offset - space / 2, transform: "rotate(-90 60 60)",
+    })) circle.setAttribute(name, value);
+    ring.append(circle);
+    offset += portion;
+  }
+  if (!total) {
+    segment(100, "#e9eeef", 0);
+    legend.append(element("li", "Your categories will appear here.", "no-data"));
+  }
+  for (const [name, cents] of [...groups].sort((a, b) => b[1] - a[1])) {
+    const item = element("li");
+    item.style.setProperty("--color", colors[name]);
+    item.append(element("span", name), element("strong", money(cents)));
+    legend.append(item);
+    segment(cents / total * 100, colors[name], groups.size > 1 ? 0.55 : 0);
+  }
+}
+
+function categoryField(expense, categories) {
+  const chip = element("div", undefined, "chip");
+  chip.style.setProperty("--color", colors[expense.category]);
+  const icon = icons[expense.category] || "receipt";
+  // The only markup here is a reference to our own fixed set of symbols.
+  chip.innerHTML = '<svg aria-hidden="true"><use href="#' + icon + '"/></svg>';
+  chip.append(element("span", expense.category));
+  chip.insertAdjacentHTML("beforeend", '<svg class="arrow" aria-hidden="true"><use href="#down"/></svg>');
+  const select = element("select");
+  select.setAttribute("aria-label", "Category for " + expense.payee + " on " + expense.paid_on);
+  for (const category of categories) {
+    select.add(new Option(category, category, false, category === expense.category));
+  }
+  select.onchange = async () => {
+    const hadFocus = document.activeElement === select;
+    select.disabled = true;
+    try {
+      await api("", "PATCH", { id: expense.id, category: select.value });
+      await showMonth(month);
+      if (hadFocus && document.activeElement === document.body) {
+        document.getElementById(select.id)?.focus({ preventScroll: true });
+      }
+      notify("Category updated");
+    } catch {
+      select.disabled = false;
+      select.value = expense.category;
+      notify("Could not update category. Try again.");
+    }
+  };
+  select.id = "category-" + expense.id;
+  chip.append(select);
+  return chip;
+}
+
+function renderRows(expenses, categories) {
+  $("#count").textContent = expenses.length;
+  $("table").hidden = !expenses.length;
+  $("#empty").hidden = !!expenses.length;
+  $("#empty-title").textContent = "No expenses in " + monthName(month);
+  const rows = $("#rows");
+  rows.replaceChildren();
+  for (const expense of expenses) {
+    const row = rows.insertRow();
+    const day = new Date(expense.paid_on + "T12:00:00")
+      .toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+    row.insertCell().textContent = expense.payee;
+    row.insertCell().textContent = day;
+    row.insertCell().append(categoryField(expense, categories));
+    row.insertCell().textContent = expense.description || "—";
+    row.insertCell().textContent = money(expense.cents);
+  }
+}
+
+$("#retry").onclick = () => showMonth(month);
+$("#previous").onclick = () => showMonth(shiftMonth(month, -1));
+$("#next").onclick = () => showMonth(shiftMonth(month, 1));
+const picker = $("#picker");
+function renderPicker(year) {
+  $("#year").textContent = year;
+  $("#prev-year").disabled = year <= 1000;
+  $("#next-year").disabled = year >= 9999;
+  $("#months").replaceChildren();
+  for (let i = 1; i <= 12; i++) {
+    const key = year + "-" + pad(i);
+    const btn = element("button", monthName(key, "short"));
+    btn.setAttribute("aria-label", monthName(key));
+    btn.setAttribute("aria-pressed", String(key === month));
+    btn.onclick = () => {
+      picker.close();
+      showMonth(key);
+    };
+    $("#months").append(btn);
+  }
+}
+$("#choose").onclick = () => {
+  renderPicker(Number(month.slice(0, 4)));
+  picker.showModal();
+  $('#months [aria-pressed="true"]').focus();
+};
+$("#prev-year").onclick = () => renderPicker(Number($("#year").textContent) - 1);
+$("#next-year").onclick = () => renderPicker(Number($("#year").textContent) + 1);
+picker.onclick = event => { if (event.target === picker) picker.close(); };
+
+const entry = $("#entry");
+$("#add").onclick = () => {
+  form.reset();
+  $("#form-error").hidden = true;
+  const today = localToday();
+  form.elements.paid_on.value = month === today.slice(0, 7) ? today : month + "-01";
+  entry.showModal();
+};
+form.querySelectorAll(".close").forEach(button => {
+  button.onclick = () => { if (!$("#save").disabled) entry.close(); };
+});
+entry.oncancel = event => { if ($("#save").disabled) event.preventDefault(); };
+form.onsubmit = async event => {
+  event.preventDefault();
+  if ($("#save").disabled) return;
+  const fields = Object.fromEntries(new FormData(form));
+  fields.amount = fields.amount.trim().replace(/^\./, "0.");
+  if (/^[0-9]{1,3}(,[0-9]{3})+(\.[0-9]{1,2})?$/.test(fields.amount)) {
+    fields.amount = fields.amount.replaceAll(",", "");
+  }
+  $("#save").disabled = true;
+  $("#form-error").hidden = true;
+  try {
+    await api("", "POST", fields);
+    entry.close();
+    await showMonth(fields.paid_on.slice(0, 7));
+    notify("Expense saved");
+  } catch (error) {
+    $("#form-error").textContent = error instanceof TypeError
+      ? "Could not confirm the save. Check the local server and your expense list." : error.message;
+    $("#form-error").hidden = false;
+  } finally {
+    $("#save").disabled = false;
+  }
+};
+
+showMonth(month);
