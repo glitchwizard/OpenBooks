@@ -48,6 +48,11 @@ def initialize(db):
         brought INTEGER, disputed INTEGER DEFAULT 0)""")
     db.execute("""CREATE TABLE IF NOT EXISTS earlier_payments (
         invoice INTEGER REFERENCES invoices(id), day TEXT NOT NULL, cents INTEGER NOT NULL)""")
+    if "ref" not in {r[1] for r in db.execute("PRAGMA table_info(earlier_payments)")}:
+        db.execute("ALTER TABLE earlier_payments ADD COLUMN ref TEXT REFERENCES outstanding(ref)")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS earlier_ref ON earlier_payments(ref)")
+    db.execute("""CREATE TABLE IF NOT EXISTS invoice_income (
+        invoice INTEGER PRIMARY KEY REFERENCES invoices(id), account TEXT NOT NULL REFERENCES chart(code))""")
     db.execute("CREATE INDEX IF NOT EXISTS payment_invoice ON payments(invoice_id)")
     db.execute("CREATE INDEX IF NOT EXISTS work_invoice ON time_entries(invoice_id)")
 
@@ -79,6 +84,11 @@ def save_time(db, fields):
         raise ValueError("This time entry changed or was billed. Refresh and review it before editing.")
 
 
+def income_account(db, invoice, fields):
+    account = chart.check(db, fields.get("income", "Services"), "income")
+    db.execute("INSERT INTO invoice_income VALUES (?,?)", (invoice, account))
+
+
 def issue(db, fields):
     issued = fields.get("issued_on")
     validate_date(issued)
@@ -96,6 +106,7 @@ def issue(db, fields):
         if due < issued:
             raise ValueError("The due date cannot precede the issue date.")
         db.execute("INSERT INTO terms(invoice,due) VALUES (?,?)", (invoice, due))
+    income_account(db, invoice, fields)
     for key in ids:
         revision = identifier(revisions.get(str(key), 1))
         if not db.execute("""
@@ -176,7 +187,13 @@ def listing(db):
         if term["brought"]:
             inv["total"] = inv["balance"] = term["brought"]
             inv["earlier"] = []
-    for payment in db.execute("SELECT * FROM earlier_payments ORDER BY day"):
+    for row in db.execute("SELECT invoice, account FROM invoice_income"):
+        invoices[row[0]]["income"] = row[1]
+    for payment in db.execute("""
+        SELECT p.*, b.account, b.id AS line, b.posted_on, c.statement_id
+        FROM earlier_payments p LEFT JOIN bank_decisions d ON d.kind='carry' AND d.target=p.ref
+        LEFT JOIN bank_lines b ON b.decision_id=d.id LEFT JOIN cleared c ON c.line_id=b.id ORDER BY day
+    """):
         inv = invoices[payment["invoice"]]
         inv["earlier"].append(dict(payment))
         inv["balance"] -= payment["cents"]
@@ -222,16 +239,27 @@ def bring_forward(db, fields):
     cents = amount_in_cents(fields.get("amount"))
     history = []
     if fields.get("history"):
-        for paid, amount in chart.parse(fields["history"], "date,amount"):
+        text = fields["history"]
+        header = "date,amount,reference" if isinstance(text, str) and text.lstrip("\ufeff").startswith(
+            "date,amount,reference") else "date,amount"
+        for paid, amount, *link in chart.parse(text, header):
             validate_date(paid)
             if not day <= paid <= close[0]:
                 raise ValueError("Earlier payments must fall between issue and the prior close.")
-            history.append((paid, amount_in_cents(amount)))
-    if sum(v for _, v in history) >= cents:
+            paid_cents = amount_in_cents(amount)
+            outstanding = (link[0] if link else "") or None
+            if outstanding and (any(row[2] == outstanding for row in history) or not db.execute("""
+                SELECT 1 FROM outstanding o JOIN chart c ON c.code=o.account
+                WHERE c.kind='bank' AND o.ref=? AND o.cents=? AND NOT EXISTS
+                (SELECT 1 FROM earlier_payments WHERE ref=o.ref)""", (outstanding, paid_cents)).fetchone()):
+                raise ValueError("Choose one unused opening deposit reference with the same payment amount.")
+            history.append((paid, paid_cents, outstanding))
+    if sum(v for _, v, _ in history) >= cents:
         raise ValueError("Bring forward only invoices with an unpaid balance.")
     key = db.execute("INSERT INTO invoices(customer,issued_on) VALUES (?,?)", (customer, day)).lastrowid
     db.execute("INSERT INTO terms VALUES (?,?,?,?,?)", (key, due, ref, cents, int(fields.get("disputed") is True)))
-    db.executemany("INSERT INTO earlier_payments VALUES (?,?,?)", [(key, d, c) for d, c in history])
+    income_account(db, key, fields)
+    db.executemany("INSERT INTO earlier_payments VALUES (?,?,?,?)", [(key, *row) for row in history])
 
 
 def aging(db, end):

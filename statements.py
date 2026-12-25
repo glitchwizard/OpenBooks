@@ -1,6 +1,7 @@
 """Statement reconciliation and a traceable spending schedule."""
 
 import re
+import json
 from collections import defaultdict
 from datetime import date
 
@@ -10,6 +11,9 @@ from fields import identifier, selection
 
 
 def initialize(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS retired_statements (
+        id INTEGER PRIMARY KEY, account TEXT NOT NULL, reopened TEXT DEFAULT CURRENT_TIMESTAMP,
+        snapshot TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS coverage (
         statement INTEGER PRIMARY KEY REFERENCES statements(id) ON DELETE CASCADE,
         start TEXT, outflow INTEGER, inflow INTEGER, count INTEGER, note TEXT NOT NULL, deferred TEXT NOT NULL
@@ -38,7 +42,7 @@ def balance(text):
 
 def history(db, account):
     return [dict(r) for r in db.execute("""
-        SELECT s.*, v.note, v.start, v.count AS checked, v.deferred, count(c.line_id) AS entries FROM statements s
+        SELECT s.*, v.note, v.start, v.outflow, v.inflow, v.count AS checked, v.deferred, count(c.line_id) AS entries FROM statements s
         LEFT JOIN coverage v ON v.statement=s.id
         LEFT JOIN cleared c ON c.statement_id = s.id
         WHERE s.account = ? GROUP BY s.id ORDER BY s.ended_on DESC
@@ -59,7 +63,9 @@ def reconcile_data(db, account):
         SELECT id,posted_on,memo,cents FROM bank_lines b WHERE account=? AND decision_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM deposit_links WHERE line_id=b.id) ORDER BY posted_on,id
     """, (account,))
-    return {"history": statements, "lines": [dict(r) for r in lines],
+    retired = [dict(json.loads(r[0]), reopened=r[1]) for r in db.execute(
+        "SELECT snapshot,reopened FROM retired_statements WHERE account=? ORDER BY id DESC", (account,))]
+    return {"retired": retired, "history": statements, "lines": [dict(r) for r in lines],
             "pending": [dict(r) for r in pending], "opening": opening[0] if opening else None}
 
 
@@ -114,6 +120,11 @@ def reopen(db, fields):
     key = identifier(fields.get("id"))
     if not prior or prior[0]["id"] != key:
         raise ValueError("Only the latest statement in this account can be reopened.")
+    details = [dict(r) for r in db.execute("""
+        SELECT b.id, posted_on, memo, cents, source_key FROM bank_lines b JOIN cleared c ON c.line_id=b.id
+        WHERE c.statement_id=? ORDER BY posted_on,b.id""", (key,))]
+    db.execute("INSERT INTO retired_statements(id,account,snapshot) VALUES (?,?,?)",
+               (key, prior[0]["account"], json.dumps({**prior[0], "lines": details})))
     db.execute("DELETE FROM cleared WHERE statement_id=?", (key,))
     db.execute("DELETE FROM statements WHERE id=?", (key,))
 

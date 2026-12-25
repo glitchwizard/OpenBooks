@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import activity
 import bank
 import billing
 import chart
@@ -35,7 +36,7 @@ FILES = {
     "/work.js": ("work.js", "text/javascript"),
 }
 PAGES = {"/receipts": "Receipts", "/rules": "Rules", "/reconcile": "Reconcile",
-         "/reports": "Reports", "/invoices": "Invoices", "/books": "Books"}
+         "/reports": "Reports", "/invoices": "Invoices", "/books": "Books", "/activity": "Activity"}
 WRITES = {
     "/books/invoice": billing.bring_forward,
     "/books/open": opening.apply,
@@ -104,6 +105,7 @@ def initialize(path, demo=False):
                 from sample import sample_workflows
                 sample_workflows(db, date.today())
         ledger.sync(db, "Opening the existing local books")
+        activity.initialize(db)
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("Check the database links before upgrading.")
 
@@ -156,7 +158,9 @@ class Handler(BaseHTTPRequestHandler):
         with closing(sqlite3.connect(self.server.db_path)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
-            if path == "/books":
+            if path == "/activity":
+                result = activity.listing(db, query)
+            elif path == "/books":
                 close = db.execute("SELECT day FROM cutover").fetchone()
                 result = {"cutoff": close[0] if close else None, "carry": opening.available(db),
                           "chart": list(chart.records(db).values()), "unassigned": ledger.unassigned(db),

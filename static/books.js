@@ -150,17 +150,19 @@
   function bringForward() {
     const customer = input(""), ref = input(""), original = input("");
     const issued = input("", "date"), due = input("", "date"), disputed = input("", "checkbox");
-    const history = area("date,amount\n2024-01-20,30.00", 3);
+    const history = area("date,amount,reference\n2024-01-20,30.00,incoming", 3);
+    const income = select(data.income);
+    income.value = "Services";
     const save = button("Bring forward invoice", () => submit("invoice", {
       customer: customer.value, reference: ref.value, issued_on: issued.value, due: due.value,
-      amount: original.value, disputed: disputed.checked, history: history.value.trim()
+      amount: original.value, income: income.value, disputed: disputed.checked, history: history.value.trim()
     }, "Open invoice saved"), "primary");
     return node("details", "card", node("summary", "", caption("Bring forward an open invoice",
       "Recreate a balance without billing old hours or recording income again.")),
-      box("filters", field("Customer", customer), field("Original reference", ref), field("Original amount ($)", original),
+      box("filters", field("Customer", customer), field("Original reference", ref), field("Original amount ($)", original), field("Income account", income),
         field("Issue date", issued), field("Due date, if known", due), field("Disputed", disputed)),
       box("panel book-inputs", field("Payments through the prior close (optional)", history),
-        small("Record later payments in Invoices. Check your figures before saving. References must be unique."), save));
+        small("Use date,amount or add a reference column to link an outstanding opening deposit. Leave the reference blank when uncertain."), save));
   }
 
   function aging() {

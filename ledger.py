@@ -45,11 +45,12 @@ def events(db):
         LEFT JOIN bank_lines b ON b.decision_id=d.id LEFT JOIN funding f ON f.expense=e.id
     """):
         yield f"Expense {key}", day, payee, {category: cents, account: -cents}
-    for key, day, cents, invoice, customer in db.execute("""
-        SELECT p.id,p.paid_on,p.cents,i.id,i.customer FROM payments p JOIN invoices i ON i.id=p.invoice_id
+    for key, day, cents, invoice, customer, income in db.execute("""
+        SELECT p.id,p.paid_on,p.cents,i.id,i.customer,coalesce(a.account,'Services')
+        FROM payments p JOIN invoices i ON i.id=p.invoice_id LEFT JOIN invoice_income a ON a.invoice=i.id
     """):
         yield f"Payment {key}", day, f"Invoice {invoice} · {customer}", {
-            "Undeposited payments": cents, "Services": -cents}
+            "Undeposited payments": cents, income: -cents}
     for key, day, account, cents, memo, kind, target, payment in db.execute("""
         SELECT b.id,b.posted_on,b.account,b.cents,b.memo,d.kind,d.target,p.payment_id
         FROM bank_lines b LEFT JOIN bank_decisions d ON d.id=b.decision_id

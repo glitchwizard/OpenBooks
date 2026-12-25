@@ -155,7 +155,7 @@ async function showReview(row, near = false) {
       : row.cents > 0 ? "Check the source before recording a credit. You can leave it pending."
       : near ? "No nearby match found. Check your records before creating an expense." : "No exact match found. Check for a different payment date before creating an expense.";
     for (const item of data.carry || []) {
-      choice("carry", item.ref, "Clear opening item · " + item.ref, "Already included in the opening balance");
+      choice("carry", item.ref, "Clear opening item · " + item.ref, item.invoice_ref ? "Invoice " + item.invoice_ref + " · Paid " + item.paid_on + " · No new income" : "Already included in the opening balance");
     }
     for (const payment of data.match) {
       choice("match", payment.id, "Match " + payment.payee, dateLabel(payment.paid_on) + " · Expense #" + payment.id + " · " + accounts.labels[payment.category]
