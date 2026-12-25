@@ -30,6 +30,8 @@ To add your own example, use **Log time**. Enter minutes and an hourly rate in U
 
 Choose **View** beside the Willow Studio invoice, then **Record payment**. Replace the suggested $120 with $50 and keep today’s date. Choose **Record payment** to save. The customer now owes **$70**.
 
+When one payment covers several open invoices for the same customer, choose **Apply to multiple invoices**. Enter the full amount received and each portion. Leave unused invoices blank. Check for **Fully allocated** before saving. Match the whole deposit once in Bank review. Undoing the payment from any of its invoices reverses every portion.
+
 ## 4. Match the deposit without applying a second payment
 
 In **Bank review → Import CSV**, select Checking. Paste the two lines below and replace `YYYY-MM-DD` with the payment date shown on the invoice.

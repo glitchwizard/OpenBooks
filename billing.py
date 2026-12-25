@@ -53,6 +53,19 @@ def initialize(db):
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS earlier_ref ON earlier_payments(ref)")
     db.execute("""CREATE TABLE IF NOT EXISTS invoice_income (
         invoice INTEGER PRIMARY KEY REFERENCES invoices(id), account TEXT NOT NULL REFERENCES chart(code))""")
+    # Keep the original payment ID and first invoice for existing deposit links.
+    # Allocations are authoritative for balances, including legacy single payments.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='payment_allocations'").fetchone():
+        db.execute("""CREATE TABLE payment_allocations (
+            payment_id INTEGER NOT NULL REFERENCES payments(id) ON DELETE CASCADE,
+            invoice_id INTEGER NOT NULL REFERENCES invoices(id),
+            cents INTEGER NOT NULL CHECK(cents > 0),
+            PRIMARY KEY(payment_id,invoice_id))""")
+        db.execute("INSERT INTO payment_allocations SELECT id,invoice_id,cents FROM payments")
+    db.execute("CREATE INDEX IF NOT EXISTS allocations_by_invoice ON payment_allocations(invoice_id)")
+    db.execute("""CREATE VIEW IF NOT EXISTS payment_summary AS
+        SELECT p.*, (SELECT group_concat(invoice_id, ', ') FROM payment_allocations
+                     WHERE payment_id=p.id) AS invoice_numbers FROM payments p""")
     db.execute("CREATE INDEX IF NOT EXISTS payment_invoice ON payments(invoice_id)")
     db.execute("CREATE INDEX IF NOT EXISTS work_invoice ON time_entries(invoice_id)")
 
@@ -131,7 +144,7 @@ def void(db, fields):
     key = identifier(fields.get("id"))
     if db.execute("SELECT 1 FROM terms WHERE invoice=? AND brought IS NOT NULL", (key,)).fetchone():
         raise ValueError("An imported opening item cannot release time entries.")
-    if db.execute("SELECT 1 FROM payments WHERE invoice_id = ?", (key,)).fetchone():
+    if db.execute("SELECT 1 FROM payment_allocations WHERE invoice_id = ?", (key,)).fetchone():
         raise ValueError("Remove applied payments before voiding this invoice.")
     if not db.execute("UPDATE invoices SET voided = 1 WHERE id = ? AND voided = 0", (key,)).rowcount:
         raise ValueError("This invoice is unavailable.")
@@ -145,21 +158,39 @@ def void(db, fields):
 
 
 def pay(db, fields):
-    key = identifier(fields.get("invoice_id"))
     paid_on = fields.get("paid_on")
     validate_date(paid_on)
-    amount = amount_in_cents(fields.get("amount"))
-    invoice = db.execute("SELECT issued_on FROM invoices WHERE id=? AND voided=0", (key,)).fetchone()
-    if not invoice or paid_on < invoice[0]:
-        raise ValueError("Choose an open invoice and a date on or after it was issued.")
-    paid = db.execute("SELECT coalesce(sum(cents),0) FROM payments WHERE invoice_id=?", (key,)).fetchone()[0]
-    balance = invoice_total(db, key) - paid
-    expected = fields.get("expected_balance")
-    if type(expected) is not int or expected != balance:
-        raise ValueError("Refresh and check the current invoice balance before recording a payment.")
-    if amount > balance:
-        raise ValueError("The payment exceeds the remaining balance.")
-    db.execute("INSERT INTO payments(invoice_id, paid_on, cents) VALUES (?, ?, ?)", (key, paid_on, amount))
+    total = amount_in_cents(fields.get("amount"))
+    if "allocations" in fields and ("invoice_id" in fields or "expected_balance" in fields):
+        raise ValueError("Choose one invoice or supply separate allocations.")
+    parts = fields.get("allocations", [fields])
+    if not isinstance(parts, list) or not parts or any(not isinstance(p, dict) for p in parts):
+        raise ValueError("Allocate the payment to at least one open invoice.")
+    keys = selection([p.get("invoice_id") for p in parts])
+    amounts = [amount_in_cents(p.get("amount")) for p in parts]
+    if sum(amounts) != total:
+        raise ValueError("The amounts applied must add up to the payment received.")
+
+    customer = None
+    for key, amount, part in zip(keys, amounts, parts):
+        invoice = db.execute("SELECT issued_on,customer FROM invoices WHERE id=? AND voided=0", (key,)).fetchone()
+        if not invoice or paid_on < invoice[0]:
+            raise ValueError("Choose an open invoice and a date on or after it was issued.")
+        if customer is not None and customer != invoice[1]:
+            raise ValueError("Apply a payment only to invoices for the same customer.")
+        customer = invoice[1]
+        paid = db.execute("SELECT coalesce(sum(cents),0) FROM payment_allocations WHERE invoice_id=?",
+                          (key,)).fetchone()[0]
+        balance = invoice_total(db, key) - paid
+        expected = part.get("expected_balance")
+        if type(expected) is not int or expected != balance:
+            raise ValueError("Refresh and check the current invoice balance before recording a payment.")
+        if amount > balance:
+            raise ValueError("The payment exceeds the remaining balance.")
+    payment = db.execute("INSERT INTO payments(invoice_id, paid_on, cents) VALUES (?, ?, ?)",
+                         (keys[0], paid_on, total)).lastrowid
+    db.executemany("INSERT INTO payment_allocations VALUES (?,?,?)",
+                   [(payment, key, amount) for key, amount in zip(keys, amounts)])
 
 
 def remove_payment(db, fields):
@@ -172,8 +203,8 @@ def remove_payment(db, fields):
 
 def payments_available(db):
     return db.execute("""
-        SELECT p.id, p.invoice_id, i.customer, p.paid_on, p.cents
-        FROM payments p JOIN invoices i ON i.id = p.invoice_id
+        SELECT p.id, p.invoice_id, p.invoice_numbers, i.customer, p.paid_on, p.cents
+        FROM payment_summary p JOIN invoices i ON i.id = p.invoice_id
         WHERE NOT EXISTS (SELECT 1 FROM deposit_links d WHERE d.payment_id = p.id)
         ORDER BY p.id
     """)
@@ -212,7 +243,8 @@ def listing(db):
             invoice["total"] += row["cents"]
             invoice["balance"] += row["cents"]
     for row in db.execute("""
-        SELECT p.*, l.account, l.memo FROM payments p
+        SELECT p.id, a.invoice_id, a.cents, p.paid_on, p.cents AS total_cents, p.invoice_numbers,
+               l.account, l.memo FROM payment_summary p JOIN payment_allocations a ON a.payment_id=p.id
         LEFT JOIN deposit_links d ON d.payment_id = p.id LEFT JOIN bank_lines l ON l.id = d.line_id
         ORDER BY p.paid_on DESC, p.id DESC
     """):

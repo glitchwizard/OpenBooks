@@ -12,7 +12,8 @@ const amountLabel = cents => (cents > 0 ? "+" : "") + money(cents);
 function suggestion(row) {
   if (row.target) return ({ carry: "Opening item", income: "Income", refund: "Refund", owner: "Owner" })[row.kind]
     + " · " + (row.kind === "carry" ? row.target : accounts.labels[row.target]);
-  if (row.kind === "payment") return "Invoice #" + row.invoice_id + " · Deposit";
+  if (row.kind === "payment") return row.invoice_numbers.includes(",")
+    ? "Payment #" + row.payment_id + " · Invoices " + row.invoice_numbers : "Invoice #" + row.invoice_id + " · Deposit";
   if (row.kind === "transfer") return "Transfer " + (row.cents < 0 ? "to " : "from ") + row.paired_account;
   if (row.kind) return (row.kind === "match" ? "Matched" : "Created") + " · " + row.payee;
   const count = row.transfers + row.matches;
@@ -194,8 +195,11 @@ async function showReview(row, near = false) {
         dateLabel(other.posted_on) + " · Entry #" + other.id + " · " + other.memo + " · " + amountLabel(-row.cents) + " · No change to spending");
     }
     for (const payment of data.payment || []) {
-      choice("payment", payment.id, "Match invoice #" + payment.invoice_id + " · " + payment.customer,
-        dateLabel(payment.paid_on) + " · Payment #" + payment.id + " · Already applied to the invoice");
+      const split = payment.invoice_numbers.includes(",");
+      const label = split ? "Match payment #" + payment.id : "Match invoice #" + payment.invoice_id;
+      choice("payment", payment.id, label + " · " + payment.customer,
+        dateLabel(payment.paid_on) + " · " + (split ? "Invoices " + payment.invoice_numbers :
+          "Payment #" + payment.id) + " · Already recorded");
     }
     if (row.cents < 0) {
       if (row.suggested) {

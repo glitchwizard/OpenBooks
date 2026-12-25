@@ -570,12 +570,53 @@
   function payment(inv) {
     const date = dateField("Payment date", "paid_on", localToday() < inv.issued_on ? inv.issued_on : localToday());
     date.lastChild.min = inv.issued_on;
+    const total = amount("amount", decimal(inv.balance));
+    const others = data.invoices.filter(i => i.id !== inv.id && i.customer === inv.customer && !i.voided && i.balance > 0);
+    const parts = [inv, ...others].map(i => {
+      const control = amount("apply_" + i.id, i === inv ? decimal(i.balance) : "");
+      control.required = i === inv;
+      return { invoice: i, control };
+    });
+    const split = input("split", "yes", { type: "checkbox", required: false });
+    const status = h("strong", { role: "status" });
+    const amounts = box("choices", small("Enter the portion for each invoice. Leave unused invoices blank."),
+      ...parts.map(({ invoice, control }) => field((invoice.reference || "Invoice #" + invoice.id) +
+        " · " + fmt(invoice.issued_on) + " · " + money(invoice.balance) + " due", control)), status);
+    const selected = () => parts.filter(p => p.control.value.trim());
+    function update() {
+      amounts.hidden = !split.checked;
+      for (const part of parts) part.control.disabled = !split.checked;
+      const active = split.checked ? selected() : [];
+      date.lastChild.min = [inv.issued_on, ...active.map(p => p.invoice.issued_on)].sort().at(-1);
+      const received = parseBalance(total.value);
+      const applied = active.reduce((sum, p) => sum + (parseBalance(p.control.value) || 0), 0);
+      const invalid = active.find(p => !(parseBalance(p.control.value) > 0) ||
+        parseBalance(p.control.value) > p.invoice.balance);
+      status.textContent = invalid ? "Check the amount for invoice #" + invalid.invoice.id :
+        !(received > 0) ? "Enter the amount received." : money(applied) + " applied · " +
+        (applied === received ? "Fully allocated" : money(Math.abs(received - applied)) +
+          (received > applied ? " left to apply" : " over the payment total"));
+    }
+    split.onchange = total.oninput = amounts.oninput = update;
+    update();
     editor("Record payment", [
       caption(inv.customer + " · Invoice #" + inv.id, "Remaining balance " + money(inv.balance)),
-      box("pair", field("Amount ($)", amount("amount", decimal(inv.balance))), date),
-      note("This applies a payment you already received. Match its deposit separately in Bank review.")
-    ], "Record payment", fields => ["pay", { ...fields, invoice_id: inv.id, expected_balance: inv.balance },
-      "Payment recorded"]);
+      box("pair", field("Amount received ($)", total), date),
+      others.length ? h("label", { className: "option" }, split, "Apply to multiple invoices") : null,
+      others.length ? amounts : null,
+      note("Record money already received. Match the full deposit once in Bank review.")
+    ], "Record payment", () => {
+      const body = { amount: total.value.trim(), paid_on: date.lastChild.value };
+      if (split.checked) {
+        if (selected().length < 2) throw new Error("Enter another allocation or uncheck Apply to multiple invoices.");
+        body.allocations = selected().map(({ invoice, control }) => ({
+          invoice_id: invoice.id, expected_balance: invoice.balance, amount: control.value.trim()
+        }));
+      } else {
+        Object.assign(body, { invoice_id: inv.id, expected_balance: inv.balance });
+      }
+      return ["pay", body, "Payment recorded"];
+    });
   }
 
   function invoiceDetail(inv) {
@@ -593,10 +634,14 @@
       return;
     }
     for (const p of inv.payments) {
-      items.push(row(caption("Payment #" + p.id + " · " + fmt(p.paid_on),
+      const split = p.total_cents !== p.cents;
+      const detail = split ? " · " + money(p.total_cents) + " across invoices " + p.invoice_numbers : "";
+      items.push(row(caption("Payment #" + p.id + " · " + fmt(p.paid_on) + detail,
         p.account ? "Matched · " + p.account + " · " + p.memo : "No deposit linked"),
         price(-p.cents), p.account ? null : action("Undo", () => confirmAction("Undo payment?",
-          "The amount due will increase by " + money(p.cents) + ". This does not move funds.",
+          split ? "Remove the entire " + money(p.total_cents) + " payment from invoices " + p.invoice_numbers +
+            "? This restores each balance and moves no funds." :
+            "The amount due will increase by " + money(p.cents) + ". This does not move funds.",
           "Undo payment", "remove-payment", { id: p.id }, "Payment removed"), "plain")));
     }
     items.push(row(strong("Balance due"), price(inv.balance)));

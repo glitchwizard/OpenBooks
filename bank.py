@@ -141,11 +141,12 @@ def queue(db):
     lines = [dict(row) for row in db.execute("""
         SELECT l.id, l.account, l.posted_on, l.memo, l.bank_text, l.source_key, l.cents, l.decision_id,
                CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
-               d.target, dep.id AS deposit_id, p.invoice_id, e.payee, e.category, other.account AS paired_account,
+               d.target, dep.id AS deposit_id, dep.payment_id, p.invoice_id, p.invoice_numbers,
+               e.payee, e.category, other.account AS paired_account,
                coalesce(c.statement_id, oc.statement_id) AS locked
         FROM bank_lines l
         LEFT JOIN deposit_links dep ON dep.line_id = l.id
-        LEFT JOIN payments p ON p.id = dep.payment_id
+        LEFT JOIN payment_summary p ON p.id = dep.payment_id
         LEFT JOIN bank_decisions d ON d.id = l.decision_id
         LEFT JOIN expenses e ON e.id = d.expense_id
         LEFT JOIN bank_lines other ON other.decision_id = l.decision_id AND other.id != l.id
