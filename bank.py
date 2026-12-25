@@ -6,10 +6,12 @@ import io
 import json
 import sqlite3
 from collections import Counter
+from datetime import date
 
 import billing
 from expenses import amount_in_cents, check_reviewed_matches, record, validate_date
 import chart
+import opening
 from fields import identifier
 
 MAX_FILE = 256 * 1024
@@ -128,7 +130,7 @@ def queue(db):
     lines = [dict(row) for row in db.execute("""
         SELECT l.id, l.account, l.posted_on, l.memo, l.cents, l.decision_id,
                CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
-               dep.id AS deposit_id, p.invoice_id, e.payee, e.category, other.account AS paired_account,
+               d.target, dep.id AS deposit_id, p.invoice_id, e.payee, e.category, other.account AS paired_account,
                coalesce(c.statement_id, oc.statement_id) AS locked
         FROM bank_lines l
         LEFT JOIN deposit_links dep ON dep.line_id = l.id
@@ -144,11 +146,11 @@ def queue(db):
     deposits = Counter((r["paid_on"], r["cents"]) for r in billing.payments_available(db))
     rules = {(r["account"], r["normalized"]): r["category"] for r in db.execute("SELECT * FROM category_rules")}
     all_rows = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines)
-    expenses = Counter((row[0], -row[1]) for row in db.execute("""
-        SELECT paid_on, cents FROM expenses WHERE id NOT IN (
-            SELECT expense_id FROM bank_decisions WHERE expense_id IS NOT NULL
-        )
+    expenses = Counter((row[0], -row[1], row[2]) for row in db.execute("""
+        SELECT paid_on, cents, f.account FROM expenses e LEFT JOIN funding f ON f.expense=e.id
+        WHERE e.id NOT IN (SELECT expense_id FROM bank_decisions WHERE expense_id IS NOT NULL)
     """))
+    cards = set(chart.codes(db, "card"))
     accounts = [r[0] for r in db.execute("SELECT code FROM chart WHERE kind IN ('bank','card')")]
     for line in lines:
         if line["kind"]:
@@ -156,7 +158,9 @@ def queue(db):
         account, day, cents = line["account"], line["posted_on"], line["cents"]
         line["similar"] = all_rows[account, day, cents] > 1
         line["transfers"] = sum(available[a, day, -cents] for a in accounts if a != account)
-        line["matches"] = expenses[day, cents] + deposits[day, cents]
+        line["matches"] = expenses[day, cents, account] + expenses[day, cents, None]
+        if account not in cards:
+            line["matches"] += deposits[day, cents]
         if cents < 0:
             line["suggested"] = rules.get((account, line["memo"].casefold()))
     return lines
@@ -173,25 +177,34 @@ def pending(db, key):
     return line
 
 
-def candidates(db, key):
+def candidates(db, key, near=False):
     line = pending(db, key)
-    values = line["posted_on"], -line["cents"]
+    day = line["posted_on"]
+    values = day, 7 if near else 0, -line["cents"]
     expenses = db.execute("""
-        SELECT id, payee, category, description FROM expenses
-        WHERE paid_on = ? AND cents = ?
+        SELECT id, payee, category, description, paid_on FROM expenses
+        WHERE abs(julianday(paid_on)-julianday(?)) <= ? AND cents = ?
           AND NOT EXISTS (SELECT 1 FROM bank_decisions WHERE expense_id = expenses.id)
           AND NOT EXISTS (SELECT 1 FROM funding WHERE expense=expenses.id AND account!=?)
         ORDER BY id
     """, (*values, line["account"]))
     transfers = db.execute("""
-        SELECT id, account, memo FROM bank_lines
-        WHERE posted_on = ? AND cents = ? AND account != ? AND decision_id IS NULL
+        SELECT id, account, memo, posted_on FROM bank_lines
+        WHERE abs(julianday(posted_on)-julianday(?)) <= ? AND cents = ? AND account != ? AND decision_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM deposit_links WHERE line_id = bank_lines.id) ORDER BY id
     """, (*values, line["account"]))
     result = {"match": [dict(row) for row in expenses], "transfer": [dict(row) for row in transfers]}
-    if line["cents"] > 0:
+    for group, field in (("match", "paid_on"), ("transfer", "posted_on")):
+        result[group].sort(key=lambda r: r[field] != day)
+    carry = [r for r in opening.available(db) if r["account"] == line["account"] and r["cents"] == line["cents"]]
+    if carry:
+        result["carry"] = carry
+    if line["cents"] > 0 and line["account"] not in chart.codes(db, "card"):
+        posted = date.fromisoformat(day)
         result["payment"] = [dict(p) for p in billing.payments_available(db)
-                             if p["paid_on"] == line["posted_on"] and p["cents"] == line["cents"]]
+                             if p["cents"] == line["cents"]
+                             and 0 <= (posted - date.fromisoformat(p["paid_on"])).days <= (7 if near else 0)]
+        result["payment"].sort(key=lambda r: r["paid_on"] != day)
     return result
 
 
@@ -199,10 +212,23 @@ def decide(db, fields):
     line = pending(db, fields.get("id"))
     kind = fields.get("kind")
     ids = [line["id"]]
-    expense_id = None
-    if kind in ("match", "transfer", "payment"):
+    expense_id = target_code = None
+    near = fields.get("near") is True
+    if kind == "carry":
+        target_code = fields.get("ref")
+        if not any(row["ref"] == target_code for row in candidates(db, line["id"]).get("carry", [])):
+            raise ValueError("Check the outstanding reference, account and amount.")
+    elif kind == "owner":
+        target_code = chart.check(db, fields.get("account"), "equity")
+        if target_code == "Retained earnings":
+            raise ValueError("Select an owner account.")
+    elif kind in ("income", "refund") and line["cents"] > 0:
+        if kind == "income":
+            chart.check(db, line["account"], "bank")
+        target_code = chart.check(db, fields.get("account"), "income" if kind == "income" else "expense")
+    elif kind in ("match", "transfer", "payment"):
         target = identifier(fields.get("target"))
-        if not any(item["id"] == target for item in candidates(db, line["id"]).get(kind, [])):
+        if not any(item["id"] == target for item in candidates(db, line["id"], near).get(kind, [])):
             raise ValueError("That match is unavailable. Refresh and check the date, amount and account.")
         if kind == "payment":
             db.execute("INSERT INTO deposit_links(payment_id, line_id) VALUES (?, ?)", (target, line["id"]))
@@ -212,7 +238,7 @@ def decide(db, fields):
         else:
             ids.append(target)
     elif kind == "create" and line["cents"] < 0:
-        matches = candidates(db, line["id"])["match"]
+        matches = candidates(db, line["id"], near)["match"]
         check_reviewed_matches(fields, (item["id"] for item in matches))
         dollars, cents = divmod(-line["cents"], 100)
         expense_id = record(db, {
@@ -221,7 +247,8 @@ def decide(db, fields):
         })
     else:
         raise ValueError("Choose an available review action.")
-    decision = db.execute("INSERT INTO bank_decisions(kind, expense_id) VALUES (?, ?)", (kind, expense_id))
+    decision = db.execute("INSERT INTO bank_decisions(kind, expense_id, target) VALUES (?,?,?)",
+                          (kind, expense_id, target_code))
     db.executemany("UPDATE bank_lines SET decision_id = ? WHERE id = ?",
                    [(decision.lastrowid, key) for key in ids])
 

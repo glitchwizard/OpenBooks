@@ -97,9 +97,25 @@ def unassigned(db):
     """)]
 
 
+def assigned(db):
+    return [dict(row) for row in db.execute("""
+        SELECT id, paid_on, payee, cents, f.account FROM expenses e JOIN funding f ON f.expense=e.id
+        WHERE NOT EXISTS (SELECT 1 FROM bank_decisions WHERE expense_id=e.id)
+        ORDER BY paid_on DESC,id DESC
+    """)]
+
+
 def assign(db, fields):
     from fields import identifier
     key = identifier(fields.get("id"))
+    if "previous" in fields:
+        previous = fields["previous"]
+        if not isinstance(previous, str) or not db.execute("""
+            DELETE FROM funding WHERE expense=? AND account=?
+            AND NOT EXISTS (SELECT 1 FROM bank_decisions WHERE expense_id=funding.expense)
+        """, (key, previous)).rowcount:
+            raise ValueError("Check whether this expense is already linked or its funding changed.")
+        return
     if not any(r["id"] == key for r in unassigned(db)):
         raise ValueError("Funding changed. Refresh before assigning this purchase.")
     account = chart.check(db, fields.get("account"), "bank", "card")
@@ -115,3 +131,42 @@ def history(db, start, end):
         SELECT j.*,p.account,p.cents FROM journal j JOIN postings p ON p.entry=j.id
         WHERE j.day BETWEEN ? AND ? ORDER BY j.day DESC,j.id DESC,p.cents DESC
     """, (start, end))]
+
+
+def balances(db, start, end):
+    """Debit-positive trial balance. Income and expenses close virtually by calendar year."""
+    validate_date(start)
+    validate_date(end)
+    if start > end:
+        raise ValueError("Select dates in order.")
+    rows = chart.records(db)
+    year = end[:4] + "-01-01"
+    for item in rows.values():
+        item.update(opening=0, debit=0, credit=0, ending=0)
+    current = prior = 0
+    for account, day, value in db.execute("""
+        SELECT account, day, cents FROM postings p JOIN journal j ON j.id=p.entry WHERE day<=?
+    """, (end,)):
+        row = rows[account]
+        if day < start:
+            row["opening"] += value
+        else:
+            row["debit" if value > 0 else "credit"] += abs(value)
+        row["ending"] += value
+        if row["kind"] in ("income", "expense"):
+            if day < year:
+                prior -= value
+            else:
+                current -= value
+    totals = defaultdict(int)
+    for row in rows.values():
+        totals[row["kind"]] += row["ending"]
+        totals["debits"] += max(0, row["ending"])
+        totals["credits"] += max(0, -row["ending"])
+        if row["kind"] in ("income", "expense"):
+            totals["period_" + row["kind"]] += row["debit"] - row["credit"]
+    income, expense = -totals["period_income"], totals["period_expense"]
+    return dict(rows=list(rows.values()), income=income, expense=expense, profit=income - expense,
+                assets=totals["bank"] + totals["asset"], liabilities=-totals["card"] - totals["liability"],
+                equity=-totals["equity"] + current + prior, earnings=current, prior=prior,
+                debits=totals["debits"], credits=totals["credits"])

@@ -6,7 +6,8 @@
   let start = localToday().slice(0, 4) + "-01-01";
   let end = localToday();
   let tab = "Accounts";
-  const views = { Accounts: accounts, Journal: journal };
+  const views = { Accounts: accounts, Journal: journal, Opening: opening, Aging: aging, Financials: statements };
+  if (Object.hasOwn(views, location.hash.slice(1))) tab = location.hash.slice(1);
   const node = (tag, style, ...children) => {
     const el = element(tag, undefined, style);
     el.append(...children.flat().filter(x => x != null));
@@ -79,6 +80,10 @@
       return row(caption(r.payee, r.paid_on + " · Expense " + r.id), strong(money(r.cents)), account,
         button("Assign", () => submit("fund", { id: r.id, account: account.value }, "Funding assigned")));
     });
+    const assigned = data.assigned.map(r =>
+      row(caption(r.payee, r.paid_on + " · Expense " + r.id + " · " + data.labels[r.account]),
+        strong(money(r.cents)), button("Undo assignment", () =>
+          submit("fund", { id: r.id, previous: r.account }, "Review the original payment account"))));
     page.replaceChildren(box("card metrics", metric("Active accounts", data.chart.filter(r => r.active).length),
       metric("Bank and card", data.accounts.length), metric("Missing funding", funding.length)),
       card("Map accounts", box("panel book-inputs", field("Paste comma-separated rows with the header shown", csv),
@@ -86,7 +91,42 @@
         review), preview),
       funding.length ? node("details", "card", node("summary", "", caption("Review funding · " + funding.length,
         "Link a bank entry or assign the original account. Unassigned purchases affect your balances.")), funding) : "",
+      assigned.length ? node("details", "card", node("summary", "", caption("Assigned funding · " + assigned.length,
+        "Undo an incorrect assignment before choosing a different account.")), assigned) : "",
       card("Chart of accounts", table));
+  }
+
+  function opening() {
+    if (data.cutoff) {
+      page.replaceChildren(card("Prior close · " + data.cutoff,
+        panel("Opening balances are recorded. Check the Journal at this date. Restore your pre-import copy to start again.")),
+        card("Still outstanding", data.carry.length ? data.carry.map(r => row(
+          caption(r.ref, data.labels[r.account]), strong(money(r.cents)))) : panel("No opening items to clear.")));
+      return;
+    }
+    const day = input("", "date");
+    const csv = area("account,balance,statement\nChecking,940,1000\nOwner equity,-940,");
+    const carry = area("account,reference,amount\nChecking,check-21,-60", 3);
+    const preview = box("book-preview");
+    const read = () => ({ day: day.value, csv: csv.value, carry: carry.value.trim() });
+    for (const el of [day, csv, carry]) el.oninput = () => preview.replaceChildren();
+    const review = button("Preview opening", async () => {
+      const details = read();
+      const plan = await request("/api/books/start", "POST", details);
+      if (JSON.stringify(details) !== JSON.stringify(read())) return;
+      preview.replaceChildren(...Object.entries(plan.balances).map(([k, v]) =>
+        row(caption(data.labels[k], plan.bank[k] == null ? "" : "Statement " + money(plan.bank[k])), strong(money(v)))),
+        ...Object.entries(plan.carry).map(([ref, [code, amount]]) =>
+          row(caption("Outstanding · " + ref, data.labels[code]), strong(money(amount)))),
+        panel(button("Confirm opening on " + plan.day, () => submit("open",
+          { ...details, token: plan.token }, "Opening saved"), "primary")));
+    });
+    page.replaceChildren(card("Bring forward a verified close", box("panel book-inputs",
+      small("Start in empty books. Stop the server and copy your database before importing. Use debits as positive and credits as negative. Enter a card debt as negative in both columns."),
+      field("Prior closing date", day), field("Accounts · book balance and statement balance", csv),
+      small("Use account codes from Accounts. Include bank and card statements. Leave the last column blank for other accounts."),
+      field("Outstanding items already included in the book balances (optional)", carry),
+      small("Enter payments as negative. When a bank entry arrives, match the opening item once."), review), preview));
   }
 
   function journal() {
@@ -107,9 +147,124 @@
       items.length ? items : panel("No activity in these dates.")));
   }
 
+  function bringForward() {
+    const customer = input(""), ref = input(""), original = input("");
+    const issued = input("", "date"), due = input("", "date"), disputed = input("", "checkbox");
+    const history = area("date,amount\n2024-01-20,30.00", 3);
+    const save = button("Bring forward invoice", () => submit("invoice", {
+      customer: customer.value, reference: ref.value, issued_on: issued.value, due: due.value,
+      amount: original.value, disputed: disputed.checked, history: history.value.trim()
+    }, "Open invoice saved"), "primary");
+    return node("details", "card", node("summary", "", caption("Bring forward an open invoice",
+      "Recreate a balance without billing old hours or recording income again.")),
+      box("filters", field("Customer", customer), field("Original reference", ref), field("Original amount ($)", original),
+        field("Issue date", issued), field("Due date, if known", due), field("Disputed", disputed)),
+      box("panel book-inputs", field("Payments through the prior close (optional)", history),
+        small("Record later payments in Invoices. Check your figures before saving. References must be unique."), save));
+  }
+
+  function aging() {
+    const through = input(end, "date");
+    const run = button("Check balances", async () => {
+      if (!through.value) throw Error("Select an as-of date.");
+      end = through.value;
+      if (start > end) start = end.slice(0, 4) + "-01-01";
+      await load();
+    }, "primary");
+    const buckets = ["Current", "1–30", "31–60", "61–90", "Over 90", "Missing due date"];
+    const groups = buckets.map(group => {
+      const list = data.aging.filter(r => r.group === group);
+      const total = list.reduce((n, r) => n + r.cents, 0);
+      return node("details", "", node("summary", "", caption(group, list.length + " open"), strong(money(total))),
+        list.map(r => row(caption(r.customer + " · " + r.reference,
+          (r.due ? "Due " + r.due : "Review terms") + (r.disputed ? " · Disputed" : "")), strong(money(r.cents)))));
+    });
+    page.replaceChildren(box("card filters", field("As of", through), run,
+      metric("Outstanding", money(data.aging.reduce((n, r) => n + r.cents, 0)))),
+      card("Days past due", groups), data.cutoff ? bringForward() : panel("Set an opening before bringing forward prior invoices."));
+  }
+
+  function download(name, rows) {
+    function cell(v) {
+      let s = String(v);
+      if (typeof v === "string" && /^\s*[=+@-]/.test(s)) s = "'" + s;
+      return '"' + s.replaceAll('"', '""') + '"';
+    }
+    const csv = rows.map(values => values.map(cell).join(",")).join("\r\n");
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    link.download = "OpenBooks-" + name + "-" + end + ".csv";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  function accountDetail(account, amount, description) {
+    const list = data.entries.filter(r => r.account === account.code);
+    return node("details", "", node("summary", "", caption(data.labels[account.code], description), strong(money(amount))),
+      list.length ? list.map(r => row(caption(r.source + " · " + r.memo, r.day + " · Journal #" + r.id +
+        (r.reversal_of ? " · Reversal" : "")), small(r.cents > 0 ? "Debit" : "Credit"), strong(money(Math.abs(r.cents))))) :
+        panel("No activity in this period. Use an earlier From date to inspect the opening."));
+  }
+
+  function statements() {
+    const f = data.financials;
+    const activity = f.rows.filter(r => r.debit || r.credit || r.opening);
+    const byType = (...types) => activity.filter(r => types.includes(r.kind));
+    const income = byType("income"), costs = byType("expense");
+    const line = r => (r.debit - r.credit) * (r.kind === "income" ? -1 : 1);
+    const save = button("Export reports", () => download("cash-basis", [
+      ["Cash basis", start, end, "Amounts in dollars · debit positive in trial balance"],
+      ["Profit and loss", "Account", "Amount"],
+      ...[...income, ...costs].map(r => [r.kind, data.labels[r.code], line(r) / 100]),
+      ["Net profit", "", f.profit / 100],
+      ["Balance sheet", "Assets", "Liabilities", "Equity", "Prior results", "Current year result"],
+      [end, f.assets / 100, f.liabilities / 100, f.equity / 100, f.prior / 100, f.earnings / 100],
+      ["Trial balance", "Account", "Type", "Opening", "Debits", "Credits", "Ending"],
+      ...activity.map(r => [r.code, data.labels[r.code], r.kind, r.opening / 100, r.debit / 100, r.credit / 100, r.ending / 100]),
+      ["Journal", "Date", "Source", "Memo", "Account", "Debit", "Credit"],
+      ...data.entries.map(r => [r.id, r.day, r.source, r.memo, r.account, Math.max(r.cents, 0) / 100, Math.max(-r.cents, 0) / 100])
+    ]));
+    const position = r => accountDetail(r, r.ending * (["bank", "asset"].includes(r.kind) ? 1 : -1), r.kind);
+    const compare = area("account,balance\nChecking,860.00\ncard1,-60.00\nOwner equity,-800.00", 3);
+    const results = box("comparison");
+    compare.oninput = () => results.replaceChildren();
+    const check = button("Compare accounts", () => {
+      const [header, ...lines] = compare.value.trim().split(/\r?\n/);
+      if (header !== "account,balance" || !lines.length) throw Error("Include the account,balance header and account codes.");
+      const source = new Map();
+      for (const text of lines) {
+        const [key, amount, ...extra] = text.split(",");
+        if (extra.length || !f.rows.some(r => r.code === key) || source.has(key) || !/^-?\d{1,12}(\.\d{1,2})?$/.test(amount || ""))
+          throw Error("Check the account code and amount on " + text);
+        source.set(key, Math.round(Number(amount) * 100));
+      }
+      const differences = f.rows.filter(r => r.ending !== (source.get(r.code) || 0));
+      results.replaceChildren(...differences.map(r => row(caption(data.labels[r.code],
+        source.has(r.code) ? "Source " + money(source.get(r.code)) : "Missing in source"),
+        strong("Difference " + money(r.ending - (source.get(r.code) || 0))))));
+      if (!differences.length) results.append(panel("All supplied balances agree. Omitted accounts have zero balances."));
+    });
+    page.replaceChildren(period(), row(strong("Cash basis · " + start + " through " + end), save),
+      data.unassigned.length ? panel("Review missing funding in Accounts before relying on these balances.") : "",
+      card("Profit and loss", box("metrics", metric("Income", money(f.income)), metric("Expenses", money(f.expense)),
+        metric("Net profit", money(f.profit))), [...income, ...costs].map(r => accountDetail(r, line(r), r.kind))),
+      card("Balance sheet · " + end, box("metrics", metric("Assets", money(f.assets)),
+        metric("Liabilities", money(f.liabilities)), metric("Equity", money(f.equity))),
+        byType("bank", "asset", "card", "liability", "equity").map(position),
+        row("Prior-year results since opening", strong(money(f.prior))),
+        row("Current calendar year", strong(money(f.earnings))),
+        panel("Unpaid invoices are shown separately in Aging. Customer payments count on the date received.")),
+      card("Trial balance · " + end, box("metrics", metric("Ending debits", money(f.debits)),
+        metric("Ending credits", money(f.credits)), metric("Difference", money(f.debits - f.credits))),
+        panel("Cumulative before closing income and expenses. Debits are positive, credits negative. Expand an account for activity within this period."),
+        activity.map(r => accountDetail(r, r.ending, "Opening " + money(r.opening) + " · Debits " + money(r.debit) + " · Credits " + money(r.credit)))),
+      card("Check the trial balance", box("panel book-inputs", field("Source balances by code · credits negative", compare), check), results));
+  }
+
   function render() {
     $("#actions").replaceChildren(...Object.keys(views).map(key => button(key, () => {
       tab = key;
+      history.replaceState(null, "", "#" + key);
       render();
     }, tab === key ? "primary" : "secondary")));
     $("#book-error").hidden = true;

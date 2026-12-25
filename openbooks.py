@@ -15,6 +15,7 @@ import bank
 import billing
 import chart
 import ledger
+import opening
 import receipts
 import statements
 from expenses import record, valid_category
@@ -36,6 +37,8 @@ FILES = {
 PAGES = {"/receipts": "Receipts", "/rules": "Rules", "/reconcile": "Reconcile",
          "/reports": "Reports", "/invoices": "Invoices", "/books": "Books"}
 WRITES = {
+    "/books/invoice": billing.bring_forward,
+    "/books/open": opening.apply,
     "/books/chart": chart.apply, "/books/fund": ledger.assign,
     "/receipts/add": receipts.add, "/receipts/link": receipts.link, "/receipts/unlink": receipts.unlink,
     "/rules/save": receipts.save_rule, "/rules/remove": receipts.remove_rule,
@@ -60,6 +63,8 @@ def page(path):
 def initialize(path, demo=False):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
+        # Rebuild older referenced tables atomically, then check every link before commit.
+        db.execute("PRAGMA foreign_keys=OFF")
         db.execute("BEGIN IMMEDIATE")
         db.execute("""
             CREATE TABLE IF NOT EXISTS expenses (
@@ -79,6 +84,7 @@ def initialize(path, demo=False):
         chart.initialize(db)
         bank.initialize(db)
         ledger.initialize(db)
+        opening.initialize(db)
         receipts.initialize(db)
         billing.initialize(db)
         statements.initialize(db)
@@ -129,11 +135,12 @@ class Handler(BaseHTTPRequestHandler):
             if not row or not row[0]:
                 return self.send_data(404, {"error": "Receipt file unavailable."})
             return self.send_data(200, row[0], "application/octet-stream", f"receipt-{key}.{row[1]}")
-        if self.command == "POST" and path == "/books/preview":
+        if self.command == "POST" and path in ("/books/preview", "/books/start"):
             fields = self.read_fields(128 * 1024)
             with closing(sqlite3.connect(self.server.db_path)) as db:
                 db.row_factory = sqlite3.Row
-                return self.send_data(200, chart.preview(db, fields))
+                preview = chart.preview if path == "/books/preview" else opening.preview
+                return self.send_data(200, preview(db, fields))
         if self.command == "POST" and path in WRITES:
             fields = self.read_fields(receipts.MAX_BYTES * 2 if path == "/receipts/add" else 128 * 1024)
             with closing(sqlite3.connect(self.server.db_path)) as db, db:
@@ -141,6 +148,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("PRAGMA foreign_keys = ON")
                 db.execute("BEGIN IMMEDIATE")
                 WRITES[path](db, fields)
+                opening.check_dates(db)
                 ledger.sync(db, path.strip("/").replace("/", " · "))
             return self.send_data(200, {"saved": True})
         if self.command != "GET" or path not in PAGES:
@@ -149,7 +157,12 @@ class Handler(BaseHTTPRequestHandler):
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
             if path == "/books":
-                result = {"chart": list(chart.records(db).values()), "unassigned": ledger.unassigned(db),
+                close = db.execute("SELECT day FROM cutover").fetchone()
+                result = {"cutoff": close[0] if close else None, "carry": opening.available(db),
+                          "chart": list(chart.records(db).values()), "unassigned": ledger.unassigned(db),
+                          "assigned": ledger.assigned(db),
+                          "financials": ledger.balances(db, query.get("start"), query.get("end")),
+                          "aging": billing.aging(db, query.get("end")),
                           "entries": ledger.history(db, query.get("start"), query.get("end"))}
             elif path == "/reconcile":
                 result = statements.reconcile_data(db, query.get("account", ACCOUNTS[0]))
@@ -176,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
             with closing(sqlite3.connect(self.server.db_path)) as db, db:
                 db.execute("BEGIN")
                 if key:
-                    result = bank.candidates(db, int(key[0]))
+                    result = bank.candidates(db, int(key[0]), parse_qs(url.query).get("near") == ["1"])
                 else:
                     result = {"lines": bank.queue(db), "demo": self.server.demo, **chart.options(db)}
             return self.send_data(200, result)
@@ -197,6 +210,7 @@ class Handler(BaseHTTPRequestHandler):
                 bank.undo_deposit(db, fields["deposit_id"])
             else:
                 bank.undo(db, fields.get("decision_id"))
+            opening.check_dates(db)
             ledger.sync(db, url.path.split("/")[-1].capitalize() + " bank review")
         self.send_data(200, result)
 
@@ -264,6 +278,7 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     if not result.rowcount:
                         raise ValueError("Expense not found.")
+                opening.check_dates(db)
                 ledger.sync(db, "Change expense category" if self.command == "PATCH" else "Record purchase")
             self.send_data(201 if self.command == "POST" else 200, {"saved": True})
         except (ValueError, RecursionError) as exc:

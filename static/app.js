@@ -180,13 +180,18 @@ function renderBreakdown(expenses) {
 function categoryField(expense, categories) {
   const chip = element("div", undefined, "chip");
   chip.style.setProperty("--color", colors[expense.category] || colors.Other);
-  const icon = icons[expense.category] || "receipt";
+  const icon = Object.hasOwn(icons, expense.category) ? icons[expense.category] : "receipt";
   // The only markup here is a reference to our own fixed set of symbols.
   chip.innerHTML = '<svg aria-hidden="true"><use href="#' + icon + '"/></svg>';
   chip.append(element("span", accountLabels[expense.category]));
   chip.insertAdjacentHTML("beforeend", '<svg class="arrow" aria-hidden="true"><use href="#down"/></svg>');
   const select = element("select");
   select.setAttribute("aria-label", "Category for " + expense.payee + " on " + expense.paid_on);
+  if (!categories.includes(expense.category)) {
+    const inactive = new Option(accountLabels[expense.category] + " · Inactive", expense.category, false, true);
+    inactive.disabled = true;
+    select.add(inactive);
+  }
   for (const category of categories) {
     select.add(new Option(accountLabels[category], category, false, category === expense.category));
   }

@@ -10,6 +10,8 @@ const dateLabel = day => new Date(day + "T12:00:00").toLocaleDateString("en-US",
 const amountLabel = cents => (cents > 0 ? "+" : "") + money(cents);
 
 function suggestion(row) {
+  if (row.target) return ({ carry: "Opening item", income: "Income", refund: "Refund", owner: "Owner" })[row.kind]
+    + " · " + (row.kind === "carry" ? row.target : accounts.labels[row.target]);
   if (row.kind === "payment") return "Invoice #" + row.invoice_id + " · Deposit";
   if (row.kind === "transfer") return "Transfer " + (row.cents < 0 ? "to " : "from ") + row.paired_account;
   if (row.kind) return (row.kind === "match" ? "Matched" : "Created") + " · " + row.payee;
@@ -18,7 +20,7 @@ function suggestion(row) {
   if (row.similar) return "Check for duplicates";
   if (row.transfers) return "Possible transfer";
   if (row.matches) return row.cents > 0 ? "Payment match" : "Expense match";
-  if (row.suggested) return "Rule · " + row.suggested;
+  if (row.suggested) return "Rule · " + accounts.labels[row.suggested];
   return row.cents < 0 ? "No match found" : "Unmatched credit";
 }
 
@@ -60,7 +62,7 @@ function render() {
   $(".column-head").hidden = !list.childElementCount;
   $("#no-lines h2").textContent = reviewed ? "No decisions yet" : lines.length ? "All caught up" : "No transactions yet";
   $("#no-lines p").textContent = reviewed ? "Confirmed matches, transfers and new expenses appear here."
-    : lines.length ? "You can undo a decision from Reviewed." : "Import a CSV file from Checking or Savings to get started.";
+    : lines.length ? "You can undo a decision from Reviewed." : "Import a CSV file for a bank or card account to get started.";
 }
 
 async function load() {
@@ -100,10 +102,15 @@ function choice(kind, id, title, hint) {
   radio.required = true;
   radio.dataset.id = id;
   radio.onchange = () => {
+    const destinations = { income: accounts.income, refund: accounts.categories,
+      owner: accounts.equity.filter(code => code !== "Retained earnings") }[kind];
+    $("#destination").hidden = $("#posting").disabled = !destinations;
+    if (destinations) $("#posting").replaceChildren(new Option("Choose account…", ""),
+      ...destinations.map(code => new Option(accounts.labels[code], code)));
     $("#create-fields").hidden = kind !== "create";
     $("#payee").disabled = $("#category").disabled = kind !== "create";
     $("#apply").textContent = { match: "Match expense", transfer: "Link transfer", create: "Create expense",
-      payment: "Match deposit" }[kind];
+      payment: "Match deposit", carry: "Clear item", owner: "Confirm equity", income: "Record income", refund: "Record refund" }[kind];
     $("#apply").disabled = false;
   };
   const text = element("div", title);
@@ -112,7 +119,13 @@ function choice(kind, id, title, hint) {
   $("#choices").append(label);
 }
 
-async function showReview(row) {
+let reviewRequest = 0;
+async function showReview(row, near = false) {
+  const version = ++reviewRequest;
+  row.near = near;
+  $("#destination").hidden = $("#posting").disabled = true;
+  $("#near").textContent = near ? "Use exact dates" : "Search within 7 days";
+  $("#near").onclick = () => showReview(row, !near);
   active = row;
   $("#review-form").reset();
   errorText($("#review-form"), "");
@@ -125,10 +138,10 @@ async function showReview(row) {
   $("#payee").value = row.memo.slice(0, 100);
   $("#apply").textContent = "Confirm";
   $("#reason").textContent = "Checking for matches…";
-  $("#review").showModal();
+  if (!$("#review").open) $("#review").showModal();
   try {
-    const data = await request("/api/bank?id=" + row.id);
-    if (active !== row || !$("#review").open) return;
+    const data = await request("/api/bank?id=" + row.id + (near ? "&near=1" : ""));
+    if (version !== reviewRequest || active !== row || !$("#review").open) return;
     row.reviewedMatches = data.match.map(expense => expense.id);
     const count = data.match.length + data.transfer.length + (data.payment?.length || 0);
     if (row.similar || count > 1) {
@@ -137,21 +150,24 @@ async function showReview(row) {
         ? "Another bank row has the same account, date and amount. Check for a duplicate before recording a purchase."
         : "Several records fit. Check the details before choosing one.";
     }
-    $("#reason").textContent = count
-      ? "These records share the date and amount. Confirm only if they describe the same transaction."
-      : row.cents > 0 ? "No transfer or invoice payment matches this date and amount. Leave this credit pending."
-      : "No exact match found. Check for a different payment date before creating an expense.";
+    $("#reason").textContent = count || data.carry
+      ? "Compare the dates and accounts before linking. Confirm only one decision."
+      : row.cents > 0 ? "Check the source before recording a credit. You can leave it pending."
+      : near ? "No nearby match found. Check your records before creating an expense." : "No exact match found. Check for a different payment date before creating an expense.";
+    for (const item of data.carry || []) {
+      choice("carry", item.ref, "Clear opening item · " + item.ref, "Already included in the opening balance");
+    }
     for (const payment of data.match) {
-      choice("match", payment.id, "Match " + payment.payee, "Expense #" + payment.id + " · " + payment.category
+      choice("match", payment.id, "Match " + payment.payee, dateLabel(payment.paid_on) + " · Expense #" + payment.id + " · " + accounts.labels[payment.category]
         + (payment.description ? " · " + payment.description : "") + " · No change to spending");
     }
     for (const other of data.transfer) {
-      choice("transfer", other.id, "Link transfer with " + other.account,
-        "Entry #" + other.id + " · " + other.memo + " · " + amountLabel(-row.cents) + " · No change to spending");
+      choice("transfer", other.id, "Link transfer with " + accounts.labels[other.account],
+        dateLabel(other.posted_on) + " · Entry #" + other.id + " · " + other.memo + " · " + amountLabel(-row.cents) + " · No change to spending");
     }
     for (const payment of data.payment || []) {
       choice("payment", payment.id, "Match invoice #" + payment.invoice_id + " · " + payment.customer,
-        "Payment #" + payment.id + " · Already applied to the invoice");
+        dateLabel(payment.paid_on) + " · Payment #" + payment.id + " · Already applied to the invoice");
     }
     if (row.cents < 0) {
       if (row.suggested) {
@@ -160,9 +176,13 @@ async function showReview(row) {
           + row.suggested + ". You can change it before saving.";
       }
       choice("create", "", "Create a new expense", "Adds " + money(-row.cents) + " to spending on " + dateLabel(row.posted_on));
+    } else {
+      if (!accounts.cards.includes(row.account)) choice("income", "", "Record income", "For interest or other income without a prior payment");
+      choice("refund", "", "Record a refund", "Reduce spending in the original purchase category");
     }
+    choice("owner", "", row.cents < 0 ? "Owner withdrawal" : "Owner contribution", "Changes equity without affecting profit");
   } catch (error) {
-    if (active !== row) return;
+    if (version !== reviewRequest || active !== row) return;
     $("#reason").textContent = "";
     errorText($("#review-form"), error.message);
   }
@@ -177,7 +197,7 @@ function showUndo(row) {
     match: "The original expense stays in your records. The bank entry will return to review.",
     create: "This removes the expense created from this bank entry, including any category change. The bank entry will return to review.",
   };
-  $("#undo-text").textContent = row.memo + " · " + row.account + " · " + amountLabel(row.cents) + ". " + explanation[row.kind];
+  $("#undo-text").textContent = row.memo + " · " + row.account + " · " + amountLabel(row.cents) + ". " + (explanation[row.kind] || "Reverse this decision and return the row to review.");
   $("#confirm-undo").textContent = row.kind === "create" ? "Remove expense" : "Undo review";
   $("#undo").showModal();
 }
@@ -234,14 +254,16 @@ $("#review-form").onsubmit = event => {
   event.preventDefault();
   const option = $("#choices input:checked");
   if (!option) return;
-  const body = { id: active.id, kind: option.value };
+  const body = { id: active.id, kind: option.value, near: active.near };
   if (option.value === "create") {
     body.payee = $("#payee").value;
     body.category = $("#category").value;
     body.reviewed_matches = active.reviewedMatches;
-  } else body.target = Number(option.dataset.id);
+  } else if (body.kind === "carry") body.ref = option.dataset.id;
+  else if (!$("#posting").disabled) body.account = $("#posting").value;
+  else body.target = Number(option.dataset.id);
   save(event.target, "decide", body, { match: "Expense matched", transfer: "Transfer linked",
-    create: "Expense created", payment: "Deposit matched" }[body.kind]);
+    create: "Expense created", payment: "Deposit matched" }[body.kind] || "Entry reviewed");
 };
 $("#undo-form").onsubmit = event => {
   event.preventDefault();

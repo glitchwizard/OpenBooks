@@ -1,5 +1,8 @@
 """Time-based invoices, applied payments and independent deposit links."""
 
+from datetime import date
+
+import chart
 from expenses import amount_in_cents, validate_date
 from fields import identifier, required_text, selection
 
@@ -40,6 +43,11 @@ def initialize(db):
             line_id INTEGER NOT NULL UNIQUE REFERENCES bank_lines(id)
         )
     """)
+    db.execute("""CREATE TABLE IF NOT EXISTS terms (
+        invoice INTEGER PRIMARY KEY REFERENCES invoices(id), due TEXT, reference TEXT UNIQUE,
+        brought INTEGER, disputed INTEGER DEFAULT 0)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS earlier_payments (
+        invoice INTEGER REFERENCES invoices(id), day TEXT NOT NULL, cents INTEGER NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS payment_invoice ON payments(invoice_id)")
     db.execute("CREATE INDEX IF NOT EXISTS work_invoice ON time_entries(invoice_id)")
 
@@ -82,6 +90,12 @@ def issue(db, fields):
     if not isinstance(revisions, dict):
         raise ValueError("Refresh and review the selected time entries.")
     invoice = db.execute("INSERT INTO invoices(customer, issued_on) VALUES (?, ?)", (customer, issued)).lastrowid
+    due = fields.get("due") or None
+    if due:
+        validate_date(due)
+        if due < issued:
+            raise ValueError("The due date cannot precede the issue date.")
+        db.execute("INSERT INTO terms(invoice,due) VALUES (?,?)", (invoice.lastrowid, due))
     for key in ids:
         revision = identifier(revisions.get(str(key), 1))
         if not db.execute("""
@@ -94,11 +108,17 @@ def issue(db, fields):
 
 
 def invoice_total(db, key):
+    prior = db.execute("""SELECT brought - coalesce((SELECT sum(cents) FROM earlier_payments
+        WHERE invoice=?),0) FROM terms WHERE invoice=? AND brought IS NOT NULL""", (key, key)).fetchone()
+    if prior:
+        return prior[0]
     return db.execute("SELECT coalesce(sum(cents), 0) FROM time_entries WHERE invoice_id=?", (key,)).fetchone()[0]
 
 
 def void(db, fields):
     key = identifier(fields.get("id"))
+    if db.execute("SELECT 1 FROM terms WHERE invoice=? AND brought IS NOT NULL", (key,)).fetchone():
+        raise ValueError("An imported opening item cannot release time entries.")
     if db.execute("SELECT 1 FROM payments WHERE invoice_id = ?", (key,)).fetchone():
         raise ValueError("Remove applied payments before voiding this invoice.")
     if not db.execute("UPDATE invoices SET voided = 1 WHERE id = ? AND voided = 0", (key,)).rowcount:
@@ -150,6 +170,16 @@ def payments_available(db):
 def listing(db):
     invoices = {r["id"]: {**dict(r), "entries": [], "payments": [], "total": 0, "balance": 0}
                 for r in db.execute("SELECT * FROM invoices ORDER BY issued_on DESC, id DESC")}
+    for term in db.execute("SELECT * FROM terms"):
+        inv = invoices[term["invoice"]]
+        inv.update(dict(term))
+        if term["brought"]:
+            inv["total"] = inv["balance"] = term["brought"]
+            inv["earlier"] = []
+    for payment in db.execute("SELECT * FROM earlier_payments ORDER BY day"):
+        inv = invoices[payment["invoice"]]
+        inv["earlier"].append(dict(payment))
+        inv["balance"] -= payment["cents"]
     unbilled = []
     for row in db.execute("SELECT * FROM voided_items ORDER BY worked_on DESC, id DESC"):
         invoice = invoices[row["invoice_id"]]
@@ -172,3 +202,54 @@ def listing(db):
         invoice["payments"].append(dict(row))
         invoice["balance"] -= row["cents"]
     return {"invoices": list(invoices.values()), "unbilled": unbilled}
+
+
+def bring_forward(db, fields):
+    close = db.execute("SELECT day FROM cutover").fetchone()
+    if not close:
+        raise ValueError("Verify the opening balances first.")
+    ref = required_text(fields, "reference", 80)
+    customer = required_text(fields, "customer", 100)
+    day = fields.get("issued_on")
+    validate_date(day)
+    due = fields.get("due") or None
+    if due:
+        validate_date(due)
+    if day > close[0] or (due and due < day):
+        raise ValueError("Check the issue date against the opening and due dates.")
+    if db.execute("SELECT 1 FROM terms WHERE reference=?", (ref,)).fetchone():
+        raise ValueError("This reference has already been brought forward.")
+    cents = amount_in_cents(fields.get("amount"))
+    history = []
+    if fields.get("history"):
+        for paid, amount in chart.parse(fields["history"], "date,amount"):
+            validate_date(paid)
+            if not day <= paid <= close[0]:
+                raise ValueError("Earlier payments must fall between issue and the prior close.")
+            history.append((paid, amount_in_cents(amount)))
+    if sum(v for _, v in history) >= cents:
+        raise ValueError("Bring forward only invoices with an unpaid balance.")
+    key = db.execute("INSERT INTO invoices(customer,issued_on) VALUES (?,?)", (customer, day)).lastrowid
+    db.execute("INSERT INTO terms VALUES (?,?,?,?,?)", (key, due, ref, cents, int(fields.get("disputed") is True)))
+    db.executemany("INSERT INTO earlier_payments VALUES (?,?,?)", [(key, d, c) for d, c in history])
+
+
+def aging(db, end):
+    validate_date(end)
+    rows = []
+    for inv in listing(db)["invoices"]:
+        if inv["voided"] or inv["issued_on"] > end:
+            continue
+        owed = inv["total"] - sum(p["cents"] for p in inv["payments"] if p["paid_on"] <= end)
+        owed -= sum(p["cents"] for p in inv.get("earlier", []) if p["day"] <= end)
+        if not owed:
+            continue
+        due = inv.get("due")
+        group = "Missing due date"
+        if due:
+            days = (date.fromisoformat(end) - date.fromisoformat(due)).days
+            group = next(label for limit, label in [(0, "Current"), (30, "1–30"), (60, "31–60"),
+                         (90, "61–90"), (4000000, "Over 90")] if days <= limit)
+        rows.append(dict(customer=inv["customer"], reference=inv.get("reference") or f'#{inv["id"]}',
+                         due=due, disputed=bool(inv.get("disputed")), group=group, cents=owed))
+    return rows
