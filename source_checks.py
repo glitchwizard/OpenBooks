@@ -64,7 +64,10 @@ def references(row, warning):
         return keys
 
     many("links")
-    if entity not in ("account", "vendor", "customer", "rule") or "date" in row:
+    undated = entity == "receipt" and row.get("status") == "pending" and "date" not in row
+    if undated:
+        warning("Purchase date unknown.")
+    elif entity not in ("account", "vendor", "customer", "rule") or "date" in row:
         validate_date(row.get("date"))
     if entity in ("account", "vendor", "customer", "rule"):
         required_text(row, "name", 240)

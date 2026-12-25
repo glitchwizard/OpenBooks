@@ -3,6 +3,7 @@
 import base64
 import binascii
 import hashlib
+import json
 
 from expenses import amount_in_cents, check_reviewed_matches, record, valid_category, validate_date
 import chart
@@ -13,14 +14,28 @@ FORMATS = {b"%PDF-": "pdf", b"\xff\xd8\xff": "jpg", b"\x89PNG\r\n\x1a\n": "png"}
 
 
 def initialize(db):
+    # Older copies required three final values even for a document awaiting review.
+    # This migration runs inside the application's atomic startup transaction.
+    old = {r[1] for r in db.execute("PRAGMA table_info(receipts)")}
+    upgrade = old and "revision" not in old
+    if upgrade:
+        db.execute("ALTER TABLE receipts RENAME TO receipts_before_review")
     db.execute("""
         CREATE TABLE IF NOT EXISTS receipts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            paid_on TEXT NOT NULL, vendor TEXT NOT NULL, cents INTEGER NOT NULL CHECK (cents > 0),
+            paid_on TEXT, vendor TEXT, cents INTEGER CHECK (cents > 0),
             extension TEXT, attachment BLOB, file_hash BLOB UNIQUE,
-            expense_id INTEGER UNIQUE REFERENCES expenses(id)
+            expense_id INTEGER UNIQUE REFERENCES expenses(id),
+            revision INTEGER NOT NULL DEFAULT 1, filename TEXT, source_ref TEXT UNIQUE,
+            source_version INTEGER REFERENCES source_revisions(version),
+            CHECK (expense_id IS NULL OR (paid_on IS NOT NULL AND vendor IS NOT NULL AND cents IS NOT NULL))
         )
     """)
+    if upgrade:
+        db.execute("""INSERT INTO receipts(id,paid_on,vendor,cents,extension,attachment,file_hash,expense_id)
+                      SELECT id,paid_on,vendor,cents,extension,attachment,file_hash,expense_id
+                      FROM receipts_before_review""")
+        db.execute("DROP TABLE receipts_before_review")
     db.execute("""
         CREATE TABLE IF NOT EXISTS category_rules (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -30,32 +45,81 @@ def initialize(db):
     """)
 
 
-def add(db, fields):
+def details(fields):
     day = fields.get("paid_on")
-    validate_date(day)
-    cents = amount_in_cents(fields.get("amount"))
-    vendor = required_text(fields, "vendor", 100)
-    data = extension = fingerprint = None
-    encoded = fields.get("file")
-    if encoded is not None:
-        try:
-            data = base64.b64decode(encoded, validate=True)
-        except (binascii.Error, ValueError, TypeError) as exc:
-            raise ValueError("Choose a valid receipt file.") from exc
+    if day not in (None, ""):
+        validate_date(day)
+    cents = None if fields.get("amount") in (None, "") else amount_in_cents(fields["amount"])
+    vendor = None if fields.get("vendor") in (None, "") else required_text(fields, "vendor", 100)
+    return day or None, vendor, cents
+
+
+def insert(db, values, data=None, filename=None, ref=None, version=None):
+    extension = fingerprint = None
+    if data is not None:
         extension = next((ext for sig, ext in FORMATS.items() if data.startswith(sig)), None)
         if not extension or len(data) > MAX_BYTES:
             raise ValueError("Choose a PDF, PNG or JPEG of at most 5 MB.")
         fingerprint = hashlib.sha256(data).digest()
         if db.execute("SELECT 1 FROM receipts WHERE file_hash = ?", (fingerprint,)).fetchone():
             raise ValueError("That file is already in Receipts.")
+    if not (data or any(values) or ref):
+        raise ValueError("Add a document or at least one proposed detail.")
     db.execute("""
-        INSERT INTO receipts(paid_on, vendor, cents, extension, attachment, file_hash) VALUES (?, ?, ?, ?, ?, ?)
-    """, (day, vendor, cents, extension, data, fingerprint))
+        INSERT INTO receipts(paid_on,vendor,cents,extension,attachment,file_hash,filename,source_ref,source_version)
+        VALUES (?,?,?,?,?,?,?,?,?)
+    """, (*values, extension, data, fingerprint, filename, ref, version))
+
+
+def add(db, fields):
+    data = filename = None
+    if fields.get("file") is not None:
+        try:
+            data = base64.b64decode(fields["file"], validate=True)
+        except (binascii.Error, ValueError, TypeError) as exc:
+            raise ValueError("Choose a valid receipt file.") from exc
+        if fields.get("filename"):
+            filename = required_text(fields, "filename", 255)
+    insert(db, details(fields), data, filename)
+
+
+def copy_pending(db, fields):
+    """Stage an explicit copy for review. Never change or post the source record."""
+    key = identifier(fields.get("version"))
+    source = db.execute("SELECT ref,payload,content FROM source_latest WHERE version=?", (key,)).fetchone()
+    if not source or not source[0].startswith("receipt:"):
+        raise ValueError("Refresh and choose the latest pending receipt.")
+    ref, payload, content = source
+    row = json.loads(payload)
+    if row["status"] != "pending" or db.execute("SELECT 1 FROM receipts WHERE source_ref=?", (ref,)).fetchone():
+        raise ValueError("This receipt was already reviewed or copied.")
+    if row.get("sha256") != (hashlib.sha256(content).hexdigest() if content else None):
+        raise ValueError("The original receipt file failed verification.")
+    vendor = row.get("vendor")
+    if row.get("party"):
+        party = db.execute("SELECT payload FROM source_latest WHERE ref=?", (row["party"],)).fetchone()
+        vendor = json.loads(party[0])["name"]
+    if vendor is not None and (not isinstance(vendor, str) or not vendor.strip() or len(vendor) > 100):
+        vendor = None
+    insert(db, (row.get("date"), vendor, row.get("cents")), content, row.get("filename"), ref, key)
+
+
+def correct(db, fields):
+    key = identifier(fields.get("id"))
+    revision = identifier(fields.get("revision"))
+    values = details(fields)
+    if not db.execute("""
+        UPDATE receipts SET paid_on=?,vendor=?,cents=?,revision=revision+1
+        WHERE id=? AND revision=? AND expense_id IS NULL
+            AND (attachment IS NOT NULL OR source_ref IS NOT NULL OR ?)
+    """, (*values, key, revision, any(values))).rowcount:
+        raise ValueError("Refresh and check that this receipt is pending and has a file or proposed details.")
 
 
 def listing(db):
     rows = [dict(row) for row in db.execute("""
-        SELECT r.id, r.vendor, r.cents, r.paid_on, r.extension, r.expense_id, e.payee, e.category
+        SELECT r.id, r.vendor, r.cents, r.paid_on, r.extension, r.filename, r.expense_id,
+               r.revision, r.source_ref, e.payee, e.category
         FROM receipts r LEFT JOIN expenses e ON r.expense_id = e.id
         ORDER BY r.paid_on DESC, r.id DESC
     """)]
@@ -70,15 +134,22 @@ def listing(db):
         choices.setdefault((item["paid_on"], item["cents"]), []).append(dict(item))
     for row in rows:
         if not row["expense_id"]:
-            row["choices"] = choices.get((row["paid_on"], row["cents"]), [])
+            row["complete"] = bool(row["paid_on"] and row["cents"] and row["vendor"])
+            row["choices"] = choices.get((row["paid_on"], row["cents"]), []) if row["complete"] else []
     return {"receipts": rows}
 
 
 def link(db, fields):
     key = identifier(fields.get("id"))
     receipt = db.execute("SELECT * FROM receipts WHERE id = ? AND expense_id IS NULL", (key,)).fetchone()
-    if not receipt:
-        raise ValueError("Receipt unavailable. Refresh and check its current link.")
+    if not receipt or receipt["revision"] != identifier(fields.get("revision", 1)):
+        raise ValueError("This receipt changed. Refresh and review the current details.")
+    if not all(receipt[k] for k in ("paid_on", "cents", "vendor")):
+        raise ValueError("Complete the vendor, payment date and amount before linking a purchase.")
+    if receipt["source_ref"] and not db.execute(
+        "SELECT 1 FROM source_latest WHERE version=?", (receipt["source_version"],)
+    ).fetchone():
+        raise ValueError("The original receipt changed in History. Review the source before posting.")
     available = {row[0] for row in db.execute("""
         SELECT id FROM expenses e WHERE paid_on = ? AND cents = ?
           AND NOT EXISTS (SELECT 1 FROM receipts WHERE expense_id = e.id)
@@ -94,12 +165,14 @@ def link(db, fields):
                                  "paid_on": receipt["paid_on"], "amount": f"{whole}.{part:02}"})
     else:
         raise ValueError("Choose a payment or create an expense.")
-    db.execute("UPDATE receipts SET expense_id = ? WHERE id = ?", (expense_id, key))
+    db.execute("UPDATE receipts SET expense_id = ?, revision=revision+1 WHERE id = ?", (expense_id, key))
 
 
 def unlink(db, fields):
-    if not db.execute("UPDATE receipts SET expense_id = NULL WHERE id = ? AND expense_id = ?",
-                      (identifier(fields.get("id")), identifier(fields.get("expense_id")))).rowcount:
+    if not db.execute("""UPDATE receipts SET expense_id=NULL,revision=revision+1
+                         WHERE id=? AND expense_id=? AND revision=?""",
+                      (identifier(fields.get("id")), identifier(fields.get("expense_id")),
+                       identifier(fields.get("revision", 2)))).rowcount:
         raise ValueError("This receipt link has changed. Refresh the list.")
 
 

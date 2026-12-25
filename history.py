@@ -261,7 +261,8 @@ def listing(db, query):
                     db.execute("""SELECT version,payload,recorded FROM source_revisions
                                   WHERE ref=? ORDER BY version DESC""", (selected,))]
         work = db.execute("SELECT local_id FROM restored_work WHERE ref=?", (selected,)).fetchone()
-        return dict(versions=versions, related=sorted(related[selected]), warnings=warnings.get(selected, []),
+        receipt = db.execute("SELECT id FROM receipts WHERE source_ref=?", (selected,)).fetchone()
+        return dict(receipt=receipt[0] if receipt else None, versions=versions, related=sorted(related[selected]), warnings=warnings.get(selected, []),
                     restored=work[0] if work else None)
     found, counts = [], Counter()
     needle = query.get("q", "").casefold()

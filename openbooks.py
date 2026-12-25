@@ -1,6 +1,7 @@
 """Single-user expense tracker, served only on the local computer."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -47,6 +48,7 @@ WRITES = {
     "/books/invoice": billing.bring_forward,
     "/books/open": opening.apply,
     "/books/chart": chart.apply, "/books/fund": ledger.assign,
+    "/receipts/correct": receipts.correct, "/history/receipt": receipts.copy_pending,
     "/receipts/add": receipts.add, "/receipts/link": receipts.link, "/receipts/unlink": receipts.unlink,
     "/rules/configure": automation.configure,
     "/rules/save": receipts.save_rule, "/rules/remove": receipts.remove_rule,
@@ -156,12 +158,17 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("BEGIN IMMEDIATE" if save else "BEGIN")
                 result = history.plan(db, fields, compare=path == "/history/compare", save=save, period=query)
             return self.send_data(200, result)
-        if self.command == "GET" and path == "/receipts/file":
+        if self.command == "GET" and path in ("/receipts/file", "/receipts/preview"):
             key = identifier(int(query.get("id", "0")))
             with closing(sqlite3.connect(self.server.db_path)) as db:
-                row = db.execute("SELECT attachment, extension FROM receipts WHERE id=?", (key,)).fetchone()
+                row = db.execute("SELECT attachment, extension, file_hash FROM receipts WHERE id=?", (key,)).fetchone()
             if not row or not row[0]:
                 return self.send_data(404, {"error": "Receipt file unavailable."})
+            if hashlib.sha256(row[0]).digest() != row[2]:
+                raise ValueError("Receipt file verification failed.")
+            if path == "/receipts/preview":
+                mime = {"png": "image/png", "jpg": "image/jpeg", "pdf": "application/pdf"}[row[1]]
+                return self.send_data(200, row[0], mime, inline=True)
             return self.send_data(200, row[0], "application/octet-stream", f"receipt-{key}.{row[1]}")
         if self.command == "POST" and path in ("/books/preview", "/books/start"):
             fields = self.read_fields(128 * 1024)
@@ -262,20 +269,24 @@ class Handler(BaseHTTPRequestHandler):
             ledger.sync(db, url.path.split("/")[-1].capitalize() + " bank review")
         self.send_data(200, result)
 
-    def send_data(self, status, body, mime="application/json", attachment=None):
+    def send_data(self, status, body, mime="application/json", attachment=None, inline=False):
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
         self.send_response(status)
-        self.send_header("Content-Type", mime if attachment else mime + "; charset=utf-8")
+        self.send_header("Content-Type", mime if attachment or inline else mime + "; charset=utf-8")
         if attachment:
             self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-        self.send_header("Content-Security-Policy",
-                         "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-                         "frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+        if inline:
+            self.send_header("Content-Security-Policy",
+                             "default-src 'none'; object-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
+        else:
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                             "frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
         self.end_headers()
         self.wfile.write(body)
 

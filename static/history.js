@@ -74,8 +74,17 @@
               await open(key);
             } catch (error) { dialog.querySelector(".source-dialog").prepend(element("p", error.message, "error")); }
           })) : null;
+    const receipt = key.startsWith("receipt:") && latest.record.status === "pending"
+      ? item.receipt ? Object.assign(element("a", "Open Receipts · #" + item.receipt), { href: "/receipts" }) :
+        panel(small("Copy these proposed details and the available document to Receipts. Spending stays unchanged."),
+          button("Copy for receipt review", async () => {
+            try {
+              await request("/api/history/receipt", "POST", { version: latest.version });
+              await open(key);
+            } catch (error) { dialog.querySelector(".source-dialog").prepend(element("p", error.message, "error")); }
+          })) : null;
     dialog.replaceChildren(block("source-dialog", block("between", element("h2", key),
-      button("Close", () => dialog.close())), restore, ...item.warnings.map(t => element("p", t, "error")),
+      button("Close", () => dialog.close())), restore, receipt, ...item.warnings.map(t => element("p", t, "error")),
       item.related.length ? detail("Linked records · " + item.related.length, item.related.map(view)) : "",
       ...contents));
     if (!dialog.open) dialog.showModal();
