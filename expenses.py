@@ -3,6 +3,8 @@
 import re
 from datetime import date
 
+from fields import selection
+
 CATEGORIES = (
     "Advertising", "Equipment", "Insurance", "Meals", "Office supplies",
     "Professional services", "Rent", "Software", "Transport", "Travel",
@@ -33,6 +35,14 @@ def validate_date(paid_on):
         date.fromisoformat(paid_on)
     except ValueError:
         raise ValueError("Choose a valid payment date.") from None
+
+
+def check_reviewed_matches(fields, available_ids):
+    # A receipt and a bank debit can be reviewed in separate tabs. Check inside
+    # the write transaction so a new candidate cannot appear before the insert.
+    reviewed = selection(fields.get("reviewed_matches", []), allow_empty=True)
+    if set(reviewed) != set(available_ids):
+        raise ValueError("Possible matches changed. Refresh and check the purchases before creating an expense.")
 
 
 def record(db, fields):

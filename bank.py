@@ -7,9 +7,10 @@ import json
 import sqlite3
 from collections import Counter
 
-from expenses import amount_in_cents, record, validate_date
+import billing
+from expenses import amount_in_cents, check_reviewed_matches, record, validate_date
+from fields import ACCOUNTS, identifier, validate_account
 
-ACCOUNTS = ("Checking", "Savings")
 MAX_FILE = 256 * 1024
 MAX_ROWS = 1000
 
@@ -80,8 +81,7 @@ def parse_csv(content):
 
 
 def import_csv(db, account, content):
-    if account not in ACCOUNTS:
-        raise ValueError("Choose Checking or Savings.")
+    validate_account(account)
     rows = sorted(parse_csv(content))
     # Without stable IDs, recognize a whole repeated batch, including multiplicities.
     # A subset or overlapping batch stays reviewable rather than losing a real payment.
@@ -103,25 +103,27 @@ def import_csv(db, account, content):
     return {"added": added, "skipped": len(rows) - added}
 
 
-def number(value):
-    if type(value) is not int or not 1 <= value < 2**63:
-        raise ValueError("Choose a valid record.")
-    return value
-
-
 def queue(db):
     """One row per account entry, with both sides of a transfer sharing a decision."""
     db.row_factory = sqlite3.Row
     lines = [dict(row) for row in db.execute("""
         SELECT l.id, l.account, l.posted_on, l.memo, l.cents, l.decision_id,
-               d.kind, e.payee, e.category, other.account AS paired_account
+               CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
+               dep.id AS deposit_id, p.invoice_id, e.payee, e.category, other.account AS paired_account,
+               coalesce(c.statement_id, oc.statement_id) AS locked
         FROM bank_lines l
+        LEFT JOIN deposit_links dep ON dep.line_id = l.id
+        LEFT JOIN payments p ON p.id = dep.payment_id
         LEFT JOIN bank_decisions d ON d.id = l.decision_id
         LEFT JOIN expenses e ON e.id = d.expense_id
         LEFT JOIN bank_lines other ON other.decision_id = l.decision_id AND other.id != l.id
+        LEFT JOIN cleared c ON c.line_id = l.id
+        LEFT JOIN cleared oc ON oc.line_id = other.id
         ORDER BY l.posted_on DESC, l.account, l.id
     """)]
-    available = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines if not r["decision_id"])
+    available = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines if not r["kind"])
+    deposits = Counter((r["paid_on"], r["cents"]) for r in billing.payments_available(db))
+    rules = {(r["account"], r["normalized"]): r["category"] for r in db.execute("SELECT * FROM category_rules")}
     all_rows = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines)
     expenses = Counter((row[0], -row[1]) for row in db.execute("""
         SELECT paid_on, cents FROM expenses WHERE id NOT IN (
@@ -129,18 +131,23 @@ def queue(db):
         )
     """))
     for line in lines:
-        if line["decision_id"]:
+        if line["kind"]:
             continue
         account, day, cents = line["account"], line["posted_on"], line["cents"]
         line["similar"] = all_rows[account, day, cents] > 1
         line["transfers"] = sum(available[a, day, -cents] for a in ACCOUNTS if a != account)
-        line["matches"] = expenses[day, cents]
+        line["matches"] = expenses[day, cents] + deposits[day, cents]
+        if cents < 0:
+            line["suggested"] = rules.get((account, line["memo"].casefold()))
     return lines
 
 
 def pending(db, key):
     db.row_factory = sqlite3.Row
-    line = db.execute("SELECT * FROM bank_lines WHERE id = ? AND decision_id IS NULL", (number(key),)).fetchone()
+    line = db.execute("""
+        SELECT * FROM bank_lines WHERE id = ? AND decision_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM deposit_links WHERE line_id = bank_lines.id)
+    """, (identifier(key),)).fetchone()
     if line is None:
         raise ValueError("This transaction is no longer pending. Refresh the list.")
     return line
@@ -157,9 +164,14 @@ def candidates(db, key):
     """, values)
     transfers = db.execute("""
         SELECT id, account, memo FROM bank_lines
-        WHERE posted_on = ? AND cents = ? AND account != ? AND decision_id IS NULL ORDER BY id
+        WHERE posted_on = ? AND cents = ? AND account != ? AND decision_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM deposit_links WHERE line_id = bank_lines.id) ORDER BY id
     """, (*values, line["account"]))
-    return {"match": [dict(row) for row in expenses], "transfer": [dict(row) for row in transfers]}
+    result = {"match": [dict(row) for row in expenses], "transfer": [dict(row) for row in transfers]}
+    if line["cents"] > 0:
+        result["payment"] = [dict(p) for p in billing.payments_available(db)
+                             if p["paid_on"] == line["posted_on"] and p["cents"] == line["cents"]]
+    return result
 
 
 def decide(db, fields):
@@ -167,15 +179,20 @@ def decide(db, fields):
     kind = fields.get("kind")
     ids = [line["id"]]
     expense_id = None
-    if kind in ("match", "transfer"):
-        target = number(fields.get("target"))
-        if not any(item["id"] == target for item in candidates(db, line["id"])[kind]):
+    if kind in ("match", "transfer", "payment"):
+        target = identifier(fields.get("target"))
+        if not any(item["id"] == target for item in candidates(db, line["id"]).get(kind, [])):
             raise ValueError("That match is unavailable. Refresh and check the date, amount and account.")
+        if kind == "payment":
+            db.execute("INSERT INTO deposit_links(payment_id, line_id) VALUES (?, ?)", (target, line["id"]))
+            return
         if kind == "match":
             expense_id = target
         else:
             ids.append(target)
     elif kind == "create" and line["cents"] < 0:
+        matches = candidates(db, line["id"])["match"]
+        check_reviewed_matches(fields, (item["id"] for item in matches))
         dollars, cents = divmod(-line["cents"], 100)
         expense_id = record(db, {
             "paid_on": line["posted_on"], "amount": f"{dollars}.{cents:02d}",
@@ -188,12 +205,25 @@ def decide(db, fields):
                    [(decision.lastrowid, key) for key in ids])
 
 
+def undo_deposit(db, key):
+    if not db.execute("""
+        DELETE FROM deposit_links WHERE id = ? AND line_id NOT IN (SELECT line_id FROM cleared)
+    """, (identifier(key),)).rowcount:
+        raise ValueError("Check the deposit link or reopen its statement first.")
+
+
 def undo(db, key):
     # A distinct, never-reused decision ID prevents an old tab from undoing a new match.
-    key = number(key)
+    key = identifier(key)
+    if db.execute("SELECT 1 FROM cleared JOIN bank_lines ON id=line_id WHERE decision_id=?", (key,)).fetchone():
+        raise ValueError("Reopen the relevant statement before changing a cleared transaction.")
     decision = db.execute("SELECT kind, expense_id FROM bank_decisions WHERE id = ?", (key,)).fetchone()
     if decision is None:
         raise ValueError("That decision has already been undone. Refresh the list.")
+    if decision[0] == "create" and db.execute(
+        "SELECT 1 FROM receipts WHERE expense_id = ?", (decision[1],)
+    ).fetchone():
+        raise ValueError("Unlink the receipt before removing the expense.")
     db.execute("UPDATE bank_lines SET decision_id = NULL WHERE decision_id = ?", (key,))
     db.execute("DELETE FROM bank_decisions WHERE id = ?", (key,))
     if decision[0] == "create":

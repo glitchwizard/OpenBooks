@@ -49,3 +49,14 @@ def sample_bank_files(today):
                      f"{day},Oak Street Cafe,-18.75,check-3\n"),
         "Savings": f"date,description,amount,id\n{day},Transfer from checking,500.00,save-1\n",
     }
+
+
+def sample_workflows(db, today):
+    import billing
+    import receipts
+
+    receipts.add(db, {"vendor": "Figma", "amount": "45.00",
+                      "paid_on": today.replace(day=min(24, today.day)).isoformat()})
+    receipts.save_rule(db, {"account": "Checking", "memo": "Oak Street Cafe", "category": "Meals"})
+    billing.save_time(db, {"customer": "Willow Studio", "worked_on": today.isoformat(), "minutes": 120,
+                           "rate": "60.00", "description": "Layout review"})
