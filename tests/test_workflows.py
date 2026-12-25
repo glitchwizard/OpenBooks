@@ -52,8 +52,40 @@ class WorkflowTests(LocalServer):
         self.post("receipts/link", id=1, kind="match", expense_id=2)
         self.post("receipts/add", vendor="Workshop", paid_on=DAY, amount="12.50")
         self.post("receipts/link", id=2, kind="match", expense_id=2, status=400)
-        self.post("receipts/link", id=2, kind="create", category="Other")
+        self.post("receipts/link", id=2, kind="create", category="Other", reviewed_matches=[1])
         self.assertEqual(self.api("GET")["totals"], {"2024-02": 3750})
+
+    def test_receipt_created_while_bank_review_is_open(self):
+        self.upload(f"{DAY},Lunch,-18.75")
+        self.post("receipts/add", vendor="Lunch", paid_on=DAY, amount="18.75")
+        self.assertEqual(self.get("bank?id=1")["match"], [])
+        self.post("receipts/link", id=1, kind="create", category="Meals")
+        self.post("bank/decide", id=1, kind="create", payee="Lunch", category="Meals",
+                  reviewed_matches=[], status=400)
+        self.assertEqual(self.get("bank?id=1")["match"][0]["id"], 1)
+        self.post("bank/decide", id=1, kind="match", target=1)
+        self.assertEqual(self.api("GET")["totals"], {"2024-02": 1875})
+
+    def test_bank_expense_created_while_receipt_review_is_open(self):
+        self.upload(f"{DAY},Lunch,-18.75")
+        self.post("receipts/add", vendor="Lunch", paid_on=DAY, amount="18.75")
+        self.assertEqual(self.get("receipts")["receipts"][0]["choices"], [])
+        self.post("bank/decide", id=1, kind="create", payee="Lunch", category="Meals")
+        self.post("receipts/link", id=1, kind="create", category="Meals", reviewed_matches=[], status=400)
+        self.assertEqual(self.get("receipts")["receipts"][0]["choices"][0]["id"], 1)
+        self.post("receipts/link", id=1, kind="match", expense_id=1)
+        self.assertEqual(self.api("GET")["totals"], {"2024-02": 1875})
+
+    def test_bank_review_distinguishes_replaced_match_from_same_amount_purchase(self):
+        self.api("POST", expense(amount="25"), status=201)
+        self.upload(f"{DAY},A,-25\n{DAY},B,-25")
+        self.assertEqual([e["id"] for e in self.get("bank?id=2")["match"]], [1])
+        self.post("bank/decide", id=1, kind="match", target=1)
+        self.api("POST", expense(amount="25"), status=201)
+        fields = dict(id=2, kind="create", payee="B", category="Other")
+        self.post("bank/decide", **fields, reviewed_matches=[1], status=400)
+        self.post("bank/decide", **fields, reviewed_matches=[2])
+        self.assertEqual(self.api("GET")["totals"], {"2024-02": 7500})
 
     def test_bank_undo_requires_unlinking_receipt_first(self):
         self.upload(f"{DAY},Office,-2.50")
@@ -107,15 +139,15 @@ class WorkflowTests(LocalServer):
         self.post("invoices/issue", customer="Studio", issued_on=DAY, entries=[1], expected_cents=12000, status=400)
         self.post("invoices/time", id=1, customer="Studio", worked_on=DAY, description="Edit",
                   minutes=12, rate="3", status=400)
-        self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="50")
+        self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="50", expected_balance=12000)
         self.upload(f"{DAY},Customer deposit,50")
         self.assertEqual(self.get("bank?id=1")["payment"][0]["invoice_id"], 1)
         self.post("bank/decide", id=1, kind="payment", target=1)
         self.assertEqual(self.get("invoices")["invoices"][0]["balance"], 7000)
         self.post("invoices/remove-payment", id=1, status=400)
         self.post("invoices/void", id=1, status=400)
-        self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="70.01", status=400)
-        self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="70")
+        self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="70.01", expected_balance=7000, status=400)
+        self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="70", expected_balance=7000)
         self.post("bank/undo", deposit_id=1)
         self.assertEqual(self.get("invoices")["invoices"][0]["balance"], 0)
         self.assertIsNone(self.get("bank")["lines"][0]["kind"])
@@ -129,7 +161,7 @@ class WorkflowTests(LocalServer):
         work = dict(customer="Studio", worked_on=DAY, description="Correction", rate="1.05", minutes=30)
         self.post("invoices/time", id=1, **work)
         self.assertEqual(self.get("invoices")["unbilled"][0]["cents"], 53)
-        fields = dict(customer="Studio", issued_on=DAY, entries=[1], expected_cents=53)
+        fields = dict(customer="Studio", issued_on=DAY, entries=[1], revisions={"1": 2}, expected_cents=53)
         for change in [{"customer": "Other"}, {"issued_on": "2024-02-28"}, {"expected_cents": 45},
                        {"entries": [1, 1]}, {"entries": [1, 999]}]:
             self.post("invoices/issue", **{**fields, **change}, status=400)
@@ -138,13 +170,64 @@ class WorkflowTests(LocalServer):
         new, original = self.get("invoices")["invoices"]
         self.assertEqual((new["total"], original["total"], original["balance"]), (53, 12000, 0))
         self.assertEqual(original["entries"][0]["description"], "Design")
-        self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="0.50", status=400)
-        self.post("invoices/pay", invoice_id=2, paid_on="2024-02-28", amount="0.50", status=400)
+        self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="0.50", expected_balance=0, status=400)
+        self.post("invoices/pay", invoice_id=2, paid_on="2024-02-28", amount="0.50", expected_balance=53, status=400)
+
+    def test_changed_hours_with_the_same_total_need_another_review(self):
+        work = dict(customer="Studio", worked_on=DAY, description="Design", minutes=120, rate="60")
+        for _ in range(2):
+            self.post("invoices/time", **work)
+        invoice = dict(customer="Studio", issued_on=DAY, entries=[1, 2], revisions={"1": 1, "2": 1},
+                       expected_cents=24000)
+        self.post("invoices/time", id=2, revision=1, **{**work, "minutes": 60, "rate": "120"})
+        self.post("invoices/issue", **invoice, status=400)
+        self.post("invoices/time", id=2, revision=1, **work, status=400)
+        state = self.get("invoices")
+        self.assertEqual(state["invoices"], [])
+        self.assertEqual(len(state["unbilled"]), 2)
+        invoice["revisions"] = {str(t["id"]): t["revision"] for t in state["unbilled"]}
+        self.post("invoices/issue", **invoice)
+        issued = self.get("invoices")["invoices"][0]
+        self.assertEqual(issued["total"], 24000)
+        self.assertEqual(sorted(t["minutes"] for t in issued["entries"]), [60, 120])
+
+    def test_upgrade_keeps_existing_time_and_does_not_reset_edits(self):
+        path = self.server.db_path.with_name("previous-billing.sqlite3")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""
+                CREATE TABLE time_entries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, customer TEXT, worked_on TEXT,
+                    description TEXT, minutes INTEGER, rate INTEGER, cents INTEGER, invoice_id INTEGER
+                )
+            """)
+            db.execute("INSERT INTO time_entries VALUES (7, 'Studio', ?, 'Design', 60, 5000, 5000, NULL)", (DAY,))
+        self.server.db_path = path
+        openbooks.initialize(path)
+        entry = self.get("invoices")["unbilled"][0]
+        self.assertEqual((entry["id"], entry["revision"], entry["cents"]), (7, 1, 5000))
+        self.post("invoices/time", id=7, revision=1, customer="Studio", worked_on=DAY,
+                  description="Correction", minutes=90, rate="50")
+        openbooks.initialize(path)
+        edited = self.get("invoices")["unbilled"][0]
+        self.assertEqual((edited["id"], edited["revision"], edited["cents"]), (7, 2, 7500))
+
+    def test_parallel_partial_payments_require_a_fresh_balance_for_the_second(self):
+        self.invoice()
+        fields = dict(invoice_id=1, paid_on=DAY, amount="50")
+        def pay(_):
+            return self.post("invoices/pay", **fields, expected_balance=12000, status=None)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(pay, range(2))), [200, 400])
+        invoice = self.get("invoices")["invoices"][0]
+        self.assertEqual((invoice["balance"], len(invoice["payments"])), (7000, 1))
+        self.post("invoices/pay", **fields, status=400)
+        self.post("invoices/pay", **fields, expected_balance=7000)
+        self.assertEqual(self.get("invoices")["invoices"][0]["balance"], 2000)
 
     def test_parallel_payments_and_deposit_match_do_not_double_count(self):
         self.invoice()
         def pay(_):
-            return self.post("invoices/pay", paid_on=DAY, amount="80", invoice_id=1, status=None)
+            return self.post("invoices/pay", paid_on=DAY, amount="80", invoice_id=1, expected_balance=12000, status=None)
         with ThreadPoolExecutor(max_workers=2) as pool:
             self.assertEqual(sorted(pool.map(pay, range(2))), [200, 400])
         self.upload(f"{DAY},A,80\n{DAY},B,80")
@@ -179,7 +262,7 @@ class WorkflowTests(LocalServer):
 
     def test_reconciled_deposit_cannot_be_unmatched(self):
         self.invoice()
-        self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="50")
+        self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="50", expected_balance=12000)
         self.upload(f"{DAY},Funds,50")
         self.post("bank/decide", id=1, kind="payment", target=1)
         self.post("reconcile/finish", account="Checking", ended_on=DAY, opening="-50.00", closing="0", entries=[1])
@@ -195,7 +278,7 @@ class WorkflowTests(LocalServer):
         self.upload("2023-12-31,Credit,500", "Savings")
         self.post("bank/decide", id=1, kind="transfer", target=2)
         self.invoice()
-        self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="120")
+        self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="120", expected_balance=12000)
         report = self.get("reports?start=2023-12-31&end=2024-01-01")
         self.assertEqual(report["categories_total"], {"Software": 7500})
         self.assertEqual(report["total"], sum(r["cents"] for r in report["expenses"]))

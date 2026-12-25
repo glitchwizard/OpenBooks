@@ -4,6 +4,8 @@ This example uses only fictional records. You’ll match a receipt and a bank ch
 
 Start [the demo](../README.md#try-the-demo) with a fresh database. The sample month opens with 12 expenses totaling **$4,113.14**. If you’ve already changed the demo, choose an unused directory for `OPENBOOKS_DATA_DIR` before launching. Leave the original directory in place.
 
+**Working in two tabs?** If another tab changes the possible expense matches, selected billable time or invoice balance, OpenBooks asks you to refresh before saving. Check what was already recorded before trying again. Two purchases or payments can legitimately have the same amount.
+
 ## 1. Keep one purchase on the books
 
 In **Receipts**, review the $45 Figma receipt. Select the existing Figma expense and choose **Link expense**. In **Bank review**, review the $45 debit and choose **Match Figma**. The receipt and the bank entry now refer to the same payment. Spending stays at $4,113.14.

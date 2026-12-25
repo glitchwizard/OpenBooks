@@ -16,9 +16,11 @@ def initialize(db):
             id INTEGER PRIMARY KEY AUTOINCREMENT, customer TEXT NOT NULL, worked_on TEXT NOT NULL,
             description TEXT NOT NULL, minutes INTEGER NOT NULL CHECK (minutes BETWEEN 1 AND 1440),
             rate INTEGER NOT NULL CHECK (rate > 0), cents INTEGER NOT NULL CHECK (cents > 0),
-            invoice_id INTEGER REFERENCES invoices(id)
+            invoice_id INTEGER REFERENCES invoices(id), revision INTEGER NOT NULL DEFAULT 1
         )
     """)
+    if "revision" not in {row[1] for row in db.execute("PRAGMA table_info(time_entries)")}:
+        db.execute("ALTER TABLE time_entries ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
     db.execute("""
         CREATE TABLE IF NOT EXISTS payments (
             id INTEGER PRIMARY KEY AUTOINCREMENT, invoice_id INTEGER NOT NULL REFERENCES invoices(id),
@@ -62,10 +64,11 @@ def save_time(db, fields):
             VALUES (?, ?, ?, ?, ?, ?)
         """, values)
     elif not db.execute("""
-        UPDATE time_entries SET customer=?, worked_on=?, description=?, minutes=?, rate=?, cents=?
-        WHERE id=? AND invoice_id IS NULL
-    """, (*values, identifier(fields["id"]))).rowcount:
-        raise ValueError("Only unbilled time can be edited.")
+        UPDATE time_entries SET customer=?, worked_on=?, description=?, minutes=?, rate=?, cents=?,
+            revision = revision + 1
+        WHERE id=? AND invoice_id IS NULL AND revision=?
+    """, (*values, identifier(fields["id"]), identifier(fields.get("revision", 1)))).rowcount:
+        raise ValueError("This time entry changed or was billed. Refresh and review it before editing.")
 
 
 def issue(db, fields):
@@ -73,13 +76,19 @@ def issue(db, fields):
     validate_date(issued)
     customer = required_text(fields, "customer", 100)
     ids = selection(fields.get("entries"))
+    # A rate or description can change without changing the total. Forms from
+    # before the upgrade can only confirm entries that have never been edited.
+    revisions = fields.get("revisions", {})
+    if not isinstance(revisions, dict):
+        raise ValueError("Refresh and review the selected time entries.")
     invoice = db.execute("INSERT INTO invoices(customer, issued_on) VALUES (?, ?)", (customer, issued)).lastrowid
     for key in ids:
+        revision = identifier(revisions.get(str(key), 1))
         if not db.execute("""
             UPDATE time_entries SET invoice_id = ? WHERE id = ? AND invoice_id IS NULL
-                AND customer = ? AND worked_on <= ?
-        """, (invoice, key, customer, issued)).rowcount:
-            raise ValueError("Check the customer, invoice date and whether this time was already billed.")
+                AND customer = ? AND worked_on <= ? AND revision = ?
+        """, (invoice, key, customer, issued, revision)).rowcount:
+            raise ValueError("Refresh and check the customer, invoice date and selected time entries.")
     if invoice_total(db, invoice) != fields.get("expected_cents"):
         raise ValueError("The amount changed. Refresh and review the entries again.")
 
@@ -112,7 +121,11 @@ def pay(db, fields):
     if not invoice or paid_on < invoice[0]:
         raise ValueError("Choose an open invoice and a date on or after it was issued.")
     paid = db.execute("SELECT coalesce(sum(cents),0) FROM payments WHERE invoice_id=?", (key,)).fetchone()[0]
-    if amount > invoice_total(db, key) - paid:
+    balance = invoice_total(db, key) - paid
+    expected = fields.get("expected_balance")
+    if type(expected) is not int or expected != balance:
+        raise ValueError("Refresh and check the current invoice balance before recording a payment.")
+    if amount > balance:
         raise ValueError("The payment exceeds the remaining balance.")
     db.execute("INSERT INTO payments(invoice_id, paid_on, cents) VALUES (?, ?, ?)", (key, paid_on, amount))
 

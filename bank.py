@@ -8,7 +8,7 @@ import sqlite3
 from collections import Counter
 
 import billing
-from expenses import amount_in_cents, record, validate_date
+from expenses import amount_in_cents, check_reviewed_matches, record, validate_date
 from fields import ACCOUNTS, identifier, validate_account
 
 MAX_FILE = 256 * 1024
@@ -191,6 +191,8 @@ def decide(db, fields):
         else:
             ids.append(target)
     elif kind == "create" and line["cents"] < 0:
+        matches = candidates(db, line["id"])["match"]
+        check_reviewed_matches(fields, (item["id"] for item in matches))
         dollars, cents = divmod(-line["cents"], 100)
         expense_id = record(db, {
             "paid_on": line["posted_on"], "amount": f"{dollars}.{cents:02d}",

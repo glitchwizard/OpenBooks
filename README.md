@@ -92,7 +92,7 @@ python3 openbooks.py
 | Personal | `~/.local/share/openbooks/expenses.sqlite3` |
 | Demo | `~/.local/share/openbooks/demo.sqlite3` |
 
-`~` means your home folder. Set `OPENBOOKS_DATA_DIR` before starting the app to choose a different folder. Receipt attachments are stored inside the database. Stop the server and copy the file somewhere private before upgrading. When you start the new version it adds missing tables and keeps existing records.
+`~` means your home folder. Set `OPENBOOKS_DATA_DIR` before starting the app to choose a different folder. Receipt attachments are stored inside the database. Stop the server and copy the file somewhere private before upgrading. When you start the new version it adds missing tables and columns and keeps existing records. Refresh any open tabs after upgrading.
 
 **Keep the server on a trusted computer.** It listens on the local loopback address. There is no sign-in or application-level database encryption. Keep the port private and use fictional records when sharing examples.
 

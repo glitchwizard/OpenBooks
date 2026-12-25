@@ -134,7 +134,8 @@
       group, create];
     const submit = editor("Review receipt", content, "Confirm", fields => ["link", {
       id: r.id, kind: fields.choice === "create" ? "create" : "match",
-      expense_id: Number(fields.choice), category: fields.category
+      ...(fields.choice === "create" ? { category: fields.category, reviewed_matches: r.choices.map(e => e.id) }
+        : { expense_id: Number(fields.choice) })
     }, fields.choice === "create" ? "Expense created" : "Receipt linked"]);
     submit.disabled = true;
     const option = (value, title, hint) => {
@@ -325,7 +326,8 @@
       dateField("Work date", "worked_on", entry.worked_on),
       field("Description", input("description", entry.description, { maxLength: 200 })),
       box("pair", field("Minutes", minutes), field("Hourly rate ($)", rate)), total
-    ], "Save time", f => ["time", { ...f, minutes: Number(f.minutes), id: entry.id }, "Billable time saved"]);
+    ], "Save time", f => ["time", { ...f, minutes: Number(f.minutes), id: entry.id, revision: entry.revision },
+      "Billable time saved"]);
   }
 
   function newInvoice() {
@@ -334,12 +336,12 @@
     const list = box("choices");
     const total = strong("");
     const date = dateField("Invoice date", "issued_on");
-    const selected = new Set();
+    const selected = new Map();
     let cents = 0;
     const submit = editor("Create invoice", [field("Customer", customer), date, note("Select unbilled time"), list,
       total, small("The invoice stays local. No message will be sent.")], "Create invoice",
-      fields => ["issue", { customer: fields.customer, issued_on: fields.issued_on, entries: [...selected],
-        expected_cents: cents }, "Invoice created"]);
+      fields => ["issue", { customer: fields.customer, issued_on: fields.issued_on, entries: [...selected.keys()],
+        revisions: Object.fromEntries(selected), expected_cents: cents }, "Invoice created"]);
     function update() {
       const items = data.unbilled.filter(t => selected.has(t.id));
       cents = tally(items, "cents");
@@ -352,7 +354,7 @@
       list.replaceChildren();
       for (const t of data.unbilled.filter(t => t.customer === customer.value)) {
         const check = h("input", { type: "checkbox" });
-        check.onchange = () => { if (check.checked) selected.add(t.id); else selected.delete(t.id); update(); };
+        check.onchange = () => { if (check.checked) selected.set(t.id, t.revision); else selected.delete(t.id); update(); };
         list.append(h("label", { className: "option" }, check, caption(t.description, timeDetail(t)), price(t.cents)));
       }
       update();
@@ -368,7 +370,8 @@
       caption(inv.customer + " · Invoice #" + inv.id, "Remaining balance " + money(inv.balance)),
       box("pair", field("Amount ($)", amount("amount", decimal(inv.balance))), date),
       note("This applies a payment you already received. Match its deposit separately in Bank review.")
-    ], "Record payment", fields => ["pay", { ...fields, invoice_id: inv.id }, "Payment recorded"]);
+    ], "Record payment", fields => ["pay", { ...fields, invoice_id: inv.id, expected_balance: inv.balance },
+      "Payment recorded"]);
   }
 
   function invoiceDetail(inv) {

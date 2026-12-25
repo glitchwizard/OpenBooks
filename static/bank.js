@@ -125,6 +125,7 @@ async function showReview(row) {
   try {
     const data = await request("/api/bank?id=" + row.id);
     if (active !== row || !$("#review").open) return;
+    row.reviewedMatches = data.match.map(expense => expense.id);
     const count = data.match.length + data.transfer.length + (data.payment?.length || 0);
     if (row.similar || count > 1) {
       $("#warning").hidden = false;
@@ -233,6 +234,7 @@ $("#review-form").onsubmit = event => {
   if (option.value === "create") {
     body.payee = $("#payee").value;
     body.category = $("#category").value;
+    body.reviewed_matches = active.reviewedMatches;
   } else body.target = Number(option.dataset.id);
   save(event.target, "decide", body, { match: "Expense matched", transfer: "Transfer linked",
     create: "Expense created", payment: "Deposit matched" }[body.kind]);

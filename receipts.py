@@ -4,7 +4,7 @@ import base64
 import binascii
 import hashlib
 
-from expenses import amount_in_cents, record, valid_category, validate_date
+from expenses import amount_in_cents, check_reviewed_matches, record, valid_category, validate_date
 from fields import identifier, required_text, validate_account
 
 MAX_BYTES = 5 * 1024 * 1024
@@ -78,14 +78,16 @@ def link(db, fields):
     receipt = db.execute("SELECT * FROM receipts WHERE id = ? AND expense_id IS NULL", (key,)).fetchone()
     if not receipt:
         raise ValueError("Receipt unavailable. Refresh and check its current link.")
+    available = {row[0] for row in db.execute("""
+        SELECT id FROM expenses e WHERE paid_on = ? AND cents = ?
+          AND NOT EXISTS (SELECT 1 FROM receipts WHERE expense_id = e.id)
+    """, (receipt["paid_on"], receipt["cents"]))}
     if fields.get("kind") == "match":
         expense_id = identifier(fields.get("expense_id"))
-        if not db.execute("""
-            SELECT 1 FROM expenses e WHERE id = ? AND paid_on = ? AND cents = ?
-              AND NOT EXISTS (SELECT 1 FROM receipts WHERE expense_id = e.id)
-        """, (expense_id, receipt["paid_on"], receipt["cents"])).fetchone():
+        if expense_id not in available:
             raise ValueError("Choose an available payment with the same date and amount.")
     elif fields.get("kind") == "create":
+        check_reviewed_matches(fields, available)
         whole, part = divmod(receipt["cents"], 100)
         expense_id = record(db, {"payee": receipt["vendor"], "category": fields.get("category"),
                                  "paid_on": receipt["paid_on"], "amount": f"{whole}.{part:02}"})
