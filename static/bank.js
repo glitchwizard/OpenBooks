@@ -25,15 +25,23 @@ function suggestion(row) {
 }
 
 function render() {
-  const pending = lines.filter(line => !line.kind).length;
+  const state = $("#bank-state").value;
+  const filtered = lines.filter(r => {
+    const match = ["match", "transfer", "carry", "payment"].includes(r.kind);
+    return (!$("#bank-account").value || r.account === $("#bank-account").value)
+      && (!$("#bank-start").value || r.posted_on >= $("#bank-start").value)
+      && (!$("#bank-end").value || r.posted_on <= $("#bank-end").value)
+      && (!state || { match, post: r.kind && !match, auto: r.automatic, lock: r.locked }[state]);
+  });
+  const pending = filtered.filter(line => !line.kind).length;
   $("#pending span").textContent = pending;
-  $("#reviewed span").textContent = lines.length - pending;
+  $("#reviewed span").textContent = filtered.length - pending;
   $("#pending").setAttribute("aria-pressed", String(!reviewed));
   $("#reviewed").setAttribute("aria-pressed", String(reviewed));
   $("#details-heading").textContent = reviewed ? "Decision" : "Suggestion";
   const list = $("#lines");
   list.replaceChildren();
-  for (const row of lines) {
+  for (const row of filtered) {
     if (!!row.kind !== reviewed) continue;
     const item = element("li", undefined, "bank-grid");
     const label = element("div", undefined, "transaction");
@@ -41,6 +49,9 @@ function render() {
     icon.setAttribute("aria-hidden", "true");
     const title = element("div");
     title.append(element("strong", row.memo), element("small", dateLabel(row.posted_on)));
+    if (row.bank_text) title.append(element("small", row.bank_text));
+    if (row.automatic || row.proposal || row.kind) title.append(element("small", row.automatic
+      ? "Automatic · " + row.automatic : row.kind ? "Manual" : "Suggested · " + row.proposal + (row.hold ? " · " + row.hold : "")));
     label.append(icon, title);
     const detail = element("span", suggestion(row), "suggestion");
     if (reviewed) detail.classList.add("done");
@@ -60,6 +71,11 @@ function render() {
   }
   $("#no-lines").hidden = !!list.childElementCount;
   $(".column-head").hidden = !list.childElementCount;
+  if (!filtered.length && lines.length) {
+    $("#no-lines h2").textContent = "No rows in this selection";
+    $("#no-lines p").textContent = "Check the account, dates and state. Verify coverage before treating this period as empty.";
+    return;
+  }
   $("#no-lines h2").textContent = reviewed ? "No decisions yet" : lines.length ? "All caught up" : "No transactions yet";
   $("#no-lines p").textContent = reviewed ? "Confirmed matches, transfers and new expenses appear here."
     : lines.length ? "You can undo a decision from Reviewed." : "Import a CSV file for a bank or card account to get started.";
@@ -73,6 +89,18 @@ async function load() {
     const data = await request("/api/bank");
     lines = data.lines;
     accounts = data;
+    const filter = $("#bank-account");
+    const selected = filter.value;
+    filter.replaceChildren(new Option("All accounts", ""), ...[...new Set([...data.accounts, ...lines.map(r => r.account)])]
+      .map(code => new Option(data.labels[code], code, false, code === selected)));
+    for (const field of document.querySelectorAll(".bank-filters input, .bank-filters select")) {
+      field.onchange = () => { if ($("#bank-state").value) reviewed = true; render(); };
+    }
+    $("#feed-status").replaceChildren(...data.feeds.map(f => element("p", "Simulated · " + data.labels[f.account]
+      + (data.watching.includes(f.account) ? "" : " · Paused") + " · Last success " + (f.success ? f.success + " UTC" : "unknown")
+      + (f.start ? " · " + f.start + " to " + f.end : "") + (f.error ? " · Incomplete · " + f.error
+      : f.recovered ? " · Recovered " + f.recovered + " UTC" : "")
+      + f.gaps.map(g => " · Missing " + g.join(" to ")).join(""))));
     $("#account").replaceChildren(new Option("Select an account", ""),
       ...data.accounts.map(code => new Option(data.labels[code], code)));
     $("#demo").hidden = !data.demo;
@@ -155,7 +183,7 @@ async function showReview(row, near = false) {
       : row.cents > 0 ? "Check the source before recording a credit. You can leave it pending."
       : near ? "No nearby match found. Check your records before creating an expense." : "No exact match found. Check for a different payment date before creating an expense.";
     for (const item of data.carry || []) {
-      choice("carry", item.ref, "Clear opening item · " + item.ref, "Already included in the opening balance");
+      choice("carry", item.ref, "Clear opening item · " + item.ref, item.invoice_ref ? "Invoice " + item.invoice_ref + " · Paid " + item.paid_on + " · No new income" : "Already included in the opening balance");
     }
     for (const payment of data.match) {
       choice("match", payment.id, "Match " + payment.payee, dateLabel(payment.paid_on) + " · Expense #" + payment.id + " · " + accounts.labels[payment.category]
@@ -213,7 +241,7 @@ async function save(form, path, body, confirmation) {
     if (path === "import") {
       reviewed = false;
       form.reset();
-      confirmation = result.added + " added for review · " + result.skipped + " already imported";
+      confirmation = result.added + " added · " + result.skipped + " already imported";
     }
     await load();
     notify(confirmation);

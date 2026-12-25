@@ -1,0 +1,227 @@
+import base64
+import sqlite3
+from contextlib import closing
+from copy import deepcopy
+
+import history
+import openbooks
+from test_openbooks import LocalServer
+
+
+DAY = "2024-01-31"
+
+
+def account(key, section, **props):
+    return dict(id="account:" + key, name=key, section=section, active=True) | props
+
+
+def entry(ref, debit, credit, cents, day=DAY, **attrs):
+    return dict(id="entry:" + ref, date=day, description="Example " + ref, kind="purchase", postings=[
+        dict(account="account:" + debit, cents=cents), dict(account="account:" + credit, cents=-cents)]) | attrs
+
+
+def document(key, content, **fields):
+    return dict(id="receipt:" + key, date=DAY, filename="slip.pdf", status="pending",
+                file=base64.b64encode(b"%PDF-" + content).decode()) | fields
+
+
+def invoice(ref, customer, cents, **fields):
+    return dict(id="invoice:" + ref, reference=ref, date=DAY, due="2024-02-08", status="open",
+                customer="customer:" + customer, cents=cents, lines=[dict(id="a", cents=cents)]) | fields
+
+
+def payment(ref, customer, invoice_ref, cents, day=DAY, **fields):
+    return dict(id="payment:" + ref, customer="customer:" + customer, date=day, cents=cents,
+                allocations=[dict(invoice="invoice:" + invoice_ref, cents=cents)]) | fields
+
+
+class HistoryTests(LocalServer):
+    def setUp(self):
+        self.server.db_path = self.server.db_path.with_name(self._testMethodName + ".sqlite3")
+        openbooks.initialize(self.server.db_path)
+
+    def get(self, query=""):
+        return self.api("GET", path="/api/history" + query)
+
+    def post(self, records, path="preview", status=200):
+        return self.api("POST", dict(source="Example", records=records), status=status, path="/api/history/" + path)
+
+    def save(self, records, changed=False):
+        result = self.post(records)
+        self.assertTrue(result["ready"], [item for item in result["items"] if "problem" in item][:6])
+        path = "save?token=" + result["token"]
+        if changed:
+            self.post(records, path, 400)
+            path += "&accept=1"
+        self.post(records, path)
+        return result
+
+    def restore(self):
+        copy = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(copy)) as target:
+            db.backup(target)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+
+    def test_replay_interrupt_rejection_and_stale_preview(self):
+        first = entry("one", "fees", "cash", 1800)
+        second = entry("two", "fees", "cash", 1800)
+        rows = [account("cash", "bank"), account("fees", "expense"), first, second]
+        self.assertEqual(self.post([first])["counts"], {"unlinked": 1})
+        self.assertEqual(self.post([first, first])["counts"], {"duplicate": 1})
+        self.assertFalse(self.post(rows + [dict(id="unsupported:1")])["ready"])
+        self.assertEqual(self.get()["total"], 0)
+        # Fail on the second write, after one record has been inserted.
+        with closing(sqlite3.connect(self.server.db_path)) as db, db:
+            db.execute("""CREATE TRIGGER interruption BEFORE INSERT ON source_revisions WHEN NEW.ref='account:fees'
+                          BEGIN SELECT raise(ABORT,'interrupted'); END""")
+        token = self.post(rows)["token"]
+        self.post(rows, "save?token=" + token, 500)
+        self.assertEqual(self.get()["total"], 0)
+        with closing(sqlite3.connect(self.server.db_path)) as db, db:
+            db.execute("DROP TRIGGER interruption")
+        self.save(rows[:-1])
+        self.post(rows, "save?token=" + token, 400)
+        self.assertEqual(self.save([first, second])["counts"], {"new": 1, "unchanged": 1})
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": 4})
+        self.assertEqual(self.get()["report"]["totals"]["expense"], 3600)
+        self.assertEqual(self.post([entry("one", "fees", "cash", 1200)])["counts"], {"changed": 1})
+        self.assertEqual(len(self.get("?ref=entry:one")["versions"]), 1)
+        self.assertTrue(self.post(rows, "compare")["agrees"])
+        self.assertEqual(self.api("GET", path="/api/books?start=2024-01-01&end=2024-12-31")["entries"], [])
+
+    def test_classification_hierarchy_closed_year_and_refund(self):
+        rows = [account("cash", "bank"), account("work", "income"), account("interest", "other_income"),
+                account("overhead", "expense"), account("other", "other_expense"),
+                account("fee1", "expense", name="Fees", parent="account:overhead"),
+                account("fee2", "other_expense", name="Fees", parent="account:other"),
+                entry("income", "cash", "work", 12000), entry("interest", "cash", "interest", 400),
+                entry("ops", "fee1", "cash", 3000), entry("extra", "fee2", "cash", 500),
+                entry("refund", "cash", "fee1", 600, "2025-01-02", kind="credit")]
+        self.save(rows)
+        misclassified = deepcopy(rows)
+        misclassified[6].update(section="expense", parent="account:overhead")
+        diffs = self.post(misclassified, "compare?end=2024-12-31")["differences"]
+        self.assertEqual({d["field"] for d in diffs}, {"expense", "other_expense", "operating"})
+        self.save([dict(rows[5], name="Fees and supplies"), dict(rows[6], active=False)], changed=True)
+        totals = self.get("?end=2024-12-31")["report"]["totals"]
+        self.assertEqual((totals["expense"], totals["other_expense"], totals["profit"]), (3000, 500, 8900))
+        partial = self.get("?start=2025-01-01&end=2025-01-02")["report"]
+        self.assertEqual(partial["totals"]["expense"], -600)
+        self.assertEqual(next(r for r in partial["accounts"] if r["id"] == "account:cash")["opening"], 8900)
+        self.assertFalse(self.post([dict(rows[6], parent=rows[5]["id"])])["ready"])
+        self.assertFalse(self.post([dict(rows[5], code="Checking")])["ready"])
+        self.assertFalse(self.post([dict(rows[1], code="Interest"), dict(rows[2], code="Interest")])["ready"])
+
+    def test_bank_statement_states_cross_month_and_activity(self):
+        rows = [account("card", "card"), account("bank", "bank"), account("moving", "asset"), account("cost", "expense"),
+                entry("kit", "cost", "card", 8000), entry("credit", "card", "cost", 1500, kind="refund"),
+                entry("repay", "moving", "bank", 5000, kind="transfer", links=["entry:receive"]),
+                entry("receive", "card", "moving", 5000, "2024-02-01", kind="card payment", links=["entry:repay"]),
+                dict(id="bank:one", account="account:card", cents=-8000, date=DAY, entry="entry:kit", status="matched"),
+                dict(id="bank:two", account="account:card", cents=-8000, date=DAY, status="pending"),
+                dict(id="bank:three", account="account:card", cents=-8000, date=DAY, status="excluded"),
+                dict(id="bank:four", account="account:card", cents=1500, date=DAY, entry="entry:credit", status="posted"),
+                dict(id="activity:1", date=DAY, action="match", links=["bank:one"])]
+        close = dict(id="statement:1", account="account:card", start="2024-01-01", date=DAY, opening=0,
+                     closing=-6500, cleared=["bank:one", "bank:four"], outstanding=["bank:two"], status="effective")
+        rows += [close, dict(close, id="statement:2", status="superseded")]
+        self.save(rows)
+        self.assertFalse(self.post([dict(close, id="statement:3")])["ready"])
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": len(rows)})
+        self.restore()
+        self.assertEqual(self.get("?ref=statement:1")["versions"][0]["record"], close)
+        self.assertIn("Unknown actor.", self.get("?ref=activity:1")["warnings"])
+        result = self.get("?type=bank&account=account:card&status=excluded&end=" + DAY)
+        self.assertEqual(result["counts"], dict(excluded=1, pending=1, matched=1, posted=1))
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["report"]["totals"]["liabilities"], 6500)
+        totals = self.get()["report"]["totals"]
+        self.assertEqual((totals["expense"], totals["liabilities"]), (6500, 1500))
+
+    def test_documents_names_links_and_independent_comparison(self):
+        vendor = dict(id="vendor:a", name="Lake")
+        rows = [vendor, account("cash", "bank"), account("cost", "expense"),
+                entry("kit", "cost", "cash", 1900, party="vendor:a"),
+                entry("parts", "cost", "cash", 1900, party="vendor:a"),
+                document("one", b"1", party="vendor:a", status="reviewed", entry="entry:kit", cents=1900),
+                document("two", b"2", status="reviewed", entry="entry:parts"), document("pending", b"p")]
+        self.save(rows)
+        swapped = deepcopy(rows)
+        swapped[5]["entry"], swapped[6]["entry"] = swapped[6]["entry"], swapped[5]["entry"]
+        swapped.extend([entry("debit", "cost", "cash", 1200), entry("credit", "cash", "cost", 1200)])
+        self.assertEqual(self.post(swapped, "compare")["counts"], dict(missing=2, changed=2, unchanged=6))
+        self.save(swapped, changed=True)
+        self.save(swapped)
+        self.restore()
+        self.assertTrue(self.post(swapped, "compare")["agrees"])
+        self.save([dict(vendor, name="Meadow")], changed=True)
+        self.assertEqual(self.get("?q=Lake&type=entry")["total"], 2)
+        self.assertEqual(self.get()["report"]["totals"]["expense"], 3800)
+        missing = dict(swapped[5])
+        del missing["file"]
+        self.assertFalse(self.post([missing])["ready"])
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            for key, content in [("one", b"1"), ("two", b"2")]:
+                version = self.get("?ref=receipt:" + key)["versions"][0]["version"]
+                self.assertEqual(history.download(db, version)[0], b"%PDF-" + content)
+
+    def test_invoice_identity_time_and_later_payment(self):
+        customer = dict(id="customer:one", name="Same")
+        work = dict(id="time:1", status="billed", invoice="invoice:A", customer="customer:one", date=DAY,
+                    minutes=30, rate=6000, cents=3000, description="Build")
+        rows = [customer, dict(customer, id="customer:two"), work, dict(work, id="time:2", minutes=90, cents=9000),
+                dict(id="time:3", customer="customer:one", status="unbilled", minutes=60, rate=6000, cents=6000,
+                     date=DAY, description="Draft"),
+                invoice("A", "one", 12000, status="paid", lines=[dict(id="a", time="time:1", cents=3000),
+                                                                dict(id="b", time="time:2", cents=9000)]),
+                payment("p", "one", "A", 12000), invoice("B", "one", 4500), invoice("C", "two", 4500),
+                payment("q", "one", "B", 1500, "2024-02-01")]
+        self.save(rows)
+        self.save(rows)
+        self.assertEqual(self.get("?type=time&status=unbilled")["items"][0]["cents"], 6000)
+        self.assertEqual(self.get("?type=invoice&q=Same")["total"], 3)
+        self.assertEqual(self.get("?end=" + DAY)["report"]["balances"], {"customer:one": 4500, "customer:two": 4500})
+        self.assertEqual(self.get()["report"]["balances"], {"customer:one": 3000, "customer:two": 4500})
+        self.assertFalse(self.post([dict(rows[-1], customer="customer:two")])["ready"])
+        self.assertFalse(self.post([dict(work, status="unbilled")])["ready"])
+        self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
+        self.assertIn("time:2", self.get("?ref=invoice:A")["related"])
+        for ref, expected in [("time:1", 400), ("time:3", 200), ("time:3", 400)]:
+            version = self.get("?ref=" + ref)["versions"][0]["version"]
+            self.api("POST", dict(ref=ref, version=version), path="/api/history/time", status=expected)
+        self.save(rows)
+        self.assertEqual([w["cents"] for w in self.api("GET", path="/api/invoices")["unbilled"]], [6000])
+        self.assertFalse(self.post([dict(rows[4], invoice="invoice:A", status="billed")])["ready"])
+
+    def test_invoice_collection_deposit_and_activity_chain(self):
+        rows = [account("cash", "bank"), account("work", "income"), account("clearing", "asset"),
+                dict(id="customer:a", name="Studio"),
+                invoice("A", "a", 4000, status="deposited", delivery="unknown", terms="Net 8"),
+                payment("p", "a", "A", 4000, entry="entry:collect", deposit="deposit:d", method="unknown"),
+                entry("collect", "clearing", "work", 4000, kind="payment", party="customer:a"),
+                dict(id="deposit:d", date="2024-02-01", bank="bank:d", status="cleared", cents=4000),
+                entry("settle", "cash", "clearing", 4000, "2024-02-01", kind="deposit"),
+                dict(id="bank:d", date="2024-02-01", account="account:cash", status="matched",
+                     entry="entry:settle", cents=4000),
+                dict(id="activity:1", links=["deposit:d"], date="2024-02-01", time="2024-02-01T11:30:00Z",
+                     actor="System", action="recorded deposit", changes={"status": "cleared"})]
+        self.save(rows)
+        self.assertTrue(self.post(rows, "compare")["agrees"])
+        self.assertIn("payment:p", self.get("?ref=invoice:A")["related"])
+        self.assertIn("deposit:d", self.get("?ref=payment:p")["related"])
+        self.assertEqual(self.get("?start=2024-02-01")["report"]["totals"]["income"], 0)
+        self.assertEqual(self.get("?end=" + DAY)["report"]["totals"]["income"], 4000)
+        self.assertFalse(self.post([dict(rows[7], cents=3900)])["ready"])
+
+    def test_same_total_wrong_customer_and_missing_file(self):
+        rows = [dict(id="customer:a", name="A"), dict(id="customer:b", name="B"),
+                invoice("1", "a", 7500), invoice("2", "b", 2500)]
+        self.save(rows)
+        swapped = rows[:2] + [dict(rows[2], customer="customer:b"), dict(rows[3], customer="customer:a")]
+        result = self.post(swapped, "compare")
+        self.assertFalse(result["agrees"])
+        self.assertEqual(len([d for d in result["differences"] if d["field"].startswith("customer:")]), 2)
+        pending = dict(id="receipt:lost", date=DAY, status="pending", filename="missing.pdf")
+        self.assertIn("Original file unavailable.", self.save([pending])["warnings"]["receipt:lost"])
+        self.assertFalse(self.post(rows + [pending], "compare")["agrees"])

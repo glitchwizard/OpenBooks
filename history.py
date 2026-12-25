@@ -1,0 +1,296 @@
+"""Immutable source revisions in a non-posting library, separate from the cash ledger."""
+
+import base64
+import hashlib
+import json
+from collections import Counter, defaultdict
+from datetime import date
+
+import billing
+import chart
+import receipts
+from expenses import validate_date
+from fields import required_text
+from source_checks import DOCUMENTS, TYPES, check_links, kind, references, require
+
+LIMIT = 16 * 1024 * 1024
+
+
+def initialize(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS source_revisions (
+        version INTEGER PRIMARY KEY, source TEXT NOT NULL, ref TEXT NOT NULL,
+        payload TEXT NOT NULL, content BLOB, recorded TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS restored_work (
+        ref TEXT PRIMARY KEY, version INTEGER UNIQUE REFERENCES source_revisions(version),
+        local_id INTEGER UNIQUE REFERENCES time_entries(id))""")
+    db.execute("CREATE INDEX IF NOT EXISTS revisions_by_ref ON source_revisions(ref,version)")
+    db.execute("""CREATE VIEW IF NOT EXISTS source_latest AS SELECT * FROM source_revisions
+               WHERE version IN (SELECT max(version) FROM source_revisions GROUP BY ref)""")
+
+
+def current(db):
+    return {ref: json.loads(text) for ref, text in db.execute("SELECT ref,payload FROM source_latest")}
+
+
+def identity(db):
+    value = db.execute("SELECT source FROM source_revisions LIMIT 1").fetchone()
+    return value[0] if value else None
+
+
+def prepare(row):
+    entity = kind(row["id"])
+    require("sha256" not in row and "format" not in row, "Reserve sha256 and format for computed file details.")
+    if "file" not in row:
+        return None
+    require(entity in DOCUMENTS and isinstance(row["file"], str), "Check document data.")
+    content = base64.b64decode(row.pop("file"), validate=True)
+    extension = next((ext for sig, ext in receipts.FORMATS.items() if content.startswith(sig)), None)
+    require(extension and len(content) <= receipts.MAX_BYTES, "Supply PDF, JPEG or PNG up to 5 MB.")
+    row.update(sha256=hashlib.sha256(content).hexdigest(), format=extension)
+    return content
+
+
+def validate(records, db, problems):
+    refs, warnings = {}, defaultdict(list)
+    for key, row in records.items():
+        if key in problems:
+            continue
+        try:
+            refs[key] = references(row, warnings[key].append)
+        except ValueError as exc:
+            problems[key] = str(exc)
+    check_links(records, refs, chart.records(db), problems, warnings)
+    return refs, {k: v for k, v in warnings.items() if v}
+
+
+def plan(db, fields, compare=False, save=False, period=None):
+    require(not set(fields) - {"records", "source", "token", "accept_changes"}, "Unexpected package fields.")
+    source = required_text(fields, "source", 120)
+    require(identity(db) in (None, source), "Use a separate company copy for another source.")
+    rows = fields.get("records")
+    require(isinstance(rows, list) and 0 < len(rows) <= 10000, "Supply 1–10,000 records per batch.")
+    before = current(db)
+    changes, files, problems, invalid = {}, {}, {}, []
+    for n, raw in enumerate(rows, 1):
+        try:
+            require(isinstance(raw, dict), "Expected a record.")
+            key = raw.get("id")
+            kind(key)
+        except ValueError as exc:
+            invalid.append(dict(id=f"Row {n}", state="unsupported", problem=str(exc)))
+            continue
+        if key in changes:
+            problems[key] = "Duplicate source identity in this batch."
+            continue
+        row = changes[key] = dict(raw)
+        try:
+            files[key] = prepare(row)
+            if key in before and before[key].get("sha256") and not files[key]:
+                problems[key] = "Original file is missing from the new copy."
+        except ValueError as exc:
+            problems[key] = str(exc)
+    combined = changes if compare else {**before, **changes}
+    _, warnings = validate(combined, db, problems)
+    for key, in db.execute("SELECT ref FROM restored_work"):
+        if key in changes and changes[key] != before[key]:
+            problems[key] = "Work already restored to Invoices. Check the local copy before changing its source."
+    if compare:
+        for key, content in db.execute("SELECT ref, content FROM source_latest"):
+            if before[key].get("sha256") != (hashlib.sha256(content).hexdigest() if content else None):
+                problems[key] = "Stored file differs from its original checksum."
+    report = list(invalid)
+    for key in sorted(set(changes) | set(problems) | (set(before) if compare else set())):
+        old, row = before.get(key), changes.get(key)
+        fields_changed = []
+        if row is None:
+            state = "unexpected" if compare else "affected"
+        elif old is None:
+            state = "missing" if compare else "new"
+        else:
+            fields_changed = sorted(k for k in old.keys() | row.keys()
+                                    if k not in old or k not in row or chart.fingerprint(old[k]) != chart.fingerprint(row[k]))
+            state = "changed" if fields_changed else "unchanged"
+        item = dict(id=key, state=state, fields=fields_changed)
+        if key in problems:
+            issue = problems[key]
+            item["problem"] = issue
+            item["state"] = ("unlinked" if issue.startswith("Unlinked") else
+                             "duplicate" if issue.startswith("Duplicate") else "unsupported")
+        if fields_changed:
+            item["differences"] = [{"field": k, "stored": old.get(k), "incoming": row.get(k)}
+                                   for k in fields_changed if k != "file"]
+        report.append(item)
+    counts = Counter(item["state"] for item in report)
+    latest = db.execute("SELECT max(version) FROM source_revisions").fetchone()[0]
+    token = chart.fingerprint([latest, source, changes, chart.records(db)])
+    clear = not (invalid or problems)
+    if save:
+        require(clear and fields.get("token") == token, "Review the current preview and resolve problems first.")
+        require(not counts["changed"] or fields.get("accept_changes") is True, "Review and accept the changed fields.")
+        for item in report:
+            if item["state"] in ("new", "changed"):
+                key = item["id"]
+                db.execute("INSERT INTO source_revisions(source,ref,payload,content) VALUES (?,?,?,?)",
+                           (source, key, json.dumps(changes[key], sort_keys=True), files[key]))
+    differences = []
+    if compare and clear:
+        period = period or {}
+        start, end = period.get("start", "1000-01-01"), period.get("end", date.today().isoformat())
+        validate_date(start)
+        validate_date(end)
+        require(start <= end, "Check the comparison dates.")
+        stored = controls(reports(before, start, end))
+        expected = controls(reports(changes, start, end))
+        for key in sorted(stored.keys() | expected.keys()):
+            if stored.get(key) != expected.get(key):
+                differences.append(dict(field=key, stored=stored.get(key), expected=expected.get(key)))
+    return dict(items=report, counts=dict(counts), differences=differences,
+                warnings=warnings, token=token, ready=clear and not compare,
+                agrees=compare and clear and not warnings and all(r["state"] == "unchanged" for r in report))
+
+
+def restore_time(db, fields):
+    """Only explicitly selected, verified unbilled work may cross into the invoice editor."""
+    ref = required_text(fields, "ref", 180)
+    require(kind(ref) == "time", "Select an unbilled time record.")
+    source = db.execute("SELECT version,payload FROM source_latest WHERE ref=?", (ref,)).fetchone()
+    require(source and fields.get("version") == source[0], "Refresh and review this time entry.")
+    row = json.loads(source[1])
+    require(row["status"] == "unbilled" and not db.execute(
+        "SELECT 1 FROM restored_work WHERE ref=?", (ref,)).fetchone(), "Time already billed or restored.")
+    require(row["cents"] == (row["minutes"] * row["rate"] + 30) // 60, "Resolve the rounding difference first.")
+    party = json.loads(db.execute("SELECT payload FROM source_latest WHERE ref=?", (row["customer"],)).fetchone()[0])
+    # Keep same-name customers distinct. Reuse the label even after a source rename.
+    label = db.execute("""SELECT t.customer FROM restored_work w JOIN source_revisions r ON r.version=w.version
+                       JOIN time_entries t ON t.id=w.local_id
+                       WHERE json_extract(r.payload,'$.customer')=? ORDER BY w.version LIMIT 1""",
+                       (row["customer"],)).fetchone()
+    dollars, cents = divmod(row["rate"], 100)
+    key = billing.save_time(db, dict(customer=label[0] if label else f'{party["name"]} [{row["customer"]}]',
+                                    description=row["description"], worked_on=row["date"],
+                                    minutes=row["minutes"], rate=f"{dollars}.{cents:02d}"))
+    db.execute("INSERT INTO restored_work VALUES (?,?,?)", (ref, source[0], key))
+
+
+def download(db, version):
+    row = db.execute("SELECT payload,content FROM source_revisions WHERE version=?", (version,)).fetchone()
+    if not row or not row[1]:
+        raise ValueError("Original file unavailable.")
+    details = json.loads(row[0])
+    require(details.get("sha256") == hashlib.sha256(row[1]).hexdigest(), "File verification failed.")
+    return row[1], f"document-{version}." + details["format"]
+
+
+def controls(report):
+    values = dict(report["totals"])
+    values.update(report["balances"])
+    for row in report["accounts"]:
+        for field in ("opening", "debit", "credit", "ending"):
+            values[row["id"] + " · " + field] = row[field]
+    for row in report["aging"]:
+        values[row["id"] + " · " + row["customer"] + " · " + row["group"]] = row["cents"]
+    return values
+
+
+def reports(records, start, end):
+    accounts = {}
+    customer = Counter()
+    sections = Counter(dict.fromkeys(("income", "expense", "other_income", "other_expense"), 0))
+    paid = Counter()
+    aging = []
+    for key, r in records.items():
+        if kind(key) == "account":
+            accounts[key] = dict(id=key, name=r["name"], section=r["section"], opening=0, debit=0,
+                                 credit=0, ending=0, entries=[])
+        elif kind(key) == "payment" and r["date"] <= end:
+            for part in r["allocations"]:
+                paid[part["invoice"]] += part["cents"]
+    for key, r in records.items():
+        if r.get("date", "") > end:
+            continue
+        if kind(key) == "entry":
+            for part in r["postings"]:
+                account = accounts[part["account"]]
+                cents = part["cents"]
+                account["ending"] += cents
+                if r["date"] < start:
+                    account["opening"] += cents
+                else:
+                    account["entries"].append(key)
+                    account["debit" if cents > 0 else "credit"] += abs(cents)
+                    section = account["section"]
+                    if section in ("income", "other_income", "expense", "other_expense"):
+                        sections[section] += cents if section.endswith("expense") else -cents
+        if kind(key) == "invoice" and r["status"] != "void" and r["cents"] != paid[key]:
+            due = r.get("due")
+            days = (date.fromisoformat(end) - date.fromisoformat(due)).days if due else None
+            bucket = "Missing due date" if days is None else next(label for limit, label in [
+                (0, "Current"), (30, "1–30"), (60, "31–60"), (90, "61–90"), (4000000, "Over 90")] if days <= limit)
+            owed = r["cents"] - paid[key]
+            customer[r["customer"]] += owed
+            aging.append(dict(id=key, customer=r["customer"], due=due, group=bucket, cents=owed))
+    for a in accounts.values():
+        sections["debits" if a["ending"] >= 0 else "credits"] += abs(a["ending"])
+        section = a["section"]
+        group = "assets" if section in ("bank", "asset") else "liabilities" if section in ("card", "liability") else "equity"
+        sections[group] += a["ending"] if group == "assets" else -a["ending"]
+    sections["operating"] = sections["income"] - sections["expense"]
+    sections["profit"] = sections["operating"] + sections["other_income"] - sections["other_expense"]
+    return dict(accounts=list(accounts.values()), totals=dict(sections), aging=aging, balances=dict(customer))
+
+
+def listing(db, query):
+    start = query.get("start", "1000-01-01")
+    end = query.get("end", date.today().isoformat())
+    validate_date(start)
+    validate_date(end)
+    require(end >= start, "Select dates in order.")
+    records = current(db)
+    problems = {}
+    refs, warnings = validate(records, db, problems)
+    require(not problems, "Stored history needs review. Compare against an independent source copy.")
+    related = defaultdict(set)
+    for key, targets in refs.items():
+        for ref in targets:
+            related[key].add(ref)
+            related[ref].add(key)
+    selected = query.get("ref")
+    if selected:
+        require(selected in records, "Unknown history item.")
+        versions = [dict(version=v, record=json.loads(payload), recorded=recorded) for v, payload, recorded in
+                    db.execute("""SELECT version,payload,recorded FROM source_revisions
+                                  WHERE ref=? ORDER BY version DESC""", (selected,))]
+        work = db.execute("SELECT local_id FROM restored_work WHERE ref=?", (selected,)).fetchone()
+        return dict(versions=versions, related=sorted(related[selected]), warnings=warnings.get(selected, []),
+                    restored=work[0] if work else None)
+    found, counts = [], Counter()
+    needle = query.get("q", "").casefold()
+    names = {k: v["name"] for k, v in records.items() if kind(k) in ("account", "customer", "vendor", "rule")}
+    aliases = defaultdict(list)
+    if needle:
+        for k, payload in db.execute("SELECT ref,payload FROM source_revisions"):
+            if k in names:
+                aliases[k].append(json.loads(payload)["name"])
+    for key, row in records.items():
+        if query.get("type") and query["type"] != kind(key):
+            continue
+        if "date" in row and not start <= row["date"] <= end:
+            continue
+        if query.get("account") and query["account"] not in refs[key] + [key]:
+            continue
+        if needle and needle not in json.dumps(row, ensure_ascii=False).casefold() and not any(
+                needle in alias.casefold() for r in refs[key] + [key] for alias in aliases.get(r, [])):
+            continue
+        state = row.get("status", "other")
+        counts[str(state)] += 1
+        if query.get("status") and query["status"] != state:
+            continue
+        found.append(dict(id=key, date=row.get("date"), label=row.get("reference") or names.get(key)
+                          or row.get("description") or row.get("filename") or row.get("action") or key,
+                          status=state, party=names.get(str(row.get("customer") or row.get("party"))),
+                          cents=row.get("cents") if type(row.get("cents")) is int else None))
+    found.sort(key=lambda r: (r["date"] or "", r["id"]), reverse=True)
+    offset = max(0, int(query.get("offset", 0)))
+    return dict(source=identity(db), types=TYPES, names=names, counts=dict(counts), total=len(found), warnings=warnings,
+                items=found[offset:offset + 100], report=reports(records, start, end)
+                if records else None)

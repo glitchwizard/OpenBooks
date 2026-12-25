@@ -58,8 +58,8 @@
   }
 
   function accounts() {
-    const table = data.chart.map(r => row(caption(data.labels[r.code], r.code),
-      element("span", r.kind, "badge"), small(r.active ? r.builtin ? "Built in" : "Mapped" : "Inactive")));
+    const table = data.chart.map(r => row(caption(data.labels[r.code], [r.code, r.source_id].filter(Boolean).join(" · ")),
+      element("span", r.section, "badge"), small(r.active ? r.builtin ? "Built in" : "Mapped" : "Inactive")));
     const csv = area("code,name,type,parent,active\nops,Operating,bank,,yes\ncard1,Company card,card,,yes", 5);
     const preview = box("book-preview");
     csv.oninput = () => preview.replaceChildren();
@@ -67,7 +67,7 @@
       const text = csv.value;
       const result = await request("/api/books/preview", "POST", { csv: text });
       if (text !== csv.value) return;
-      preview.replaceChildren(...result.rows.map(r => row(caption(r.name, [r.code, r.kind, r.parent,
+      preview.replaceChildren(...result.rows.map(r => row(caption(r.name, [r.code, r.section, r.source_id, r.parent,
         r.active ? "Active" : "Inactive"].filter(Boolean).join(" · ")), strong(r.action),
         r.duplicate ? small("Possible duplicate · verify code") : null)));
       if (result.errors.length) preview.append(...result.errors.map(t => element("p", t, "panel error")));
@@ -87,7 +87,7 @@
     page.replaceChildren(box("card metrics", metric("Active accounts", data.chart.filter(r => r.active).length),
       metric("Bank and card", data.accounts.length), metric("Missing funding", funding.length)),
       card("Map accounts", box("panel book-inputs", field("Paste comma-separated rows with the header shown", csv),
-        small("Types · bank, card, income, expense, asset, liability, equity. Keep codes stable. Use a parent code only for the same type. Set active to yes or no."),
+        small("Types · bank, card, income, expense, asset, liability, equity. Keep codes stable. Use a parent code only for the same type. Set active to yes or no. Optionally append source_id,section for stable original IDs and reporting. Section is the type, other_income or other_expense."),
         review), preview),
       funding.length ? node("details", "card", node("summary", "", caption("Review funding · " + funding.length,
         "Link a bank entry or assign the original account. Unassigned purchases affect your balances.")), funding) : "",
@@ -150,17 +150,19 @@
   function bringForward() {
     const customer = input(""), ref = input(""), original = input("");
     const issued = input("", "date"), due = input("", "date"), disputed = input("", "checkbox");
-    const history = area("date,amount\n2024-01-20,30.00", 3);
+    const history = area("date,amount,reference\n2024-01-20,30.00,incoming", 3);
+    const income = select(data.income);
+    income.value = "Services";
     const save = button("Bring forward invoice", () => submit("invoice", {
       customer: customer.value, reference: ref.value, issued_on: issued.value, due: due.value,
-      amount: original.value, disputed: disputed.checked, history: history.value.trim()
+      amount: original.value, income: income.value, disputed: disputed.checked, history: history.value.trim()
     }, "Open invoice saved"), "primary");
     return node("details", "card", node("summary", "", caption("Bring forward an open invoice",
       "Recreate a balance without billing old hours or recording income again.")),
-      box("filters", field("Customer", customer), field("Original reference", ref), field("Original amount ($)", original),
+      box("filters", field("Customer", customer), field("Original reference", ref), field("Original amount ($)", original), field("Income account", income),
         field("Issue date", issued), field("Due date, if known", due), field("Disputed", disputed)),
       box("panel book-inputs", field("Payments through the prior close (optional)", history),
-        small("Record later payments in Invoices. Check your figures before saving. References must be unique."), save));
+        small("Use date,amount or add a reference column to link an outstanding opening deposit. Leave the reference blank when uncertain."), save));
   }
 
   function aging() {
@@ -210,12 +212,15 @@
     const f = data.financials;
     const activity = f.rows.filter(r => r.debit || r.credit || r.opening);
     const byType = (...types) => activity.filter(r => types.includes(r.kind));
-    const income = byType("income"), costs = byType("expense");
+    const groups = [["income", "Income"], ["expense", "Operating expenses"], ["operating", "Operating profit"],
+      ["other_income", "Other income"], ["other_expense", "Other expenses"]];
+    const section = key => activity.filter(r => r.section === key);
     const line = r => (r.debit - r.credit) * (r.kind === "income" ? -1 : 1);
     const save = button("Export reports", () => download("cash-basis", [
       ["Cash basis", start, end, "Amounts in dollars · debit positive in trial balance"],
       ["Profit and loss", "Account", "Amount"],
-      ...[...income, ...costs].map(r => [r.kind, data.labels[r.code], line(r) / 100]),
+      ...groups.flatMap(([key, title]) => [...section(key).map(r => [key, data.labels[r.code], line(r) / 100]),
+        [title, "Subtotal", f.sections[key] / 100]]),
       ["Net profit", "", f.profit / 100],
       ["Balance sheet", "Assets", "Liabilities", "Equity", "Prior results", "Current year result"],
       [end, f.assets / 100, f.liabilities / 100, f.equity / 100, f.prior / 100, f.earnings / 100],
@@ -247,7 +252,8 @@
     page.replaceChildren(period(), row(strong("Cash basis · " + start + " through " + end), save),
       data.unassigned.length ? panel("Review missing funding in Accounts before relying on these balances.") : "",
       card("Profit and loss", box("metrics", metric("Income", money(f.income)), metric("Expenses", money(f.expense)),
-        metric("Net profit", money(f.profit))), [...income, ...costs].map(r => accountDetail(r, line(r), r.kind))),
+        metric("Net profit", money(f.profit))), groups.flatMap(([key, title]) =>
+          [row(strong(title), strong(money(f.sections[key]))), ...section(key).map(r => accountDetail(r, line(r), title))])),
       card("Balance sheet · " + end, box("metrics", metric("Assets", money(f.assets)),
         metric("Liabilities", money(f.liabilities)), metric("Equity", money(f.equity))),
         byType("bank", "asset", "card", "liability", "equity").map(position),

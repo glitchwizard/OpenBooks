@@ -165,3 +165,46 @@ OPENBOOKS_DATA_DIR="$trial/rollback" python3 openbooks.py --port 8781
 ```
 
 For a real decision, use a private durable folder and a complete month on identical dates and reporting basis. Keep a variance list with the account or reference, expected amount, actual amount, cause, owner and resolution. Require zero unexplained differences, recoverable originals, all pending items explained and a decision on each connected service. The owner decides whether to switch.
+
+## Preserve original classifications
+
+In **Books → Accounts**, optionally add two columns to the mapping. Keep the source ID stable when an account changes names. The report section normally matches the type. Use `other_income` or `other_expense` to keep these outside operating profit.
+
+```csv
+code,name,type,parent,active,source_id,section
+opsfees,Fees,expense,,yes,45,expense
+otherfees,Fees,expense,,yes,46,other_expense
+```
+
+Parents and children need the same section. Select the original income account on each time invoice or opening invoice. Inspect **Books → Financials** and expand each account to check the underlying entries. Changing a mapping can affect historical presentation. Verify both years and keep the original report. **Activity** records the before and after values.
+
+## Clear a collection across the opening
+
+Suppose a customer paid $60 of a $100 invoice before the opening. The bank posted the $60 the next day. The prior bank statement says $100, the book balance says $160, and the $60 is already recognized. Include the outstanding bank item `Checking,incoming,60` under the opening's `account,reference,amount` header.
+
+In **Books → Aging**, bring forward the invoice and supply the earlier payment using its outstanding reference.
+
+```csv
+date,amount,reference
+2024-01-31,60,incoming
+```
+
+Only link a reference verified against the original payment. The two-column format still works when settlement is unknown. Check the invoice on the bank row before choosing **Clear item**. It should still have $40 due. The deposit adds no income. Recording the remaining $40 later adds $40 of income. Use [History](history.md) for fully settled earlier invoices.
+
+## Simulate a bank update
+
+Use fictional data only. Save this text as `sample-feed.json` outside the checkout.
+
+```json
+{"start":"2024-02-01","end":"2024-02-29","csv":"date,description,amount,id\n2024-02-02,Sample parts,-25,one"}
+```
+
+Start a fresh demo from the project folder with the path to that file.
+
+```sh
+OPENBOOKS_DATA_DIR="$(mktemp -d)" python3 openbooks.py --demo --port 8780 --simulate-feed Checking /path/to/sample-feed.json
+```
+
+Refresh **Bank review** after the first poll. The simulator reads the local file every 30 seconds. It never connects to a bank. Only demo mode accepts the flag. Each snapshot declares an inclusive interval and must supply stable bank IDs. Use `"csv":null` only for a confirmed empty interval.
+
+Move the fictional file aside for one poll and refresh to see the failure. Restore it with a second $25 row using a new ID. Refresh after the next poll. The original row retains its decision, and the second row appears separately. A changed amount under the first ID rejects the batch. Coverage shows the last successful range and gaps between supplied intervals. It cannot establish whether dates outside that range are complete. Provider selection, access, cost and real bank coverage remain open.

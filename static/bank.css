@@ -1,4 +1,9 @@
 .bank-heading, .switcher, .transaction, #summary, .choice { display: flex; align-items: center; }
+.bank-filters { display: flex; align-items: end; flex-wrap: wrap; gap: 14px; padding: 20px 24px 0; }
+.bank-filters label { min-width: 0; flex: 1 1 148px; }
+.bank-filters input, .bank-filters select { width: 100%; min-width: 0; }
+#feed-status p { padding: 14px 24px 0; overflow-wrap: anywhere; }
+.transaction small { display: block; white-space: normal; overflow-wrap: anywhere; }
 .bank-heading { gap: 10px; }
 .lead, p, small { color: #55696e; font-size: 14px; line-height: 1.55; }
 .lead { font-size: 15px; margin: 7px 0 27px; }

@@ -82,6 +82,8 @@ def check_dates(db):
 
 def available(db):
     return [dict(r) for r in db.execute("""
-        SELECT * FROM outstanding o WHERE NOT EXISTS (
+        SELECT o.*, t.reference AS invoice_ref, p.day AS paid_on FROM outstanding o
+        LEFT JOIN earlier_payments p ON p.ref=o.ref LEFT JOIN terms t ON t.invoice=p.invoice
+        WHERE NOT EXISTS (
             SELECT 1 FROM bank_decisions WHERE kind='carry' AND target=o.ref)
-        ORDER BY ref""")]
+        ORDER BY o.ref""")]

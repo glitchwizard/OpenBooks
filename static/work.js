@@ -7,6 +7,8 @@
   const actions = $("#actions");
   let data;
   let revision = 0;
+  let activityQuery = {};
+  const cursors = [];
   let account = "Checking";
   let start = localToday().slice(0, 4) + "-01-01";
   let end = localToday();
@@ -47,7 +49,7 @@
 
   async function load() {
     const current = ++revision;
-    const params = path === "/reports" ? { start, end } : path === "/reconcile" ? { account } : {};
+    const params = path === "/activity" ? activityQuery : path === "/reports" ? { start, end } : path === "/reconcile" ? { account } : {};
     page.setAttribute("aria-busy", "true");
     actions.replaceChildren();
     try {
@@ -55,7 +57,7 @@
       if (current !== revision) return;
       data = fresh;
       $("#demo").hidden = !data.demo;
-      const render = { "/receipts": receipts, "/rules": rules, "/invoices": billing,
+      const render = { "/activity": activity, "/receipts": receipts, "/rules": rules, "/invoices": billing,
         "/reconcile": reconciliation, "/reports": reports }[path];
       render();
     } catch (error) {
@@ -182,14 +184,47 @@
     ], "Save rule", fields => ["save", { ...fields, id: old.id }, "Rule saved"]);
   }
 
+  function orderedForm(old = {}) {
+    const kind = choices("kind", ["income", "transfer", "owner"], old.kind || "income");
+    const target = choices("destination", [], "");
+    const destinations = () => {
+      const options = { income: data.income, transfer: data.accounts, owner: data.equity.filter(v => v !== "Retained earnings") };
+      target.replaceChildren(new Option("Choose…", ""),
+        ...options[kind.value].map(k => new Option(data.labels[k], k, false, k === old.destination)));
+    };
+    kind.onchange = destinations;
+    destinations();
+    const check = (name, checked) => input(name, "yes", { type: "checkbox", checked: !!checked, required: false });
+    editor("Bank rule", [
+      field("Rule name", input("name", old.name)), field("Priority · lowest first",
+        input("priority", old.priority || ((data.ordered.at(-1)?.priority || 0) + 10), { type: "number", min: 1 })),
+      field("Account", choices("account", data.accounts, old.account)),
+      field("Money", choices("direction", ["in", "out"], old.direction || "in")),
+      field("Test", choices("field", ["description", "bank_text"], old.field || "description")),
+      field("Condition", choices("operator", ["contains", "exact"], old.operator || "contains")),
+      field("Text to find", input("pattern", old.pattern)), field("Post as", kind), field("Destination", target),
+      field("Memo", input("memo", old.memo, { required: false })),
+      field("Enabled", check("enabled", old.enabled ?? true)),
+      field("Automatically post eligible new rows", check("auto", old.auto)),
+      note("Only new imports with stable bank IDs qualify. Overlaps and incomplete transfers stay in review.")
+    ], "Save bank rule", f => ["configure", { id: old.id, revision: old.revision, ...f, priority: Number(f.priority),
+      enabled: !!f.enabled, auto: !!f.auto }, "Bank rule saved"]);
+  }
+
   function rules() {
-    $("#intro").textContent = "Suggest a category for a repeated debit. You still decide what gets recorded in Bank review.";
+    $("#intro").textContent = "Rules run in priority order. Category suggestions always need confirmation.";
+    actions.append(action("+ Bank rule", () => orderedForm()));
+    const bankRules = data.ordered.map(r => row(caption(r.priority + " · " + r.name,
+      data.labels[r.account] + " · Money " + r.direction + " · " + r.field.replace("_", " ") + " " + r.operator +
+      " “" + r.pattern + "” → " + r.kind + " · " + data.labels[r.destination] + (r.memo ? " · " + r.memo : "")),
+      badge(!r.enabled ? "Disabled" : r.auto ? "Automatic" : "Suggest"), action("Edit", () => orderedForm(r))));
     actions.append(action("+ New rule", () => ruleForm(), "primary"));
     const rows = data.rules.map(r => row(caption(r.memo, data.labels[r.account] + " · Money out"), badge(data.labels[r.category]),
       action("Edit", () => ruleForm(r)), action("Remove", () => confirmAction("Remove rule?",
         "Stop suggesting " + r.category + " for " + r.memo + ". Existing expenses keep their categories.",
         "Remove", "remove", { id: r.id }, "Rule removed"), "plain")));
-    page.replaceChildren(card("Category suggestions · " + rows.length, rows.length ? rows :
+    page.replaceChildren(card("Bank rules · " + bankRules.length, bankRules.length ? bankRules :
+      empty("Set up income, owner or transfer rules. Bank text requires the bank_text CSV column.")), card("Category suggestions · " + rows.length, rows.length ? rows :
       empty("Create a rule using the description from an imported transaction.")));
   }
 
@@ -275,7 +310,7 @@
     date.oninput = displayEntries;
     opening.oninput = closing.oninput = calculate;
     const panelNote = s => box("panel", small(s.checked == null ? "Statement coverage unverified" :
-      fmt(s.start) + " · Count and totals checked · " + s.checked + " entries"),
+      fmt(s.start) + " · Count and totals checked · " + s.checked + " entries · " + money(s.outflow) + " out · " + money(s.inflow) + " in"),
       s.deferred ? small("Outstanding rows at close · " + s.deferred) : null, s.note ? note(s.note) : null);
     const history = data.history.map(s => {
       const detail = h("details", {}, h("summary", {}, caption(fmt(s.ended_on), s.entries + " entries · Opening " +
@@ -286,7 +321,7 @@
       }
       if (s.id === prior.id) detail.append(box("panel", action("Reopen statement", () =>
         confirmAction("Reopen latest statement?", "Release the cleared entries for " + account + " on " +
-          fmt(s.ended_on) + ". The completed statement will be removed. The bank entries remain available.",
+          fmt(s.ended_on) + ". A read-only copy of the original report will remain. The bank entries remain available.",
           "Reopen", "reopen", { account, id: s.id }, "Statement reopened"))));
       return detail;
     });
@@ -297,8 +332,45 @@
         box("filters", field("Statement start", sourceStart), field("Statement row count", count),
           field(cardAccount ? "Charges ($)" : "Money out ($)", debits), field(cardAccount ? "Payments and credits ($)" : "Money in ($)", credits))),
       card("Entries to check", entries, box("panel between", hint, submit)),
-      card("Completed statements", history.length ? history : empty("No completed statements for " + account + ".")));
+      card("Completed statements", history.length ? history : empty("No completed statements for " + account + ".")),
+      data.retired.length ? card("Previously reopened", data.retired.map(s =>
+        h("details", {}, h("summary", {}, caption(fmt(s.ended_on), "Reopened " + s.reopened + " UTC · Opening " +
+          displayBalance(s.opening)), price(sign * s.closing)), panelNote(s),
+          s.lines.map(r => row(caption(r.memo, fmt(r.posted_on) + " · #" + r.id), price(r.cents)))))) : "");
     displayEntries();
+  }
+
+  function activity() {
+    $("#intro").textContent = "Local changes since activity tracking began. Times are UTC. Open an event to compare its values.";
+    const filters = h("form", { className: "filters card" });
+    const select = (name, values) => h("select", {name}, new Option("All", ""),
+      values.map(v => new Option(v.replaceAll("_", " "), v, false, activityQuery[name] === v)));
+    filters.append(field("Actor", select("actor", data.actors)), field("Record", select("entity", data.entities)),
+      field("Change", select("action", ["insert", "update", "delete"])),
+      field("From", input("from", activityQuery.from, {type:"date", required:false})),
+      field("Through", input("to", activityQuery.to, {type:"date", required:false})),
+      field("Find in details", input("q", activityQuery.q, {required:false, type:"search"})),
+      h("button", {className:"primary"}, "Search"));
+    filters.onsubmit = e => {
+      e.preventDefault();
+      cursors.length = 0;
+      activityQuery = Object.fromEntries(new FormData(filters));
+      load();
+    };
+    const events = data.events.map(e => {
+      const fields = new Set([...Object.keys(e.before_data || {}), ...Object.keys(e.after_data || {})]);
+      return h("details", {}, h("summary", {}, caption(e.entity.replaceAll("_", " ") + " · " + e.action,
+        e.recorded + " · #" + e.id), badge(e.actor)),
+        [...fields].map(k => row(strong(k.replaceAll("_", " ")), String(e.before_data?.[k] ?? "—"),
+          " → ", String(e.after_data?.[k] ?? "—"))));
+    });
+    if (cursors.length) actions.append(action("Newer", () => {
+      activityQuery.before = cursors.pop(); load();
+    }));
+    if (data.more) actions.append(action("Older", () => {
+      cursors.push(activityQuery.before || ""); activityQuery.before = data.events.at(-1).id; load();
+    }));
+    page.replaceChildren(filters, card("Change history", events.length ? events : empty("No matching events.")));
   }
 
   function reports() {
@@ -366,9 +438,9 @@
     const date = dateField("Invoice date", "issued_on");
     const selected = new Map();
     let cents = 0;
-    const submit = editor("Create invoice", [field("Customer", customer), date, field("Due date (optional)", input("due", "", { type: "date", required: false })), note("Select unbilled time"), list,
+    const submit = editor("Create invoice", [field("Customer", customer), date, field("Income account", choices("income", data.income, "Services")), field("Due date (optional)", input("due", "", { type: "date", required: false })), note("Select unbilled time"), list,
       total, small("The invoice stays local. No message will be sent.")], "Create invoice",
-      fields => ["issue", { customer: fields.customer, issued_on: fields.issued_on, due: fields.due, entries: [...selected.keys()],
+      fields => ["issue", { customer: fields.customer, issued_on: fields.issued_on, due: fields.due, income: fields.income, entries: [...selected.keys()],
         revisions: Object.fromEntries(selected), expected_cents: cents }, "Invoice created"]);
     function update() {
       const items = data.unbilled.filter(t => selected.has(t.id));
@@ -408,9 +480,10 @@
       ...inv.entries.map(t => row(caption(t.description, timeDetail(t)), price(t.cents))),
       row(strong("Invoice total"), price(inv.total))
     ];
+    items.push(note("Income · " + data.labels[inv.income || "Services"]));
     if (inv.due) items.push(note("Due " + fmt(inv.due)));
     if (inv.brought) items.push(note("Opening item · " + inv.reference),
-      ...inv.earlier.map(p => row("Prior payment · " + fmt(p.day), price(-p.cents))));
+      ...inv.earlier.map(p => row(caption("Prior payment · " + fmt(p.day), p.ref ? p.ref + (p.line ? " · Deposited " + fmt(p.posted_on) + (p.statement_id ? " · Cleared" : "") : " · Awaiting deposit") : "Settlement unknown"), price(-p.cents))));
     if (inv.voided) {
       editor("Voided invoice #" + inv.id, [...items, note("This invoice is void. No payment is due.")]);
       return;

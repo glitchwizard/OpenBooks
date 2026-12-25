@@ -11,9 +11,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import activity
+import automation
 import bank
 import billing
 import chart
+import feed
+import history
 import ledger
 import opening
 import receipts
@@ -31,16 +35,20 @@ FILES = {
     "/styles.css": ("styles.css", "text/css"),
     "/book.svg": ("book.svg", "image/svg+xml"),
     "/work.css": ("work.css", "text/css"),
+    "/history.js": ("history.js", "text/javascript"),
     "/books.js": ("books.js", "text/javascript"),
     "/work.js": ("work.js", "text/javascript"),
 }
 PAGES = {"/receipts": "Receipts", "/rules": "Rules", "/reconcile": "Reconcile",
-         "/reports": "Reports", "/invoices": "Invoices", "/books": "Books"}
+         "/reports": "Reports", "/invoices": "Invoices", "/books": "Books", "/activity": "Activity",
+         "/history": "History"}
 WRITES = {
+    "/history/time": history.restore_time,
     "/books/invoice": billing.bring_forward,
     "/books/open": opening.apply,
     "/books/chart": chart.apply, "/books/fund": ledger.assign,
     "/receipts/add": receipts.add, "/receipts/link": receipts.link, "/receipts/unlink": receipts.unlink,
+    "/rules/configure": automation.configure,
     "/rules/save": receipts.save_rule, "/rules/remove": receipts.remove_rule,
     "/invoices/time": billing.save_time, "/invoices/issue": billing.issue, "/invoices/void": billing.void,
     "/invoices/pay": billing.pay, "/invoices/remove-payment": billing.remove_payment,
@@ -51,8 +59,8 @@ WRITES = {
 def page(path):
     filename = "work.html" if path in PAGES else FILES[path][0]
     html = (STATIC / filename).read_text(encoding="utf-8")
-    if path == "/books":
-        html = html.replace("/work.js", "/books.js")
+    if path in ("/books", "/history"):
+        html = html.replace("/work.js", path + ".js")
     links = []
     for url, title in PAGES.items():
         current = ' aria-current="page"' if path == url else ""
@@ -83,6 +91,9 @@ def initialize(path, demo=False):
         db.row_factory = sqlite3.Row
         chart.initialize(db)
         bank.initialize(db)
+        automation.initialize(db)
+        feed.initialize(db)
+        history.initialize(db)
         ledger.initialize(db)
         opening.initialize(db)
         receipts.initialize(db)
@@ -104,6 +115,7 @@ def initialize(path, demo=False):
                 from sample import sample_workflows
                 sample_workflows(db, date.today())
         ledger.sync(db, "Opening the existing local books")
+        activity.initialize(db, ("bank_rules", "rule_decisions", "restored_work"))
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("Check the database links before upgrading.")
 
@@ -128,6 +140,22 @@ class Handler(BaseHTTPRequestHandler):
     def workflow_request(self, url):
         path = url.path.removeprefix("/api")
         query = {key: values[0] for key, values in parse_qs(url.query).items()}
+        if self.command == "GET" and path == "/history/file":
+            version = identifier(int(query.get("version", "0")))
+            with closing(sqlite3.connect(self.server.db_path)) as db:
+                content, filename = history.download(db, version)
+            return self.send_data(200, content, "application/octet-stream", filename)
+        if self.command == "POST" and path in ("/history/preview", "/history/compare", "/history/save"):
+            fields = self.read_fields(history.LIMIT)
+            save = path == "/history/save"
+            if "token" in fields or "accept_changes" in fields:
+                raise ValueError("Keep review choices outside the source file.")
+            fields.update(token=query.get("token"), accept_changes=query.get("accept") == "1")
+            with closing(sqlite3.connect(self.server.db_path)) as db, db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN IMMEDIATE" if save else "BEGIN")
+                result = history.plan(db, fields, compare=path == "/history/compare", save=save, period=query)
+            return self.send_data(200, result)
         if self.command == "GET" and path == "/receipts/file":
             key = identifier(int(query.get("id", "0")))
             with closing(sqlite3.connect(self.server.db_path)) as db:
@@ -148,6 +176,11 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("PRAGMA foreign_keys = ON")
                 db.execute("BEGIN IMMEDIATE")
                 WRITES[path](db, fields)
+                if path == "/books/chart" and history.identity(db):
+                    issues = {}
+                    history.validate(history.current(db), db, issues)
+                    if issues:
+                        raise ValueError("Account mapping conflicts with source history. Check IDs and report sections.")
                 opening.check_dates(db)
                 ledger.sync(db, path.strip("/").replace("/", " · "))
             return self.send_data(200, {"saved": True})
@@ -156,7 +189,11 @@ class Handler(BaseHTTPRequestHandler):
         with closing(sqlite3.connect(self.server.db_path)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
-            if path == "/books":
+            if path == "/history":
+                result = history.listing(db, query)
+            elif path == "/activity":
+                result = activity.listing(db, query)
+            elif path == "/books":
                 close = db.execute("SELECT day FROM cutover").fetchone()
                 result = {"cutoff": close[0] if close else None, "carry": opening.available(db),
                           "chart": list(chart.records(db).values()), "unassigned": ledger.unassigned(db),
@@ -171,6 +208,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 result = {"/receipts": receipts.listing, "/rules": receipts.rule_list,
                           "/invoices": billing.listing}[path](db)
+            if path == "/rules":
+                result["ordered"] = automation.rules(db)
             result.update(chart.options(db))
         self.send_data(200, {**result, "demo": self.server.demo})
 
@@ -178,7 +217,16 @@ class Handler(BaseHTTPRequestHandler):
         size = int(self.headers.get("Content-Length", 0))
         if self.headers.get_content_type() != "application/json" or not 0 < size <= limit:
             raise ValueError("Expected a JSON request within the size limit.")
-        fields = json.loads(self.rfile.read(size))
+        def unique(pairs):
+            data = dict(pairs)
+            if len(pairs) != len(data):
+                raise ValueError("Repeated field in request.")
+            return data
+
+        def invalid(value):
+            raise ValueError("Use finite numbers.")
+
+        fields = json.loads(self.rfile.read(size), object_pairs_hook=unique, parse_constant=invalid)
         if not isinstance(fields, dict):
             raise ValueError("Invalid request.")
         return fields
@@ -191,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
                 if key:
                     result = bank.candidates(db, int(key[0]), parse_qs(url.query).get("near") == ["1"])
                 else:
-                    result = {"lines": bank.queue(db), "demo": self.server.demo, **chart.options(db)}
+                    result = {"lines": bank.queue(db), "feeds": feed.status(db), "watching": getattr(self.server, "watching", []), "demo": self.server.demo, **chart.options(db)}
             return self.send_data(200, result)
 
         actions = ("/api/bank/import", "/api/bank/decide", "/api/bank/undo")
@@ -293,7 +341,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--demo", action="store_true", help="Use a separate database with fictional expenses")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--simulate-feed", action="append", nargs=2, default=[], metavar=("ACCOUNT", "FILE"),
+                        help="Poll a fictional local JSON snapshot every 30 seconds in demo mode")
     options = parser.parse_args()
+    if options.simulate_feed and not options.demo:
+        parser.error("Use --demo for simulated connections.")
     if os.name == "posix":
         os.umask(0o077)
     folder = Path(os.environ.get("OPENBOOKS_DATA_DIR", Path.home() / ".local" / "share" / "openbooks"))
@@ -301,6 +353,11 @@ def main():
     with ThreadingHTTPServer(("127.0.0.1", options.port), Handler) as server:
         initialize(path, options.demo)
         server.db_path, server.demo = path, options.demo
+        server.watching = [account for account, _ in options.simulate_feed]
+        for account, file in options.simulate_feed:
+            if not Path(file).is_file():
+                parser.error("Choose a regular simulated snapshot file.")
+            feed.monitor(path, account, Path(file))
         print(f"OpenBooks at http://127.0.0.1:{server.server_port}  •  {path.resolve()}", flush=True)
         try:
             server.serve_forever()

@@ -25,8 +25,14 @@ def initialize(db):
         parent TEXT REFERENCES chart(code) DEFERRABLE INITIALLY DEFERRED,
         active INTEGER NOT NULL, builtin INTEGER NOT NULL
     )""")
-    db.executemany("INSERT OR IGNORE INTO chart VALUES (?,?,?,NULL,1,1)",
-                   [(key, key, kind) for key, kind in SYSTEM.items()])
+    columns = {row[1] for row in db.execute("PRAGMA table_info(chart)")}
+    if "section" not in columns:
+        db.execute("ALTER TABLE chart ADD COLUMN section TEXT")
+        db.execute("ALTER TABLE chart ADD COLUMN source_id TEXT")
+        db.execute("UPDATE chart SET section=kind")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS source_account ON chart(source_id)")
+    db.executemany("INSERT OR IGNORE INTO chart(code,name,kind,parent,active,builtin,section) VALUES (?,?,?,NULL,1,1,?)",
+                   [(key, key, kind, kind) for key, kind in SYSTEM.items()])
 
 
 def codes(db, *kinds):
@@ -86,7 +92,11 @@ def preview(db, fields):
     combined = dict(existing)
     changes = {}
     errors = []
-    for code, name, kind, parent, active in parse(fields.get("csv"), "code,name,type,parent,active"):
+    text = fields.get("csv")
+    header = "code,name,type,parent,active"
+    if isinstance(text, str) and text.lstrip("\ufeff").startswith(header + ","):
+        header += ",source_id,section"
+    for code, name, kind, parent, active, *mapping in parse(text, header):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", code) or not 1 <= len(name) <= 90:
             raise ValueError("Use a short stable code, such as bank2, and a name for each account.")
         if code in changes:
@@ -96,13 +106,26 @@ def preview(db, fields):
         prior = existing.get(code)
         if prior and (prior["builtin"] or prior["kind"] != kind):
             errors.append(f"{code} is reserved or would change account type.")
+        source_id = (prior or {}).get("source_id")
+        section = (prior or {}).get("section", kind)
+        if mapping:
+            ref, section = mapping
+            if not ref or len(ref) > 170 or (source_id and ref != source_id):
+                errors.append(f"{code} needs its original stable source ID.")
+            source_id = ref
+            if section != kind and not (kind in ("income", "expense") and section == "other_" + kind):
+                errors.append(f"Choose a compatible report section for {code}.")
         changes[code] = combined[code] = dict(code=code, name=name, kind=kind, parent=parent or None,
+                                               source_id=source_id, section=section,
                                                active=int(active == "yes"), builtin=0)
+    refs = [r["source_id"] for r in combined.values() if r["source_id"]]
+    if len(refs) != len(set(refs)):
+        errors.append("A source account cannot map to more than one code.")
     for code, row in combined.items():
         seen = {code}
         parent = row["parent"]
         while parent:
-            if parent in seen or parent not in combined or combined[parent]["kind"] != row["kind"]:
+            if parent in seen or parent not in combined or combined[parent]["section"] != row["section"]:
                 errors.append(f"Check the type and parent chain for {code}.")
                 break
             seen.add(parent)
@@ -122,6 +145,9 @@ def apply(db, fields):
     plan = preview(db, fields)
     if plan["errors"] or plan["token"] != fields.get("token"):
         raise ValueError("Review the current mapping and resolve errors first.")
-    db.executemany("""INSERT INTO chart VALUES (:code,:name,:kind,:parent,:active,0)
-        ON CONFLICT(code) DO UPDATE SET name=excluded.name,parent=excluded.parent,active=excluded.active""",
+    db.executemany("""INSERT INTO chart VALUES (:code,:name,:kind,:parent,:active,0,:section,:source_id)
+        ON CONFLICT(code) DO UPDATE SET name=excluded.name,parent=excluded.parent,active=excluded.active,
+        section=excluded.section,source_id=excluded.source_id
+        WHERE name!=excluded.name OR parent IS NOT excluded.parent OR active!=excluded.active
+            OR section!=excluded.section OR source_id IS NOT excluded.source_id""",
                    plan["rows"])

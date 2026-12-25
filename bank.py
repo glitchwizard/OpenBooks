@@ -8,6 +8,7 @@ import sqlite3
 from collections import Counter
 from datetime import date
 
+import automation
 import billing
 from expenses import amount_in_cents, check_reviewed_matches, record, validate_date
 import chart
@@ -57,6 +58,8 @@ def initialize(db):
         db.execute("ALTER TABLE new_lines RENAME TO bank_lines")
         if sequence:
             db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='bank_decisions'", (sequence[0],))
+    if "bank_text" not in {r[1] for r in db.execute("PRAGMA table_info(bank_lines)")}:
+        db.execute("ALTER TABLE bank_lines ADD COLUMN bank_text TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS bank_amount ON bank_lines(posted_on, cents)")
     db.execute("CREATE INDEX IF NOT EXISTS bank_review ON bank_lines(decision_id)")
 
@@ -68,8 +71,8 @@ def parse_csv(content):
     try:
         headers = [name.strip().lower() for name in next(reader, [])]
         required = {"date", "description", "amount"}
-        if len(set(headers)) != len(headers) or set(headers) not in (required, required | {"id"}):
-            raise ValueError("Use date, description, amount and optionally id as the column names.")
+        if len(set(headers)) != len(headers) or set(headers) - {"id", "bank_text"} != required:
+            raise ValueError("Use date, description, amount and optionally id and bank_text as the column names.")
         rows = []
         seen = set()
         for fields in reader:
@@ -93,7 +96,10 @@ def parse_csv(content):
                 cents = amount_in_cents(amount[1:] if amount.startswith(("-", "+")) else amount)
             except ValueError as exc:
                 raise ValueError(f"Check the date or amount on line {reader.line_num}.") from exc
-            rows.append((row["date"], row["description"], -cents if amount.startswith("-") else cents, ref))
+            raw = row.get("bank_text") or None
+            if raw and len(raw) > 500:
+                raise ValueError(f"Use up to 500 characters of bank text on line {reader.line_num}.")
+            rows.append((row["date"], row["description"], -cents if amount.startswith("-") else cents, ref, raw))
     except csv.Error as exc:
         raise ValueError(f"Check CSV formatting near line {reader.line_num}.") from exc
     if not rows:
@@ -103,24 +109,29 @@ def parse_csv(content):
 
 def import_csv(db, account, content):
     chart.check(db, account, "bank", "card")
-    rows = sorted(parse_csv(content))
+    rows = sorted(parse_csv(content), key=lambda r: (*r[:4], r[4] or ""))
     # Without stable IDs, recognize a whole repeated batch, including multiplicities.
     # A subset or overlapping batch stays reviewable rather than losing a real payment.
-    batch = hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+    identity = rows if any(r[4] for r in rows) else [r[:4] for r in rows]
+    batch = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    first = db.execute("SELECT coalesce(max(id),0)+1 FROM bank_lines").fetchone()[0]
     added = 0
-    for index, (day, memo, cents, ref) in enumerate(rows):
+    for index, (day, memo, cents, ref, raw) in enumerate(rows):
         key = "id:" + ref if ref else f"batch:{batch}:{index}"
         prior = db.execute("""
-            SELECT posted_on, memo, cents FROM bank_lines WHERE account = ? AND source_key = ?
+            SELECT posted_on, memo, cents, bank_text FROM bank_lines WHERE account = ? AND source_key = ?
         """, (account, key)).fetchone()
         if prior is not None:
-            if tuple(prior) != (day, memo, cents):
+            if tuple(prior) != (day, memo, cents, raw):
                 raise ValueError("An existing transaction id has different details. Check the file and account.")
             continue
         db.execute("""
-            INSERT INTO bank_lines(account, source_key, posted_on, memo, cents) VALUES (?, ?, ?, ?, ?)
-        """, (account, key, day, memo, cents))
+            INSERT INTO bank_lines(account, source_key, posted_on, memo, cents, bank_text) VALUES (?, ?, ?, ?, ?, ?)
+        """, (account, key, day, memo, cents, raw))
         added += 1
+    if added:
+        db.row_factory = sqlite3.Row
+        automation.process(db, first)
     return {"added": added, "skipped": len(rows) - added}
 
 
@@ -128,7 +139,7 @@ def queue(db):
     """One row per account entry, with both sides of a transfer sharing a decision."""
     db.row_factory = sqlite3.Row
     lines = [dict(row) for row in db.execute("""
-        SELECT l.id, l.account, l.posted_on, l.memo, l.cents, l.decision_id,
+        SELECT l.id, l.account, l.posted_on, l.memo, l.bank_text, l.source_key, l.cents, l.decision_id,
                CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
                d.target, dep.id AS deposit_id, p.invoice_id, e.payee, e.category, other.account AS paired_account,
                coalesce(c.statement_id, oc.statement_id) AS locked
@@ -163,6 +174,7 @@ def queue(db):
             line["matches"] += deposits[day, cents]
         if cents < 0:
             line["suggested"] = rules.get((account, line["memo"].casefold()))
+    automation.explain(db, lines)
     return lines
 
 
@@ -231,6 +243,7 @@ def decide(db, fields):
         if not any(item["id"] == target for item in candidates(db, line["id"], near).get(kind, [])):
             raise ValueError("That match is unavailable. Refresh and check the date, amount and account.")
         if kind == "payment":
+            db.execute("UPDATE arrivals SET blocked='Previously reviewed' WHERE line=?", (line["id"],))
             db.execute("INSERT INTO deposit_links(payment_id, line_id) VALUES (?, ?)", (target, line["id"]))
             return
         if kind == "match":
@@ -272,6 +285,8 @@ def undo(db, key):
         "SELECT 1 FROM receipts WHERE expense_id = ?", (decision[1],)
     ).fetchone():
         raise ValueError("Unlink the receipt before removing the expense.")
+    db.execute("""UPDATE arrivals SET blocked='Previously reviewed' WHERE line IN
+                  (SELECT id FROM bank_lines WHERE decision_id=?)""", (key,))
     db.execute("UPDATE bank_lines SET decision_id = NULL WHERE decision_id = ?", (key,))
     db.execute("DELETE FROM bank_decisions WHERE id = ?", (key,))
     if decision[0] == "create":

@@ -1,0 +1,304 @@
+"""Validation for the non-posting history library. Identities are never inferred from labels."""
+
+from collections import Counter
+from datetime import datetime
+
+from expenses import validate_date
+from fields import required_text
+
+TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "attachment", "rule",
+         "time", "invoice", "payment", "deposit", "statement", "activity")
+SECTIONS = ("bank", "card", "income", "expense", "other_income", "other_expense", "asset", "liability", "equity")
+DOCUMENTS = ("receipt", "attachment")
+
+
+def kind(key):
+    if not isinstance(key, str) or not key.isprintable() or len(key) > 180:
+        raise ValueError("Use a stable type:id reference.")
+    entity, _, ref = key.partition(":")
+    if entity not in TYPES or not ref or ref != ref.strip():
+        raise ValueError("Unsupported record or missing source identifier.")
+    return entity
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def amount(n, signed=False):
+    require(type(n) is int and abs(n) <= 99_999_999_999 and (signed or n > 0), "Check integer cents.")
+    return n
+
+
+def lines(row, key):
+    result = row.get(key)
+    require(isinstance(result, list) and result and all(isinstance(x, dict) for x in result),
+            "Supply " + key + " with their original references.")
+    return result
+
+
+def references(row, warning):
+    """Return typed source links. Validate shape before checking relationships."""
+    entity = kind(row.get("id"))
+    refs = set()
+    if "status" in row:
+        required_text(row, "status", 100)
+
+    def link(key, *allowed):
+        require(not allowed or kind(key) in allowed, "Unexpected reference type.")
+        kind(key)
+        refs.add(key)
+        return key
+
+    def status(*options):
+        require(row.get("status") in options, "Expected status " + " / ".join(options))
+        return row["status"]
+
+    def many(field):
+        keys = row.get(field, [])
+        require(isinstance(keys, list), "Check " + field + " references.")
+        for key in keys:
+            link(key)
+        require(len(set(keys)) == len(keys), "Repeated reference in " + field)
+        return keys
+
+    many("links")
+    if entity not in ("account", "vendor", "customer", "rule") or "date" in row:
+        validate_date(row.get("date"))
+    if entity in ("account", "vendor", "customer", "rule"):
+        required_text(row, "name", 240)
+    if entity == "account":
+        require(row.get("section") in SECTIONS, "Unsupported account section.")
+        require(type(row.get("active")) is bool, "Preserve active status.")
+        if row.get("parent") is not None:
+            link(row["parent"], "account")
+        if "code" in row:
+            required_text(row, "code", 80)
+    elif entity == "entry":
+        required_text(row, "description", 500)
+        required_text(row, "kind", 80)
+        if row.get("party") is not None:
+            link(row["party"], "customer", "vendor")
+        postings = lines(row, "postings")
+        for p in postings:
+            link(p.get("account"), "account")
+            require(amount(p.get("cents"), True), "Empty posting.")
+        require(not sum(p["cents"] for p in postings) and len({p["account"] for p in postings}) >= 2,
+                "Check the register entry. Debits must equal credits across accounts.")
+    elif entity == "bank":
+        link(row.get("account"), "account")
+        require(amount(row.get("cents"), True), "Bank amount is zero.")
+        if status("pending", "matched", "posted", "excluded") in ("matched", "posted"):
+            link(row.get("entry"), "entry")
+        else:
+            require("entry" not in row, "Pending and excluded bank rows cannot post.")
+        if row.get("rule"):
+            link(row["rule"], "rule")
+    elif entity == "rule":
+        link(row.get("account"), "account")
+        link(row.get("destination"), "account")
+        if (row.get("field") not in ("description", "bank_text") or row.get("operator") not in ("contains", "exact")
+                or row.get("direction") not in ("in", "out") or row.get("kind") not in ("owner", "income", "transfer")
+                or type(row.get("priority")) is not int or type(row.get("auto")) is not bool
+                or type(row.get("enabled")) is not bool or not row.get("pattern") or "conditions" in row):
+            warning("Unsupported rule. Preserved for review only.")
+    elif entity in DOCUMENTS:
+        required_text(row, "filename", 255)
+        if entity == "receipt":
+            if status("pending", "reviewed") == "reviewed":
+                link(row.get("entry"), "entry")
+            else:
+                require("entry" not in row, "Pending receipt cannot have a confirmed purchase.")
+            if row.get("party"):
+                link(row["party"], "vendor")
+            if "cents" in row:
+                amount(row["cents"])
+        elif not row.get("links"):
+            warning("Attachment has no recorded link.")
+        if not row.get("sha256"):
+            warning("Original file unavailable.")
+    elif entity == "time":
+        link(row.get("customer"), "customer")
+        required_text(row, "description", 500)
+        minutes = row.get("minutes")
+        require(type(minutes) is int and 0 < minutes <= 1440, "Check minutes.")
+        if (minutes * amount(row.get("rate")) + 30) // 60 != amount(row.get("cents")):
+            warning("Duration and hourly rate differ from the line amount after rounding.")
+        if status("billed", "unbilled") == "billed":
+            link(row.get("invoice"), "invoice")
+        else:
+            require("invoice" not in row, "Unbilled time cannot be allocated.")
+    elif entity == "invoice":
+        link(row.get("customer"), "customer")
+        required_text(row, "reference", 160)
+        status("open", "partial", "paid", "deposited", "overdue", "void", "disputed")
+        if row.get("due") is not None:
+            validate_date(row["due"])
+            require(row["due"] >= row["date"], "Due date precedes issue.")
+        else:
+            warning("Due date unknown.")
+        items = lines(row, "lines")
+        seen = set()
+        for item in items:
+            name = required_text(item, "id", 180)
+            require(name not in seen, "Duplicate invoice line.")
+            seen.add(name)
+            if "time" in item:
+                link(item["time"], "time")
+            if "income" in item:
+                link(item["income"], "account")
+        require(sum(amount(i.get("cents"), True) for i in items) == amount(row.get("cents")),
+                "Invoice total differs from the lines.")
+    elif entity == "payment":
+        link(row.get("customer"), "customer")
+        parts = lines(row, "allocations")
+        for p in parts:
+            link(p.get("invoice"), "invoice")
+        require(sum(amount(p.get("cents")) for p in parts) == amount(row.get("cents")), "Check payment allocations.")
+        require(len({p["invoice"] for p in parts}) == len(parts), "Repeated invoice allocation.")
+        if row.get("deposit"):
+            link(row["deposit"], "deposit")
+        else:
+            warning("Deposit not established.")
+        if row.get("entry"):
+            link(row["entry"], "entry")
+        else:
+            warning("Collection posting unknown.")
+    elif entity == "deposit":
+        amount(row.get("cents"))
+        status("pending", "deposited", "cleared", "unknown")
+        if row.get("bank"):
+            link(row["bank"], "bank")
+        else:
+            warning("Bank posting unavailable.")
+    elif entity == "statement":
+        link(row.get("account"), "account")
+        validate_date(row.get("start"))
+        require(row["start"] <= row["date"], "Statement dates out of order.")
+        amount(row.get("opening"), True)
+        amount(row.get("closing"), True)
+        status("effective", "superseded", "unavailable")
+        for ref in many("cleared") + many("outstanding"):
+            link(ref, "bank")
+        if "cleared" not in row or "outstanding" not in row or row["status"] == "unavailable":
+            warning("Statement detail incomplete.")
+    elif entity == "activity":
+        required_text(row, "action", 200)
+        if not row.get("actor"):
+            warning("Unknown actor.")
+        if row.get("time"):
+            stamp = datetime.fromisoformat(required_text(row, "time", 80).replace("Z", "+00:00"))
+            require(stamp.date().isoformat() == row["date"], "Check event date.")
+        else:
+            warning("Event time unknown.")
+        if not row.get("links"):
+            warning("Event references unknown.")
+    return sorted(refs)
+
+
+def check_links(records, refs, chart, problems, warnings):
+    used, mapped, effective, cleared, settled = {}, {}, {}, {}, {}
+    paid, deposited, payments = Counter(), Counter(), Counter()
+    for key, row in records.items():
+        if key in problems:
+            continue
+        missing = [ref for ref in refs[key] if ref not in records or ref in problems]
+        if missing:
+            problems[key] = "Unlinked · " + ", ".join(missing)
+            continue
+        entity = kind(key)
+
+        def unique(index, ref):
+            if ref in index:
+                raise ValueError("Ambiguous reference also used by " + index[ref])
+            index[ref] = key
+
+        try:
+            if entity == "account":
+                current = row
+                seen = {key}
+                while current.get("parent"):
+                    parent = current["parent"]
+                    require(parent not in seen, "Circular account hierarchy.")
+                    current = records[parent]
+                    require(current["section"] == row["section"], "Inconsistent parent classification.")
+                    seen.add(parent)
+                if "code" in row:
+                    code = row["code"]
+                    unique(mapped, code)
+                    require(code in chart and chart[code]["section"] == row["section"]
+                            and chart[code]["source_id"] in (None, key.partition(":")[2]),
+                            "Unmapped or incompatible local account.")
+            elif entity == "bank":
+                require(records[row["account"]]["section"] in ("bank", "card"), "Check bank account.")
+                if "entry" in row:
+                    unique(settled, (row["entry"], row["account"]))
+                    total = sum(p["cents"] for p in records[row["entry"]]["postings"] if p["account"] == row["account"])
+                    require(total == row["cents"], "Bank amount differs from the linked account posting.")
+            elif entity == "receipt" and row.get("entry"):
+                purchase = records[row["entry"]]
+                if row.get("party") and purchase.get("party") != row["party"]:
+                    raise ValueError("Check the vendor on the linked purchase.")
+                total = sum(p["cents"] for p in purchase["postings"]
+                            if records[p["account"]]["section"] in ("expense", "other_expense"))
+                if "cents" in row and total != row["cents"]:
+                    warnings[key].append("Review receipt and purchase amounts.")
+            elif entity == "invoice":
+                for item in row["lines"]:
+                    if "income" in item:
+                        require(records[item["income"]]["section"] in ("income", "other_income"), "Check income account.")
+                    if "time" in item:
+                        unique(used, item["time"])
+                        work = records[item["time"]]
+                        require(work.get("invoice") == key and work["customer"] == row["customer"]
+                                and work["date"] <= row["date"], "Check billed work, date and customer.")
+                        require(item["cents"] == work["cents"], "Time and invoice amounts differ.")
+            elif entity == "payment":
+                for p in row["allocations"]:
+                    invoice = records[p["invoice"]]
+                    require(invoice["customer"] == row["customer"] and invoice["date"] <= row["date"]
+                            and invoice["status"] != "void", "Check invoice customer, status and date.")
+                    paid[p["invoice"]] += p["cents"]
+                if row.get("deposit"):
+                    require(records[row["deposit"]]["date"] >= row["date"], "Deposit precedes payment.")
+                    deposited[row["deposit"]] += row["cents"]
+                    payments[row["deposit"]] += 1
+                if row.get("entry"):
+                    event = records[row["entry"]]
+                    unique(settled, ("collection", row["entry"]))
+                    require(event["date"] == row["date"] and event.get("party") == row["customer"],
+                            "Check collection posting date and customer.")
+                    income = sum(-p["cents"] for p in event["postings"]
+                                 if records[p["account"]]["section"] in ("income", "other_income"))
+                    require(income == row["cents"], "Check income against payment.")
+            elif entity == "deposit" and row.get("bank"):
+                bank = records[row["bank"]]
+                unique(settled, ("deposit", row["bank"]))
+                require(row["cents"] == bank["cents"], "Check deposit amount.")
+            elif entity == "statement":
+                if row["status"] == "effective":
+                    unique(effective, (row["account"], row["date"]))
+                    for ref in row.get("cleared", []):
+                        unique(cleared, ref)
+                require(not set(row.get("cleared", [])) & set(row.get("outstanding", [])), "Check outstanding list.")
+                for ref in row.get("cleared", []) + row.get("outstanding", []):
+                    require(records[ref]["account"] == row["account"] and records[ref]["date"] <= row["date"],
+                            "Check statement references.")
+                if "cleared" in row:
+                    require(row["opening"] + sum(records[k]["cents"] for k in row["cleared"]) == row["closing"],
+                            "Statement does not balance.")
+        except (KeyError, TypeError, ValueError) as exc:
+            problems[key] = str(exc) if isinstance(exc, ValueError) else "Check referenced record."
+    for key, row in records.items():
+        if key in problems:
+            continue
+        if kind(key) == "time" and row["status"] == "billed" and key not in used:
+            problems[key] = "Unlinked · missing billed invoice line."
+        if kind(key) == "invoice":
+            if paid[key] > row["cents"]:
+                problems[key] = "Payment exceeds invoice."
+            if row["status"] != "void" and (row["status"] in ("paid", "deposited")) != (paid[key] == row["cents"]):
+                warnings[key].append("Invoice status and available payments disagree.")
+        if kind(key) == "deposit" and (deposited[key] != row["cents"] or payments[key] != 1):
+            warnings[key].append("Unresolved deposit. Check grouped payments and fees.")

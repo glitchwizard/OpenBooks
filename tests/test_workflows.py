@@ -29,6 +29,27 @@ class WorkflowTests(LocalServer):
         self.post("invoices/time", customer="Studio", worked_on=DAY, minutes=120, rate="60", description="Design")
         self.post("invoices/issue", customer="Studio", issued_on=DAY, entries=[1], expected_cents=12000)
 
+    def test_invoice_due_date_and_aging(self):
+        for day, minutes in enumerate((30, 90, 60), 1):
+            self.post("invoices/time", customer="Studio", worked_on=f"2024-02-0{day}",
+                      minutes=minutes, rate="60", description=f"Task {day}")
+        fields = dict(customer="Studio", issued_on="2024-02-04", entries=[1, 2], expected_cents=12000)
+        self.post("invoices/issue", 400, due="2024-02-03", **fields)
+        self.assertEqual(self.get("invoices")["invoices"], [])
+        self.assertEqual(len(self.get("invoices")["unbilled"]), 3)
+        self.post("invoices/issue", due="2024-02-08", **fields)
+        data = self.get("invoices")
+        invoice, = data["invoices"]
+        self.assertEqual((invoice["total"], invoice["due"]), (12000, "2024-02-08"))
+        self.assertEqual({e["id"] for e in invoice["entries"]}, {1, 2})
+        self.assertEqual([e["cents"] for e in data["unbilled"]], [6000])
+        for day, group in ((7, "Current"), (8, "Current"), (9, "1–30")):
+            row, = self.get(f"books?start=2024-02-01&end=2024-02-0{day}")["aging"]
+            self.assertEqual((row["group"], row["cents"]), (group, 12000))
+        self.post("invoices/issue", customer="Studio", issued_on=DAY, entries=[3], expected_cents=6000)
+        self.assertIn("Missing due date", [r["group"] for r in
+                      self.get("books?start=2024-02-01&end=" + DAY)["aging"]])
+
     def test_receipt_bank_and_manual_expense_count_once(self):
         self.api("POST", expense(amount="25"), status=201)
         self.upload(f"{DAY},Card purchase,-25")

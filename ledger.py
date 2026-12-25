@@ -45,11 +45,12 @@ def events(db):
         LEFT JOIN bank_lines b ON b.decision_id=d.id LEFT JOIN funding f ON f.expense=e.id
     """):
         yield f"Expense {key}", day, payee, {category: cents, account: -cents}
-    for key, day, cents, invoice, customer in db.execute("""
-        SELECT p.id,p.paid_on,p.cents,i.id,i.customer FROM payments p JOIN invoices i ON i.id=p.invoice_id
+    for key, day, cents, invoice, customer, income in db.execute("""
+        SELECT p.id,p.paid_on,p.cents,i.id,i.customer,coalesce(a.account,'Services')
+        FROM payments p JOIN invoices i ON i.id=p.invoice_id LEFT JOIN invoice_income a ON a.invoice=i.id
     """):
         yield f"Payment {key}", day, f"Invoice {invoice} · {customer}", {
-            "Undeposited payments": cents, "Services": -cents}
+            "Undeposited payments": cents, income: -cents}
     for key, day, account, cents, memo, kind, target, payment in db.execute("""
         SELECT b.id,b.posted_on,b.account,b.cents,b.memo,d.kind,d.target,p.payment_id
         FROM bank_lines b LEFT JOIN bank_decisions d ON d.id=b.decision_id
@@ -165,8 +166,12 @@ def balances(db, start, end):
         totals["credits"] += max(0, -row["ending"])
         if row["kind"] in ("income", "expense"):
             totals["period_" + row["kind"]] += row["debit"] - row["credit"]
+            totals["section_" + row["section"]] += ((row["debit"] - row["credit"])
+                                                   * (-1 if row["kind"] == "income" else 1))
+    sections = {s: totals["section_" + s] for s in ("income", "expense", "other_income", "other_expense")}
+    sections["operating"] = sections["income"] - sections["expense"]
     income, expense = -totals["period_income"], totals["period_expense"]
-    return dict(rows=list(rows.values()), income=income, expense=expense, profit=income - expense,
+    return dict(rows=list(rows.values()), sections=sections, income=income, expense=expense, profit=income - expense,
                 assets=totals["bank"] + totals["asset"], liabilities=-totals["card"] - totals["liability"],
                 equity=-totals["equity"] + current + prior, earnings=current, prior=prior,
                 debits=totals["debits"], credits=totals["credits"])
