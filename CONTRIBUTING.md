@@ -40,11 +40,13 @@ Open [the demo](http://127.0.0.1:8766) and check for **Sample data**. The tests 
 
 | File | Responsibility |
 | --- | --- |
-| [openbooks.py](openbooks.py) | Local server, input validation, SQLite storage and monthly totals in integer cents |
-| [sample.py](sample.py) | Fictional expenses for the demo |
+| [openbooks.py](openbooks.py) and [expenses.py](expenses.py) | Local server, expense validation, SQLite storage and monthly totals in integer cents |
+| [bank.py](bank.py) | Bank file validation, match candidates and reversible review decisions |
+| [sample.py](sample.py) | Fictional expenses and bank entries for the demo |
 | [static/index.html](static/index.html) and [static/styles.css](static/styles.css) | Page structure, forms and layout |
-| [static/app.js](static/app.js) | Month selection, category totals, charts and saving changes |
-| [tests/test_openbooks.py](tests/test_openbooks.py) | Storage, validation and local server tests |
+| [static/app.js](static/app.js) | Month selection, category totals, charts, shared browser requests and formatting |
+| [static/bank.html](static/bank.html), [static/bank.css](static/bank.css) and [static/bank.js](static/bank.js) | Import and bank review screens |
+| [tests/test_openbooks.py](tests/test_openbooks.py) | Storage, validation, bank review and local server tests |
 
 ## Send a pull request
 

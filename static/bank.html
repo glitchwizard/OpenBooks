@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Bank review · OpenBooks</title>
+  <link rel="icon" href="/book.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/bank.css">
+  <script defer src="/app.js"></script>
+  <script defer src="/bank.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap topbar">
+      <div class="brand"><img src="/book.svg" alt="" width="36" height="36">OpenBooks</div>
+      <nav aria-label="Main">
+        <a href="/">Expenses</a>
+        <a href="/bank" aria-current="page">Bank review</a>
+      </nav>
+      <div class="storage">
+        <span id="demo" hidden>Sample data</span>
+        <span class="local"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 13 3.9 5a2 2 0 0 1 2-1.5h12a2 2 0 0 1 2 1.5L22 13v5a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z M2 13h20M6 16h.1M10 16h.1"/></svg>Stored locally</span>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="bank-heading">
+      <h1>Bank review</h1>
+      <button class="primary" id="import" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"/></svg>
+        Import CSV
+      </button>
+    </div>
+    <p class="lead">Review transactions from both accounts. Only creating a new expense changes your spending.</p>
+    <noscript>Enable JavaScript to review transactions.</noscript>
+    <div id="load-error" role="alert" hidden>
+      Could not load bank transactions. <button class="secondary" id="retry">Retry</button>
+    </div>
+    <section id="bank-list" class="card" aria-label="Bank transactions" hidden>
+      <div class="switcher" role="group" aria-label="Review status">
+        <button id="pending" aria-pressed="true">For review <span></span></button>
+        <button id="reviewed" aria-pressed="false">Reviewed <span></span></button>
+      </div>
+      <div class="bank-grid column-head" aria-hidden="true">
+        <span>Transaction</span><span>Account</span><span id="details-heading">Suggestion</span><span>Amount</span><span></span>
+      </div>
+      <ul id="lines"></ul>
+      <div id="no-lines" hidden><h2></h2><p></p></div>
+    </section>
+  </main>
+
+  <dialog id="importer" aria-labelledby="import-title">
+    <form id="import-form" autocomplete="off">
+      <h2 id="import-title">Import bank transactions</h2>
+      <label>Account
+        <select id="account" required>
+          <option value="">Select an account</option><option>Checking</option><option>Savings</option>
+        </select>
+      </label>
+      <label>Choose a CSV file
+        <input type="file" id="file" accept=".csv,text/csv">
+      </label>
+      <label>Review or paste CSV data
+        <textarea id="csv" required spellcheck="false" rows="5" placeholder="date,description,amount,id&#10;2026-05-01,Studio rent,-1200.00,a1&#10;2026-05-02,Transfer,500.00,a2"></textarea>
+      </label>
+      <p>Use YYYY-MM-DD dates and signed dollar amounts. Money out is negative. The id column is optional. Use bank IDs to recognize rows across overlapping files.</p>
+      <p>Up to 1,000 rows or 256 KB per file. Imported rows stay on this computer and wait for review.</p>
+      <p class="error" role="alert" hidden></p>
+      <footer>
+        <button type="button" class="secondary cancel">Cancel</button>
+        <button class="primary" id="submit-import">Import for review</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="review" aria-labelledby="review-title">
+    <form id="review-form" autocomplete="off">
+      <h2 id="review-title">Review transaction</h2>
+      <div id="summary"></div>
+      <p id="warning" hidden></p>
+      <p id="reason"></p>
+      <div id="choices"></div>
+      <div id="create-fields" hidden>
+        <label>Payee<input id="payee" maxlength="100" required></label>
+        <label>Category<select id="category" required><option value="">Select a category</option></select></label>
+      </div>
+      <p class="error" role="alert" hidden></p>
+      <footer>
+        <button type="button" class="secondary cancel">Leave pending</button>
+        <button class="primary" id="apply" disabled>Confirm</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="undo" aria-labelledby="undo-title">
+    <form id="undo-form">
+      <h2 id="undo-title">Undo review?</h2>
+      <p id="undo-text"></p>
+      <p class="error" role="alert" hidden></p>
+      <footer>
+        <button type="button" class="secondary cancel">Cancel</button>
+        <button class="primary" id="confirm-undo">Undo review</button>
+      </footer>
+    </form>
+  </dialog>
+  <div id="notice" role="status"></div>
+</body>
+</html>

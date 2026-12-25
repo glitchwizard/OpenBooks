@@ -37,3 +37,15 @@ def sample_expenses(today):
         (1, "Atlas Studios", "Rent", "Studio rent", 165000),
     ):
         yield today.replace(day=min(day, today.day)).isoformat(), payee, category, description, cents
+
+
+def sample_bank_files(today):
+    day = today.isoformat()
+    figma = today.replace(day=min(24, today.day)).isoformat()
+    return {
+        "Checking": ("date,description,amount,id\n"
+                     f"{figma},FIGMA DESIGN PLAN,-45.00,check-1\n"
+                     f"{day},Transfer to savings,-500.00,check-2\n"
+                     f"{day},Oak Street Cafe,-18.75,check-3\n"),
+        "Savings": f"date,description,amount,id\n{day},Transfer from checking,500.00,save-1\n",
+    }

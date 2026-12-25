@@ -3,4 +3,5 @@ __pycache__/
 .venv/
 *.sqlite*
 *.db
+*.csv
 .DS_Store

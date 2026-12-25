@@ -1,8 +1,8 @@
 # <img src="static/book.svg" width="36" height="36" alt=""> OpenBooks
 
-**Track business expenses on your own computer, without a subscription.** Record a payment, put it in a category and see where your money went each month. OpenBooks runs in your browser and keeps the records in a local SQLite file.
+**Track business expenses on your own computer, without a subscription.** Record a payment, match it to a bank transaction and see where your money went each month. OpenBooks runs in your browser and keeps the records in a local SQLite file.
 
-[Try the demo](#try-the-demo) · [What works today](#what-works-today) · [Your data](#your-data) · [Contribute](CONTRIBUTING.md) · [MIT license](LICENSE.md)
+[Try the demo](#try-the-demo) · [Bank review](#bank-review) · [What works today](#what-works-today) · [Your data](#your-data) · [Contribute](CONTRIBUTING.md) · [MIT license](LICENSE.md)
 
 ![Example of correcting a $25 purchase. Office supplies falls by $25, Software rises by $25 and the monthly total stays at $4,138.14.](docs/expense-example.svg)
 
@@ -31,6 +31,35 @@ Imagine you filed a design app under **Office supplies**. How do you fix it with
 
 A fresh demo starts with 12 purchases totaling $4,113.14 this month. After the example, you should see **13 expenses totaling $4,138.14**. The demo also includes the five preceding months. It saves your changes between runs, so repeat visits will reflect your earlier entries.
 
+## Bank review
+
+Open **Bank review** in the demo. Four fictional bank entries are waiting. Watch what happens to your current month's spending as you review them.
+
+| Bank entry | What to do | Change in spending |
+| --- | --- | ---: |
+| $45 Figma charge | Select **Review**, choose the existing Figma expense and confirm the match. | $0 |
+| $500 out of Checking and $500 into Savings | Review either side and confirm the transfer. Both entries move to **Reviewed** together. | $0 |
+| $18.75 at Oak Street Cafe | Choose **Create a new expense**, select **Meals** and confirm. | +$18.75 |
+
+Choose **Leave pending** if you aren't sure. Suggestions use the exact date and amount. A transfer also needs the opposite sign in the other account. Confirming a match associates an existing expense with the selected bank account. No decisions happen automatically.
+
+**Reviewed → Undo** releases an existing expense without changing it. Undoing a transfer returns both entries to review. Undoing a newly created expense asks for confirmation and removes that expense, including later category changes. The source bank entry returns to review.
+
+### Import a file
+
+Choose **Import CSV**, select Checking or Savings, then choose a file or paste its contents. Try the following fictional example in the demo.
+
+```csv
+date,description,amount,id
+2026-05-01,Studio rent,-1200.00,example-1
+2026-05-02,"Paper, ink and pens",-19.95,example-2
+```
+
+- Use the column names above. The `id` column is optional. Dates use `YYYY-MM-DD`. Money out is negative and money in is positive. Use plain dollar amounts with at most two decimal places. Files must be UTF-8, up to 1,000 transactions and 256 KB.
+- Use a stable, unique bank transaction ID when available. OpenBooks skips known IDs for the same account. Conflicting details or a malformed row stop the entire import.
+- Without IDs, reimporting the same batch in a different order still adds nothing. Different batches can overlap. OpenBooks keeps repeated rows for review because two identical purchases can be real. Check flagged rows before creating expenses.
+- Each account label represents one account. Check the label before importing. Imported rows persist locally and there is no batch removal. Unmatched credits stay pending.
+
 ## What works today
 
 OpenBooks is an early, single-user expense tracker. The longer-term goal is to give small businesses an open-source alternative to the parts of QuickBooks they rely on. **This version covers paid expenses only.**
@@ -38,10 +67,11 @@ OpenBooks is an early, single-user expense tracker. The longer-term goal is to g
 | You can | Current limits |
 | --- | --- |
 | Record a payee, payment date, amount, category and optional description | Each payment uses US dollars and one of 12 fixed categories. |
-| Correct the category directly in the transaction list | Check the other fields before saving. Only the category is editable and there's no delete action. |
+| Correct the category directly in the transaction list | Only the category is editable. Manual expenses cannot be deleted. |
+| Match imported rows and link transfers | One checking account and one savings account. A posting date that differs from the payment date prevents a match. |
 | Compare months and see spending by category | Totals use the payment date and calendar month. The report covers spending only. |
 
-There are no bank feeds, imports, reconciliation, invoices or financial statements. OpenBooks runs independently of QuickBooks and never connects to your company file.
+There are no live bank connections, statement reconciliation, invoices or financial statements. OpenBooks runs independently of QuickBooks and never connects to your company file.
 
 ## Your data
 

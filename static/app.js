@@ -3,6 +3,33 @@
 const $ = (selector) => document.querySelector(selector);
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const money = (cents) => usd.format(cents / 100);
+
+let noticeTimer;
+
+function element(tag, text, className) {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  if (className) el.className = className;
+  return el;
+}
+
+function notify(message) {
+  clearTimeout(noticeTimer);
+  $("#notice").textContent = message;
+  noticeTimer = setTimeout(() => { $("#notice").textContent = ""; }, 3200);
+}
+
+async function request(path, method = "GET", data) {
+  const response = await fetch(path, {
+    method,
+    headers: data ? { "Content-Type": "application/json" } : {},
+    body: JSON.stringify(data),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}
+
 const pad = (number) => String(number).padStart(2, "0");
 const monthName = (month, style = "long") => new Date(month + "-01T12:00:00")
   .toLocaleDateString("en-US", { month: style, ...(style === "long" && { year: "numeric" }) });
@@ -29,31 +56,10 @@ const icons = { Rent: "rent", Travel: "travel", Software: "software", "Office su
 let month = localToday().slice(0, 7);
 let chartEnd = month;
 let requestId = 0;
-let noticeTimer;
 const form = $("#expense-form");
 
-function element(tag, text, className) {
-  const el = document.createElement(tag);
-  if (text !== undefined) el.textContent = text;
-  if (className) el.className = className;
-  return el;
-}
-
-function notify(message) {
-  clearTimeout(noticeTimer);
-  $("#notice").textContent = message;
-  noticeTimer = setTimeout(() => { $("#notice").textContent = ""; }, 3200);
-}
-
-async function api(path, method = "GET", data) {
-  const response = await fetch("/api/expenses" + path, {
-    method,
-    headers: data ? { "Content-Type": "application/json" } : {},
-    body: JSON.stringify(data),
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error);
-  return result;
+function api(path, method, data) {
+  return request("/api/expenses" + path, method, data);
 }
 
 async function showMonth(selected) {
@@ -68,6 +74,7 @@ async function showMonth(selected) {
     const data = await api("?month=" + month);
     if (id !== requestId) return;
     $("#demo").hidden = !data.demo;
+    $("#sections").hidden = !data.bank_review;
     $("#total").textContent = money(data.totals[month] || 0);
     renderChart(data.totals);
     renderBreakdown(data.expenses);
@@ -221,9 +228,6 @@ function renderRows(expenses, categories) {
   }
 }
 
-$("#retry").onclick = () => showMonth(month);
-$("#previous").onclick = () => showMonth(shiftMonth(month, -1));
-$("#next").onclick = () => showMonth(shiftMonth(month, 1));
 const picker = $("#picker");
 function renderPicker(year) {
   $("#year").textContent = year;
@@ -242,49 +246,59 @@ function renderPicker(year) {
     $("#months").append(btn);
   }
 }
-$("#choose").onclick = () => {
-  renderPicker(Number(month.slice(0, 4)));
-  picker.showModal();
-  $('#months [aria-pressed="true"]').focus();
-};
-$("#prev-year").onclick = () => renderPicker(Number($("#year").textContent) - 1);
-$("#next-year").onclick = () => renderPicker(Number($("#year").textContent) + 1);
-picker.onclick = event => { if (event.target === picker) picker.close(); };
 
-const entry = $("#entry");
-$("#add").onclick = () => {
-  form.reset();
-  $("#form-error").hidden = true;
-  const today = localToday();
-  form.elements.paid_on.value = month === today.slice(0, 7) ? today : month + "-01";
-  entry.showModal();
-};
-form.querySelectorAll(".close").forEach(button => {
-  button.onclick = () => { if (!$("#save").disabled) entry.close(); };
-});
-entry.oncancel = event => { if ($("#save").disabled) event.preventDefault(); };
-form.onsubmit = async event => {
-  event.preventDefault();
-  if ($("#save").disabled) return;
-  const fields = Object.fromEntries(new FormData(form));
-  fields.amount = fields.amount.trim().replace(/^\./, "0.");
-  if (/^[0-9]{1,3}(,[0-9]{3})+(\.[0-9]{1,2})?$/.test(fields.amount)) {
-    fields.amount = fields.amount.replaceAll(",", "");
-  }
-  $("#save").disabled = true;
-  $("#form-error").hidden = true;
-  try {
-    await api("", "POST", fields);
-    entry.close();
-    await showMonth(fields.paid_on.slice(0, 7));
-    notify("Expense saved");
-  } catch (error) {
-    $("#form-error").textContent = error instanceof TypeError
-      ? "Could not confirm the save. Check the local server and your expense list." : error.message;
-    $("#form-error").hidden = false;
-  } finally {
-    $("#save").disabled = false;
-  }
-};
+// Both pages use the formatting, request and notification helpers above.
+if (form) {
+  $("#retry").onclick = () => showMonth(month);
+  $("#previous").onclick = () => showMonth(shiftMonth(month, -1));
+  $("#next").onclick = () => showMonth(shiftMonth(month, 1));
+  $("#choose").onclick = () => {
+    renderPicker(Number(month.slice(0, 4)));
+    picker.showModal();
+    $('#months [aria-pressed="true"]').focus();
+  };
+  $("#prev-year").onclick = () => renderPicker(Number($("#year").textContent) - 1);
+  $("#next-year").onclick = () => renderPicker(Number($("#year").textContent) + 1);
+  picker.onclick = event => { if (event.target === picker) picker.close(); };
 
-showMonth(month);
+  const entry = $("#entry");
+  $("#add").onclick = () => {
+    form.reset();
+    $("#form-error").hidden = true;
+    const today = localToday();
+    form.elements.paid_on.value = month === today.slice(0, 7) ? today : month + "-01";
+    entry.showModal();
+  };
+  form.querySelectorAll(".close").forEach(button => {
+    button.onclick = () => { if (!$("#save").disabled) entry.close(); };
+  });
+  entry.oncancel = event => { if ($("#save").disabled) event.preventDefault(); };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if ($("#save").disabled) return;
+    const fields = Object.fromEntries(new FormData(form));
+    fields.amount = fields.amount.trim().replace(/^\./, "0.");
+    if (/^[0-9]{1,3}(,[0-9]{3})+(\.[0-9]{1,2})?$/.test(fields.amount)) {
+      fields.amount = fields.amount.replaceAll(",", "");
+    }
+    $("#save").disabled = true;
+    $("#form-error").hidden = true;
+    try {
+      await api("", "POST", fields);
+      entry.close();
+      await showMonth(fields.paid_on.slice(0, 7));
+      notify("Expense saved");
+    } catch (error) {
+      $("#form-error").textContent = error instanceof TypeError
+        ? "Could not confirm the save. Check the local server and your expense list." : error.message;
+      $("#form-error").hidden = false;
+    } finally {
+      $("#save").disabled = false;
+    }
+  };
+
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) showMonth(month);
+  });
+  showMonth(month);
+}
