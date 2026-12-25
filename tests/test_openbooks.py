@@ -2,6 +2,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
@@ -76,7 +77,7 @@ class ExpenseTests(unittest.TestCase):
         self.assertEqual(openbooks.report(self.db, "2024-02")["totals"], {})
 
 
-class LocalAPITests(unittest.TestCase):
+class LocalServer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         folder = tempfile.TemporaryDirectory()
@@ -86,6 +87,7 @@ class LocalAPITests(unittest.TestCase):
         server.db_path = Path(folder.name) / "expenses.sqlite3"
         server.demo = False
         openbooks.initialize(server.db_path)
+        cls.server = server
         cls.port = server.server_port
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -97,9 +99,14 @@ class LocalAPITests(unittest.TestCase):
             client.request(method, path, json.dumps(data) if data else None,
                            {"Content-Type": "application/json", **(headers or {})})
             response = client.getresponse()
+            if status is None:
+                response.read()
+                return response.status
             self.assertEqual(response.status, status)
             return json.loads(response.read())
 
+
+class LocalAPITests(LocalServer):
     def test_record_then_recategorize(self):
         self.api("POST", expense(), status=201)
         before = self.api("GET")
@@ -120,3 +127,153 @@ class LocalAPITests(unittest.TestCase):
         self.api("POST", expense(amount="0"), status=400)
         self.api("PATCH", {"id": 999, "category": "Meals"}, status=400)
         self.api("GET", path="/api/expenses?month=2024-02-15", status=400)
+
+
+class BankReviewTests(LocalServer):
+    def setUp(self):
+        self.server.db_path = self.server.db_path.with_name(self._testMethodName + ".sqlite3")
+        openbooks.initialize(self.server.db_path)
+
+    def upload(self, csv, account="Checking", status=200):
+        return self.api("POST", {"account": account, "csv": csv}, path="/api/bank/import", status=status)
+
+    def lines(self):
+        return self.api("GET", path="/api/bank")["lines"]
+
+    def options(self, line):
+        return self.api("GET", path=f"/api/bank?id={line}")
+
+    def decide(self, line, kind, target=None, status=200, **fields):
+        return self.api("POST", {"kind": kind, "id": line, "target": target, **fields},
+                        path="/api/bank/decide", status=status)
+
+    def undo(self, key, status=200):
+        return self.api("POST", {"decision_id": key}, path="/api/bank/undo", status=status)
+
+    def test_reimport_of_same_batch_preserves_identical_purchases(self):
+        row = '2024-02-29,"Cafe, Inc",-12.00\n'
+        data = "date,description,amount\n" + row * 2 + "2024-02-28,Store,-3\n"
+        self.assertEqual(self.upload(data), {"added": 3, "skipped": 0})
+        self.assertEqual(self.api("GET")["totals"], {})
+        for line in self.lines()[:2]:
+            self.assertTrue(line["similar"])
+            self.decide(line["id"], "create", payee="Cafe", category="Meals")
+        again = "\ufeffDATE,Description,Amount\r\n2024-02-28,Store,-3.00\r\n" + row * 2
+        self.assertEqual(self.upload(again), {"added": 0, "skipped": 3})
+        self.assertEqual(self.api("GET")["totals"], {"2024-02": 2400})
+        self.assertEqual(self.api("GET")["expenses"][0]["description"], "Cafe, Inc")
+        self.assertEqual(self.upload("date,description,amount\n" + row)["added"], 1)
+        self.assertTrue(next(r for r in self.lines() if r["id"] == 4)["similar"])
+        self.assertEqual(self.api("GET")["totals"], {"2024-02": 2400})
+
+    def test_reference_conflict_rolls_back_whole_file_and_ids_are_per_account(self):
+        header = "id,description,amount,date\n"
+        data = header + "x1,Station,-25,2024-02-29\n"
+        self.upload(data)
+        self.assertEqual(self.upload(data, "Savings")["added"], 1)
+        self.assertEqual(self.upload(data + "x2,Cafe,-1.40,2024-02-28")["skipped"], 1)
+        self.upload(header + "x3,Taxi,-20,2024-02-01\nx1,Station,-30,2024-02-29", status=400)
+        self.assertEqual(len(self.lines()), 3)
+
+    def test_invalid_import_never_partially_saves(self):
+        start = "date,description,amount,id\n2024-02-28,Desk,-123,x\n"
+        for bad in ["2024-02-30,Coffee,-1,y", "2024-02-29,Coffee,1.234,y",
+                    "2024-02-29,Other,1,x", "2024-02-29,Coffee,-2,", "2024-02-29,,1,y",
+                    "2024-02-29,A,0,y", '2024-02-29,"unfinished,1,y', "2024-02-29,Too,few"]:
+            with self.subTest(bad=bad):
+                self.upload(start + bad, status=400)
+        self.upload(start, "Other", status=400)
+        for invalid in [None, "", "date,description,amount", "date,date,amount\n1,A,-2", "x" * 262145]:
+            self.upload(invalid, status=400)
+        self.api("POST", {"csv": start, "account": "Checking"}, path="/api/bank/import",
+                 headers={"Origin": "https://elsewhere.example"}, status=403)
+        self.assertEqual(self.lines(), [])
+
+    def test_matching_keeps_manual_expense_and_undo_preserves_new_category(self):
+        self.api("POST", expense(amount="25"), status=201)
+        before = self.api("GET")
+        openbooks.initialize(self.server.db_path)
+        self.upload("date,description,amount\n2024-02-29,Corner,-25\n")
+        self.assertEqual(self.lines()[0]["matches"], 1)
+        self.decide(1, "match", 1)
+        self.assertEqual(self.api("GET"), before)
+        self.api("PATCH", {"id": 1, "category": "Software"})
+        self.assertEqual(self.lines()[0]["category"], "Software")
+        key = self.lines()[0]["decision_id"]
+        self.undo(key)
+        self.assertEqual(self.api("GET")["expenses"][0]["category"], "Software")
+        self.decide(1, "match", 1)
+        self.undo(key, status=400)
+        self.assertEqual(self.lines()[0]["kind"], "match")
+
+    def test_two_simultaneous_links_only_claim_one_manual_payment(self):
+        self.api("POST", expense(amount="12"), status=201)
+        self.upload("date,description,amount\n2024-02-29,Shop,-12\n2024-02-29,Store,-12")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses = list(pool.map(lambda line: self.decide(line, "match", 1, status=None), (1, 2)))
+        self.assertEqual(sorted(statuses), [200, 400])
+        self.assertEqual(sum(line["kind"] == "match" for line in self.lines()), 1)
+        self.assertEqual(self.api("GET")["totals"], {"2024-02": 1200})
+
+    def test_ambiguous_transfer_requires_choice_then_undo_restores_both_sides(self):
+        header = "date,description,amount\n"
+        self.upload(header + "2024-02-29,Transfer,-500")
+        self.upload(header + "2024-02-29,A,500\n2024-02-29,B,500", "Savings")
+        self.assertEqual(self.lines()[0]["transfers"], 2)
+        self.assertEqual(len(self.options(1)["transfer"]), 2)
+        self.decide(1, "transfer", status=400)
+        self.assertTrue(all(line["kind"] is None for line in self.lines()))
+        self.decide(3, "transfer", 1)
+        self.assertEqual([r["kind"] for r in self.lines()], ["transfer", None, "transfer"])
+        self.decide(2, "transfer", 1, status=400)
+        self.assertEqual(self.api("GET")["totals"], {})
+        self.undo(self.lines()[2]["decision_id"])
+        self.assertTrue(all(line["kind"] is None for line in self.lines()))
+
+    def test_block_wrong_date_amount_direction_and_same_account(self):
+        header = "date,description,amount\n"
+        self.upload(header + "2024-02-29,Debit,-12\n2024-02-29,Refund,12")
+        self.upload(header + "2024-02-28,Early,12\n2024-02-29,Other,11\n2024-02-29,Debit,-12", "Savings")
+        self.api("POST", expense(amount="12", paid_on="2024-02-28"), status=201)
+        self.assertEqual(self.options(1), {"transfer": [], "match": []})
+        for bad in [1, 2, 3, 4, 5, None, 2**65, True, "3"]:
+            self.decide(1, "transfer", bad, status=400)
+        self.decide(1, "match", 1, status=400)
+        self.decide(2, "create", payee="Incorrect", category="Other", status=400)
+        self.assertTrue(all(row["decision_id"] is None for row in self.lines()))
+
+    def test_create_uses_bank_amount_once_and_reversal_only_removes_created_expense(self):
+        self.api("POST", expense(), status=201)
+        original = self.api("GET")
+        self.upload("date,description,amount\n2024-02-29,Travel,-0.01")
+        self.decide(1, "create", category="Unknown", payee="Vendor", status=400)
+        self.decide(1, "create", category="Travel", payee="Vendor", amount="900", paid_on="2025-09-01")
+        self.decide(1, "create", category="Travel", payee="Vendor", status=400)
+        self.assertEqual(self.api("GET")["totals"], {"2024-02": 1251})
+        self.undo(self.lines()[0]["decision_id"])
+        self.assertEqual(self.api("GET"), original)
+        self.assertIsNone(self.lines()[0]["decision_id"])
+
+    def test_original_database_upgrade_prevents_stale_edits_after_undo(self):
+        path = self.server.db_path.with_name("original.sqlite3")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE expenses (
+                id INTEGER PRIMARY KEY, paid_on TEXT NOT NULL, payee TEXT NOT NULL,
+                category TEXT NOT NULL, description TEXT NOT NULL,
+                cents INTEGER NOT NULL CHECK (typeof(cents) = 'integer' AND cents > 0)
+            )""")
+            db.execute("INSERT INTO expenses VALUES (7, '2024-02-03', 'Old store', 'Other', '', 250)")
+        self.server.db_path = path
+        openbooks.initialize(path)
+        before = self.api("GET")["expenses"][0]
+        self.upload("date,description,amount\n2024-02-29,Vendor,-25")
+        self.decide(1, "create", category="Travel", payee="Vendor")
+        removed_id = self.api("GET")["expenses"][0]["id"]
+        self.undo(self.lines()[0]["decision_id"])
+        openbooks.initialize(path)
+        self.api("POST", expense(), status=201)
+        self.api("PATCH", {"id": removed_id, "category": "Travel"}, status=400)
+        current = self.api("GET")["expenses"]
+        self.assertEqual(current[1], before)
+        self.assertGreater(current[0]["id"], removed_id)
+        self.assertEqual(current[0]["category"], "Meals")

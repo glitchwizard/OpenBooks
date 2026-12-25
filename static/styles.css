@@ -364,3 +364,20 @@ footer { justify-content: flex-end; gap: 12px; margin-top: 6px; }
   #legend { width: 100%; }
   .pair { grid-template-columns: 1fr; }
 }
+
+.topbar nav { display: flex; gap: 6px; margin-left: 42px; margin-right: auto; }
+.topbar nav a {
+  font-size: 14px;
+  font-weight: 600;
+  color: #52656c;
+  text-decoration: none;
+  padding: 9px 15px;
+  border-radius: 8px;
+}
+.topbar nav a:hover { background: #f5f7f8; }
+.topbar nav a[aria-current] { background: #e6f6ef; color: #07664e; }
+@media (max-width: 780px) {
+  .topbar { flex-wrap: wrap; height: auto; padding: 14px 0 10px; row-gap: 12px; }
+  .topbar nav { order: 3; width: 100%; margin: 0; }
+  .topbar nav a { text-align: center; flex: 1; }
+}

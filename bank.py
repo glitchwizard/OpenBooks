@@ -1,0 +1,201 @@
+"""Local bank review. The caller wraps every write in a single immediate transaction."""
+
+import csv
+import hashlib
+import io
+import json
+import sqlite3
+from collections import Counter
+
+from expenses import amount_in_cents, record, validate_date
+
+ACCOUNTS = ("Checking", "Savings")
+MAX_FILE = 256 * 1024
+MAX_ROWS = 1000
+
+
+def initialize(db):
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS bank_decisions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL CHECK (kind IN ('match', 'create', 'transfer')),
+            expense_id INTEGER UNIQUE REFERENCES expenses(id),
+            CHECK ((kind = 'transfer') = (expense_id IS NULL))
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS bank_lines (
+            id INTEGER PRIMARY KEY,
+            account TEXT NOT NULL CHECK (account IN ('Checking', 'Savings')),
+            source_key TEXT NOT NULL,
+            posted_on TEXT NOT NULL,
+            memo TEXT NOT NULL,
+            cents INTEGER NOT NULL CHECK (typeof(cents) = 'integer' AND cents != 0),
+            decision_id INTEGER REFERENCES bank_decisions(id),
+            UNIQUE(account, source_key)
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS bank_amount ON bank_lines(posted_on, cents)")
+    db.execute("CREATE INDEX IF NOT EXISTS bank_review ON bank_lines(decision_id)")
+
+
+def parse_csv(content):
+    if not isinstance(content, str) or not content or len(content.encode()) > MAX_FILE:
+        raise ValueError("Choose a nonempty CSV file up to 256 KB.")
+    reader = csv.reader(io.StringIO(content.lstrip("\ufeff"), newline=""), strict=True)
+    try:
+        headers = [name.strip().lower() for name in next(reader, [])]
+        required = {"date", "description", "amount"}
+        if len(set(headers)) != len(headers) or set(headers) not in (required, required | {"id"}):
+            raise ValueError("Use date, description, amount and optionally id as the column names.")
+        rows = []
+        seen = set()
+        for fields in reader:
+            if not fields:
+                continue
+            if len(rows) == MAX_ROWS:
+                raise ValueError("Use a file with at most 1,000 transactions.")
+            if len(fields) != len(headers) or any("\x00" in value for value in fields):
+                raise ValueError(f"Check the columns on line {reader.line_num}.")
+            row = {key: value.strip() for key, value in zip(headers, fields)}
+            ref = row.get("id")
+            if ref is not None:
+                if not ref or len(ref) > 120 or ref in seen:
+                    raise ValueError(f"Use a unique, nonempty id up to 120 characters on line {reader.line_num}.")
+                seen.add(ref)
+            if not 1 <= len(row["description"]) <= 200:
+                raise ValueError(f"Enter a description up to 200 characters on line {reader.line_num}.")
+            amount = row["amount"]
+            try:
+                validate_date(row["date"])
+                cents = amount_in_cents(amount[1:] if amount.startswith(("-", "+")) else amount)
+            except ValueError as exc:
+                raise ValueError(f"Check the date or amount on line {reader.line_num}.") from exc
+            rows.append((row["date"], row["description"], -cents if amount.startswith("-") else cents, ref))
+    except csv.Error as exc:
+        raise ValueError(f"Check CSV formatting near line {reader.line_num}.") from exc
+    if not rows:
+        raise ValueError("Add at least one transaction below the column names.")
+    return rows
+
+
+def import_csv(db, account, content):
+    if account not in ACCOUNTS:
+        raise ValueError("Choose Checking or Savings.")
+    rows = sorted(parse_csv(content))
+    # Without stable IDs, recognize a whole repeated batch, including multiplicities.
+    # A subset or overlapping batch stays reviewable rather than losing a real payment.
+    batch = hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+    added = 0
+    for index, (day, memo, cents, ref) in enumerate(rows):
+        key = "id:" + ref if ref else f"batch:{batch}:{index}"
+        prior = db.execute("""
+            SELECT posted_on, memo, cents FROM bank_lines WHERE account = ? AND source_key = ?
+        """, (account, key)).fetchone()
+        if prior is not None:
+            if tuple(prior) != (day, memo, cents):
+                raise ValueError("An existing transaction id has different details. Check the file and account.")
+            continue
+        db.execute("""
+            INSERT INTO bank_lines(account, source_key, posted_on, memo, cents) VALUES (?, ?, ?, ?, ?)
+        """, (account, key, day, memo, cents))
+        added += 1
+    return {"added": added, "skipped": len(rows) - added}
+
+
+def number(value):
+    if type(value) is not int or not 1 <= value < 2**63:
+        raise ValueError("Choose a valid record.")
+    return value
+
+
+def queue(db):
+    """One row per account entry, with both sides of a transfer sharing a decision."""
+    db.row_factory = sqlite3.Row
+    lines = [dict(row) for row in db.execute("""
+        SELECT l.id, l.account, l.posted_on, l.memo, l.cents, l.decision_id,
+               d.kind, e.payee, e.category, other.account AS paired_account
+        FROM bank_lines l
+        LEFT JOIN bank_decisions d ON d.id = l.decision_id
+        LEFT JOIN expenses e ON e.id = d.expense_id
+        LEFT JOIN bank_lines other ON other.decision_id = l.decision_id AND other.id != l.id
+        ORDER BY l.posted_on DESC, l.account, l.id
+    """)]
+    available = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines if not r["decision_id"])
+    all_rows = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines)
+    expenses = Counter((row[0], -row[1]) for row in db.execute("""
+        SELECT paid_on, cents FROM expenses WHERE id NOT IN (
+            SELECT expense_id FROM bank_decisions WHERE expense_id IS NOT NULL
+        )
+    """))
+    for line in lines:
+        if line["decision_id"]:
+            continue
+        account, day, cents = line["account"], line["posted_on"], line["cents"]
+        line["similar"] = all_rows[account, day, cents] > 1
+        line["transfers"] = sum(available[a, day, -cents] for a in ACCOUNTS if a != account)
+        line["matches"] = expenses[day, cents]
+    return lines
+
+
+def pending(db, key):
+    db.row_factory = sqlite3.Row
+    line = db.execute("SELECT * FROM bank_lines WHERE id = ? AND decision_id IS NULL", (number(key),)).fetchone()
+    if line is None:
+        raise ValueError("This transaction is no longer pending. Refresh the list.")
+    return line
+
+
+def candidates(db, key):
+    line = pending(db, key)
+    values = line["posted_on"], -line["cents"]
+    expenses = db.execute("""
+        SELECT id, payee, category, description FROM expenses
+        WHERE paid_on = ? AND cents = ?
+          AND NOT EXISTS (SELECT 1 FROM bank_decisions WHERE expense_id = expenses.id)
+        ORDER BY id
+    """, values)
+    transfers = db.execute("""
+        SELECT id, account, memo FROM bank_lines
+        WHERE posted_on = ? AND cents = ? AND account != ? AND decision_id IS NULL ORDER BY id
+    """, (*values, line["account"]))
+    return {"match": [dict(row) for row in expenses], "transfer": [dict(row) for row in transfers]}
+
+
+def decide(db, fields):
+    line = pending(db, fields.get("id"))
+    kind = fields.get("kind")
+    ids = [line["id"]]
+    expense_id = None
+    if kind in ("match", "transfer"):
+        target = number(fields.get("target"))
+        if not any(item["id"] == target for item in candidates(db, line["id"])[kind]):
+            raise ValueError("That match is unavailable. Refresh and check the date, amount and account.")
+        if kind == "match":
+            expense_id = target
+        else:
+            ids.append(target)
+    elif kind == "create" and line["cents"] < 0:
+        dollars, cents = divmod(-line["cents"], 100)
+        expense_id = record(db, {
+            "paid_on": line["posted_on"], "amount": f"{dollars}.{cents:02d}",
+            "payee": fields.get("payee"), "category": fields.get("category"), "description": line["memo"],
+        })
+    else:
+        raise ValueError("Choose an available review action.")
+    decision = db.execute("INSERT INTO bank_decisions(kind, expense_id) VALUES (?, ?)", (kind, expense_id))
+    db.executemany("UPDATE bank_lines SET decision_id = ? WHERE id = ?",
+                   [(decision.lastrowid, key) for key in ids])
+
+
+def undo(db, key):
+    # A distinct, never-reused decision ID prevents an old tab from undoing a new match.
+    key = number(key)
+    decision = db.execute("SELECT kind, expense_id FROM bank_decisions WHERE id = ?", (key,)).fetchone()
+    if decision is None:
+        raise ValueError("That decision has already been undone. Refresh the list.")
+    db.execute("UPDATE bank_lines SET decision_id = NULL WHERE decision_id = ?", (key,))
+    db.execute("DELETE FROM bank_decisions WHERE id = ?", (key,))
+    if decision[0] == "create":
+        db.execute("INSERT INTO retired_expense_ids (id) VALUES (?)", (decision[1],))
+        db.execute("DELETE FROM expenses WHERE id = ?", (decision[1],))

@@ -11,18 +11,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import bank
+from expenses import CATEGORIES, record, valid_category
+
 STATIC = Path(__file__).resolve().parent / "static"
 FILES = {
     "/": ("index.html", "text/html"),
+    "/bank": ("bank.html", "text/html"),
+    "/bank.js": ("bank.js", "text/javascript"),
+    "/bank.css": ("bank.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
     "/styles.css": ("styles.css", "text/css"),
     "/book.svg": ("book.svg", "image/svg+xml"),
 }
-CATEGORIES = (
-    "Advertising", "Equipment", "Insurance", "Meals", "Office supplies",
-    "Professional services", "Rent", "Software", "Transport", "Travel",
-    "Utilities", "Other",
-)
 
 
 def initialize(path, demo=False):
@@ -40,50 +41,20 @@ def initialize(path, demo=False):
             )
         """)
         db.execute("CREATE INDEX IF NOT EXISTS payment_date ON expenses(paid_on)")
+        # Older databases use plain SQLite row IDs. Reserve removed numbers without
+        # rebuilding their existing expenses table.
+        db.execute("CREATE TABLE IF NOT EXISTS retired_expense_ids (id INTEGER PRIMARY KEY)")
+        bank.initialize(db)
         if demo and not db.execute("SELECT 1 FROM expenses LIMIT 1").fetchone():
             from sample import sample_expenses
             db.executemany(
                 "INSERT INTO expenses (paid_on, payee, category, description, cents) VALUES (?, ?, ?, ?, ?)",
                 sample_expenses(date.today()),
             )
-
-
-def amount_in_cents(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,2})?", value):
-        raise ValueError("Enter a dollar amount with up to nine digits and two decimal places.")
-    dollars, _, fraction = value.partition(".")
-    cents = int(dollars) * 100 + int(fraction.ljust(2, "0"))
-    if cents == 0:
-        raise ValueError("The amount must be greater than zero.")
-    return cents
-
-
-def valid_category(category):
-    if category not in CATEGORIES:
-        raise ValueError("Choose a category.")
-    return category
-
-
-def record(db, fields):
-    paid_on = fields.get("paid_on")
-    if not isinstance(paid_on, str) or not re.fullmatch(r"[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}", paid_on):
-        raise ValueError("Choose a payment date.")
-    try:
-        date.fromisoformat(paid_on)
-    except ValueError:
-        raise ValueError("Choose a valid payment date.") from None
-    payee = fields.get("payee")
-    if not isinstance(payee, str) or not 1 <= len(payee.strip()) <= 100:
-        raise ValueError("Enter a payee of up to 100 characters.")
-    description = fields.get("description", "")
-    if not isinstance(description, str) or len(description) > 200:
-        raise ValueError("Use up to 200 characters for the description.")
-    category = valid_category(fields.get("category"))
-    cents = amount_in_cents(fields.get("amount"))
-    db.execute(
-        "INSERT INTO expenses (paid_on, payee, category, description, cents) VALUES (?, ?, ?, ?, ?)",
-        (paid_on, payee.strip(), category, description.strip(), cents),
-    )
+        if demo and not db.execute("SELECT 1 FROM bank_lines LIMIT 1").fetchone():
+            from sample import sample_bank_files
+            for account, content in sample_bank_files(date.today()).items():
+                bank.import_csv(db, account, content)
 
 
 def report(db, month):
@@ -103,6 +74,42 @@ def report(db, month):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def read_fields(self, limit=8192):
+        size = int(self.headers.get("Content-Length", 0))
+        if self.headers.get_content_type() != "application/json" or not 0 < size <= limit:
+            raise ValueError("Expected a JSON request within the size limit.")
+        fields = json.loads(self.rfile.read(size))
+        if not isinstance(fields, dict):
+            raise ValueError("Invalid request.")
+        return fields
+
+    def bank_request(self, url):
+        if self.command == "GET" and url.path == "/api/bank":
+            key = parse_qs(url.query).get("id")
+            with closing(sqlite3.connect(self.server.db_path)) as db, db:
+                db.execute("BEGIN")
+                if key:
+                    result = bank.candidates(db, int(key[0]))
+                else:
+                    result = {"lines": bank.queue(db), "demo": self.server.demo, "categories": CATEGORIES}
+            return self.send_data(200, result)
+
+        actions = ("/api/bank/import", "/api/bank/decide", "/api/bank/undo")
+        if self.command != "POST" or url.path not in actions:
+            return self.send_data(404, {"error": "Page not found."})
+        fields = self.read_fields(bank.MAX_FILE * 6 + 1024 if url.path == "/api/bank/import" else 8192)
+        with closing(sqlite3.connect(self.server.db_path)) as db, db:
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute("BEGIN IMMEDIATE")
+            result = {"saved": True}
+            if url.path == "/api/bank/import":
+                result = bank.import_csv(db, fields.get("account"), fields.get("csv"))
+            elif url.path == "/api/bank/decide":
+                bank.decide(db, fields)
+            else:
+                bank.undo(db, fields.get("decision_id"))
+        self.send_data(200, result)
+
     def send_data(self, status, body, mime="application/json"):
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
@@ -130,6 +137,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "GET" and url.path in FILES:
                 filename, mime = FILES[url.path]
                 return self.send_data(200, (STATIC / filename).read_bytes(), mime)
+            if url.path == "/api/bank" or url.path.startswith("/api/bank/"):
+                return self.bank_request(url)
             if url.path != "/api/expenses":
                 return self.send_data(404, {"error": "Page not found."})
             if self.command == "GET":
@@ -137,14 +146,9 @@ class Handler(BaseHTTPRequestHandler):
                 with closing(sqlite3.connect(self.server.db_path)) as db, db:
                     db.execute("BEGIN")
                     data = report(db, month)
-                return self.send_data(200, {**data, "demo": self.server.demo})
+                return self.send_data(200, {**data, "demo": self.server.demo, "bank_review": True})
 
-            size = int(self.headers.get("Content-Length", 0))
-            if self.headers.get_content_type() != "application/json" or not 0 < size <= 8192:
-                return self.send_data(400, {"error": "Expected an expense in JSON format."})
-            fields = json.loads(self.rfile.read(size))
-            if not isinstance(fields, dict):
-                raise ValueError("Invalid expense.")
+            fields = self.read_fields()
             with closing(sqlite3.connect(self.server.db_path)) as db, db:
                 if self.command == "POST":
                     record(db, fields)
