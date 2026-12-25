@@ -102,14 +102,14 @@ OpenBooks is an early, single-user bookkeeping app for small businesses. The goa
 | Record a payee, payment date, amount, category and optional description | Each payment uses US dollars and one expense account. Start with 12 categories or add your own. |
 | Correct the category directly in the transaction list | Only the category is editable. Manual expenses cannot be deleted. |
 | Match imported rows and link transfers | One bank row per side. Search up to seven days from the posting date. Invoice and purchase matches need confirmation. A transfer rule can pair a unique counterpart. |
-| [Review and correct a receipt](docs/history.md#correct-a-pending-receipt) | Start with incomplete details or a file. Correct the proposed fields before linking one receipt to one purchase. No automatic extraction. |
+| [Review and correct a receipt](docs/history.md#correct-a-pending-receipt) | Start with incomplete details or a file. Check same-day expenses or search up to seven days either way. Confirm one purchase and keep both dates. No automatic extraction. |
 | [Find pending vendor bills](docs/history.md#inspect-a-pending-bill) | Inspect documents from a prepared package. They stay separate from paid expenses. No payment or scheduling. |
 | Suggest a category for repeating purchases | Rules match an exact debit description in one account. You confirm each new expense. |
-| Inspect earlier records and compare a restored copy | [History](docs/history.md) accepts prepared JSON. Its register stays separate from the current journal. |
+| Inspect earlier records and compare a restored copy | [History](docs/history.md) accepts prepared JSON. Its register stays separate from the journal. Open, incomplete or zero-value time stays out of billing. |
 | Trace local changes | Activity begins when tracking is installed. Manual identifies an action in this single-user app. It cannot identify the person at the keyboard. |
 | Reconcile a statement | Verify the dates, row count and gross totals independently. Only the latest statement in each account can be reopened. Its earlier report stays available. |
 | Compare months and trace spending by category | Expenses shows gross purchases. Reports subtracts recorded refunds. Neither counts transfers or customer payments. |
-| Invoice time and record partial payments | Each invoice groups time for one customer. A deposit can match one payment for the full amount. |
+| [Invoice time and record full or partial payments](docs/walkthrough.md#3-bill-two-hours-once) | You can split one payment across open invoices for the same customer. Match its full deposit once. |
 | Bring forward open invoices and view aging | Enter prior payments and due dates separately. Review missing due dates and disputes. |
 | Map accounts and enter verified opening balances | Start in empty books. Prepare the account and balance files manually. Keep the original records. |
 | Inspect a balanced journal and export cash-basis reports | Calendar year, USD, supported entries only. Compare every account to independent records. |
