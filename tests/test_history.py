@@ -166,6 +166,51 @@ class HistoryTests(LocalServer):
                 version = self.get("?ref=receipt:" + key)["versions"][0]["version"]
                 self.assertEqual(history.download(db, version)[0], b"%PDF-" + content)
 
+    def test_time_evidence_distinguishes_zero_missing_and_open(self):
+        customer = dict(id="customer:c", name="Studio")
+        work = dict(id="time:zero", customer="customer:c", date=DAY, status="open", cents=0)
+        full = dict(work, description="Build", minutes=45, rate=8000, cents=6000)
+        other = dict(full, status="unbilled")
+        rows = [customer, work, dict(work, id="time:repeat"), dict(full, id="time:open"),
+                dict(other, id="time:missing", cents=None), dict(other, id="time:blank", description=" "),
+                dict(other, id="time:free", rate=0, cents=0), dict(other, id="time:short", minutes=0),
+                dict(other, id="time:partial", minutes=None), dict(other, id="time:round", cents=6001)]
+        self.save(rows)
+        self.restore()
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": len(rows)})
+        self.assertFalse(self.post(rows, "compare")["agrees"])
+        listing = self.get("?type=time")
+        amounts = {r["id"]: r["cents"] for r in listing["items"]}
+        self.assertEqual(amounts["time:zero"], 0)
+        self.assertIsNone(amounts["time:missing"])
+        self.assertEqual(listing["counts"]["open"], 3)
+        self.assertIn("Amount recorded as zero.", listing["warnings"]["time:zero"])
+        self.assertIn("Amount unavailable.", listing["warnings"]["time:missing"])
+        self.assertIn("Hourly rate unavailable.", listing["warnings"]["time:zero"])
+        for row in rows[1:]:
+            saved = self.get("?ref=" + row["id"])["versions"]
+            self.assertEqual([v["record"] for v in saved], [row])
+            self.api("POST", dict(ref=row["id"], version=saved[0]["version"]), path="/api/history/time", status=400)
+        self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
+        self.assertFalse(self.api("GET", path="/api/books?start=" + DAY + "&end=" + DAY)["entries"])
+
+        self.save([other], changed=True)
+        latest, prior = self.get("?ref=time:zero")["versions"]
+        self.assertEqual(prior["record"], work)
+        for source, expected in [(prior, 400), (latest, 200), (latest, 400)]:
+            self.api("POST", dict(ref=work["id"], version=source["version"]), path="/api/history/time", status=expected)
+        self.assertEqual([w["cents"] for w in self.api("GET", path="/api/invoices")["unbilled"]], [6000])
+
+    def test_incomplete_time_still_requires_identity_and_valid_values(self):
+        customer = dict(id="customer:c", name="Studio")
+        work = dict(id="time:a", customer="customer:c", date=DAY, status="open")
+        for fields in [dict(id="time:"), dict(customer="customer:d"), dict(status="billed"), dict(status="active"),
+                       dict(cents=False), dict(minutes=1441), dict(rate=-1), dict(cents=-1), dict(description=0),
+                       dict(rate="0"), dict(date=None), dict(invoice="invoice:A")]:
+            with self.subTest(fields=fields):
+                self.assertFalse(self.post([customer, dict(work, **fields)])["ready"])
+        self.assertFalse(self.post([customer, work, work])["ready"])
+
     def test_invoice_identity_time_and_later_payment(self):
         customer = dict(id="customer:one", name="Same")
         work = dict(id="time:1", status="billed", invoice="invoice:A", customer="customer:one", date=DAY,

@@ -67,7 +67,10 @@
       return part;
     });
     const latest = item.versions[0];
-    const restore = key.startsWith("time:") && latest.record.status === "unbilled" && !item.warnings.length
+    const time = key.startsWith("time:");
+    const hold = time && item.warnings.length
+      ? panel(small("History only · Check the source before billing. This entry cannot be restored to Invoices.")) : null;
+    const restore = time && latest.record.status === "unbilled" && !item.warnings.length
       ? item.restored ? small("Restored to Invoices · #" + item.restored) :
         panel(small("Make this work available for one local invoice. This does not issue an invoice."),
           button("Restore unbilled time", async () => {
@@ -87,7 +90,7 @@
             } catch (error) { dialog.querySelector(".source-dialog").prepend(element("p", error.message, "error")); }
           })) : null;
     dialog.replaceChildren(block("source-dialog", block("between", element("h2", key),
-      button("Close", () => dialog.close())), restore, receipt, bill, ...item.warnings.map(t => element("p", t, "error")),
+      button("Close", () => dialog.close())), hold, restore, receipt, bill, ...item.warnings.map(t => element("p", t, "error")),
       item.related.length ? detail("Linked records · " + item.related.length, item.related.map(view)) : "",
       ...contents));
     if (!dialog.open) dialog.showModal();

@@ -156,9 +156,12 @@ def restore_time(db, fields):
     source = db.execute("SELECT version,payload FROM source_latest WHERE ref=?", (ref,)).fetchone()
     require(source and fields.get("version") == source[0], "Refresh and review this time entry.")
     row = json.loads(source[1])
-    require(row["status"] == "unbilled" and not db.execute(
-        "SELECT 1 FROM restored_work WHERE ref=?", (ref,)).fetchone(), "Time already billed or restored.")
-    require(row["cents"] == (row["minutes"] * row["rate"] + 30) // 60, "Resolve the rounding difference first.")
+    warnings = []
+    references(row, warnings.append)
+    require(row["status"] == "unbilled" and not warnings,
+            "Verify the source details and unbilled status before restoring time.")
+    require(not db.execute("SELECT 1 FROM restored_work WHERE ref=?", (ref,)).fetchone(),
+            "Time already restored.")
     party = json.loads(db.execute("SELECT payload FROM source_latest WHERE ref=?", (row["customer"],)).fetchone()[0])
     # Keep same-name customers distinct. Reuse the label even after a source rename.
     label = db.execute("""SELECT t.customer FROM restored_work w JOIN source_revisions r ON r.version=w.version

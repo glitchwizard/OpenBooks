@@ -7,6 +7,7 @@ The journal and posting rows are never edited or removed by the application.
 
 import json
 from collections import defaultdict
+from itertools import groupby
 
 import chart
 from expenses import validate_date
@@ -45,12 +46,27 @@ def events(db):
         LEFT JOIN bank_lines b ON b.decision_id=d.id LEFT JOIN funding f ON f.expense=e.id
     """):
         yield f"Expense {key}", day, payee, {category: cents, account: -cents}
-    for key, day, cents, invoice, customer, income in db.execute("""
-        SELECT p.id,p.paid_on,p.cents,i.id,i.customer,coalesce(a.account,'Services')
-        FROM payments p JOIN invoices i ON i.id=p.invoice_id LEFT JOIN invoice_income a ON a.invoice=i.id
-    """):
-        yield f"Payment {key}", day, f"Invoice {invoice} · {customer}", {
-            "Undeposited payments": cents, income: -cents}
+    payments = db.execute("""
+        SELECT p.id,p.paid_on,p.cents,p.invoice_id,i.id,i.customer,coalesce(a.account,'Services'),part.cents
+        FROM payments p LEFT JOIN payment_allocations part ON part.payment_id=p.id
+        LEFT JOIN invoices i ON i.id=part.invoice_id LEFT JOIN invoice_income a ON a.invoice=i.id
+        ORDER BY p.id,i.id
+    """)
+    for key, group in groupby(payments, lambda row: row[0]):
+        rows = list(group)
+        _, day, total, first, _, customer, _, _ = rows[0]
+        amounts = defaultdict(int, {"Undeposited payments": total})
+        numbers = []
+        for _, _, _, _, invoice, party, income, cents in rows:
+            if not invoice or party != customer:
+                raise ValueError("Check the invoices attached to this payment.")
+            amounts[income] -= cents
+            numbers.append(invoice)
+        if first not in numbers or sum(amounts.values()):
+            raise ValueError("Payment allocations do not match the recorded payment.")
+        # Preserve the original memo and posting for an upgraded single payment.
+        label = "Invoice " if len(numbers) == 1 else "Invoices "
+        yield f"Payment {key}", day, label + ", ".join(map(str, numbers)) + " · " + customer, amounts
     for key, day, account, cents, memo, kind, target, payment in db.execute("""
         SELECT b.id,b.posted_on,b.account,b.cents,b.memo,d.kind,d.target,p.payment_id
         FROM bank_lines b LEFT JOIN bank_decisions d ON d.id=b.decision_id

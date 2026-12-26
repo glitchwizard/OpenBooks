@@ -146,22 +146,39 @@
       h("a", { href: "/api/receipts/file?id=" + r.id, download: "" }, "Download " + r.extension.toUpperCase()));
   }
 
-  function matchReceipt(r) {
+  function matchReceipt(r, near = false) {
     const proposed = receiptFields(r);
     const category = choices("category", data.categories);
     const group = box("choices");
     const create = field("Category", category);
     create.hidden = category.disabled = true;
-    const instructions = r.complete
+    const instructions = near
+      ? "Receipt · " + fmt(r.paid_on) + " · " + money(r.cents) + ". " +
+        (r.choices.length ? "Check each purchase within seven days before or after this date." :
+          "No available purchases for this amount within seven days either way.")
+      : r.complete
       ? r.choices.length ? "Check the payee. These purchases have the same date and amount."
         : "No match for this date and amount. Check the original before creating a purchase."
       : "Complete all three fields to check for matching purchases.";
-    const review = box("choices", note(instructions), group, create);
+    const version = { id: r.id, revision: r.revision };
+    const searchError = h("small", { className: "error", role: "alert", hidden: true });
+    const search = action("Search nearby dates", async () => {
+      if (submit.form.querySelector("footer button").disabled) return;
+      searchError.hidden = true;
+      search.disabled = true;
+      try {
+        const result = await request("/api/receipts?near=1&" + new URLSearchParams(version));
+        if (dialog.open && search.isConnected && !dirty) matchReceipt({ ...r, choices: result.choices }, true);
+      } catch (error) {
+        searchError.hidden = false;
+        searchError.textContent = error.message;
+      } finally { search.disabled = false; }
+    });
+    const review = box("choices", note(instructions), r.complete && !near ? search : null, searchError, group, create);
     const changed = note("Save your corrections to check for matches. This does not record a purchase.");
     changed.hidden = true;
     const edit = box("choices", r.source_ref ? small("From History · " + r.source_ref) : null, proposed, changed, review);
     const content = box(r.extension ? "receipt-review with-original" : "receipt-review", receiptOriginal(r), edit);
-    const version = { id: r.id, revision: r.revision };
     let dirty = false;
     const submit = editor("Review receipt", [content], "Confirm", fields => {
       if (dirty) return ["correct", { ...version, vendor: fields.vendor, amount: fields.amount, paid_on: fields.paid_on },
@@ -169,10 +186,12 @@
           const fresh = data.receipts.find(item => item.id === r.id);
           if (fresh && !fresh.expense_id) matchReceipt(fresh);
         }];
+      if (search.disabled) throw new Error("Wait for the nearby purchases and check your selection.");
       return ["link", {
-        ...version, kind: fields.choice === "create" ? "create" : "match",
+        ...version, near, kind: fields.choice === "create" ? "create" : "match",
         ...(fields.choice === "create" ? { category: fields.category, reviewed_matches: r.choices.map(e => e.id) }
-          : { expense_id: Number(fields.choice) })
+          : { expense_id: Number(fields.choice),
+            expected_expense: near ? r.choices.find(e => e.id === Number(fields.choice)) : undefined })
       }, fields.choice === "create" ? "Expense created" : "Receipt linked"];
     });
     submit.disabled = true;
@@ -195,7 +214,7 @@
       group.append(h("label", { className: "option" }, radio, caption(title, hint)));
     };
     for (const e of r.choices) {
-      option(String(e.id), e.payee + " · #" + e.id, [e.category, e.description].filter(Boolean).join(" · "));
+      option(String(e.id), e.payee + " · #" + e.id, [near ? fmt(e.paid_on) : "", e.category, e.description].filter(Boolean).join(" · "));
     }
     option("create", "Create a new expense", "Adds " + money(r.cents) + " to spending");
   }
@@ -210,7 +229,8 @@
         (r.paid_on ? fmt(r.paid_on) : "Date unknown") + (r.source_ref ? " · " + r.source_ref : "")),
         r.extension ? h("a", { href: "/api/receipts/file?id=" + r.id, download: "" },
           "Download " + r.extension.toUpperCase()) : null,
-        linked ? small(r.payee + " · " + r.category + " · #" + r.expense_id)
+        linked ? small(r.payee + " · " + r.category + " · #" + r.expense_id +
+          (r.paid_on !== r.expense_date ? " · Expense " + fmt(r.expense_date) : ""))
           : !r.complete ? badge("Missing details", "neutral")
           : badge(r.choices.length ? r.choices.length === 1 ? "Possible match" : r.choices.length + " matches" : "No match"),
         r.cents ? price(r.cents) : small("Amount unknown"), linked ? action("Unlink", () => confirmAction("Unlink receipt?",
@@ -570,12 +590,53 @@
   function payment(inv) {
     const date = dateField("Payment date", "paid_on", localToday() < inv.issued_on ? inv.issued_on : localToday());
     date.lastChild.min = inv.issued_on;
+    const total = amount("amount", decimal(inv.balance));
+    const others = data.invoices.filter(i => i.id !== inv.id && i.customer === inv.customer && !i.voided && i.balance > 0);
+    const parts = [inv, ...others].map(i => {
+      const control = amount("apply_" + i.id, i === inv ? decimal(i.balance) : "");
+      control.required = i === inv;
+      return { invoice: i, control };
+    });
+    const split = input("split", "yes", { type: "checkbox", required: false });
+    const status = h("strong", { role: "status" });
+    const amounts = box("choices", small("Enter the portion for each invoice. Leave unused invoices blank."),
+      ...parts.map(({ invoice, control }) => field((invoice.reference || "Invoice #" + invoice.id) +
+        " · " + fmt(invoice.issued_on) + " · " + money(invoice.balance) + " due", control)), status);
+    const selected = () => parts.filter(p => p.control.value.trim());
+    function update() {
+      amounts.hidden = !split.checked;
+      for (const part of parts) part.control.disabled = !split.checked;
+      const active = split.checked ? selected() : [];
+      date.lastChild.min = [inv.issued_on, ...active.map(p => p.invoice.issued_on)].sort().at(-1);
+      const received = parseBalance(total.value);
+      const applied = active.reduce((sum, p) => sum + (parseBalance(p.control.value) || 0), 0);
+      const invalid = active.find(p => !(parseBalance(p.control.value) > 0) ||
+        parseBalance(p.control.value) > p.invoice.balance);
+      status.textContent = invalid ? "Check the amount for invoice #" + invalid.invoice.id :
+        !(received > 0) ? "Enter the amount received." : money(applied) + " applied · " +
+        (applied === received ? "Fully allocated" : money(Math.abs(received - applied)) +
+          (received > applied ? " left to apply" : " over the payment total"));
+    }
+    split.onchange = total.oninput = amounts.oninput = update;
+    update();
     editor("Record payment", [
       caption(inv.customer + " · Invoice #" + inv.id, "Remaining balance " + money(inv.balance)),
-      box("pair", field("Amount ($)", amount("amount", decimal(inv.balance))), date),
-      note("This applies a payment you already received. Match its deposit separately in Bank review.")
-    ], "Record payment", fields => ["pay", { ...fields, invoice_id: inv.id, expected_balance: inv.balance },
-      "Payment recorded"]);
+      box("pair", field("Amount received ($)", total), date),
+      others.length ? h("label", { className: "option" }, split, "Apply to multiple invoices") : null,
+      others.length ? amounts : null,
+      note("Record money already received. Match the full deposit once in Bank review.")
+    ], "Record payment", () => {
+      const body = { amount: total.value.trim(), paid_on: date.lastChild.value };
+      if (split.checked) {
+        if (selected().length < 2) throw new Error("Enter another allocation or uncheck Apply to multiple invoices.");
+        body.allocations = selected().map(({ invoice, control }) => ({
+          invoice_id: invoice.id, expected_balance: invoice.balance, amount: control.value.trim()
+        }));
+      } else {
+        Object.assign(body, { invoice_id: inv.id, expected_balance: inv.balance });
+      }
+      return ["pay", body, "Payment recorded"];
+    });
   }
 
   function invoiceDetail(inv) {
@@ -593,10 +654,14 @@
       return;
     }
     for (const p of inv.payments) {
-      items.push(row(caption("Payment #" + p.id + " · " + fmt(p.paid_on),
+      const split = p.total_cents !== p.cents;
+      const detail = split ? " · " + money(p.total_cents) + " across invoices " + p.invoice_numbers : "";
+      items.push(row(caption("Payment #" + p.id + " · " + fmt(p.paid_on) + detail,
         p.account ? "Matched · " + p.account + " · " + p.memo : "No deposit linked"),
         price(-p.cents), p.account ? null : action("Undo", () => confirmAction("Undo payment?",
-          "The amount due will increase by " + money(p.cents) + ". This does not move funds.",
+          split ? "Remove the entire " + money(p.total_cents) + " payment from invoices " + p.invoice_numbers +
+            "? This restores each balance and moves no funds." :
+            "The amount due will increase by " + money(p.cents) + ". This does not move funds.",
           "Undo payment", "remove-payment", { id: p.id }, "Payment removed"), "plain")));
     }
     items.push(row(strong("Balance due"), price(inv.balance)));

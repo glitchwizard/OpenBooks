@@ -60,6 +60,51 @@ class DocumentTests(LocalServer):
         self.assertEqual(events[-1]["after_data"]["paid_on"], DAY)
         self.assertNotIn("attachment", events[-1]["after_data"])
 
+    def test_nearby_receipt_requires_choice_and_preserves_both_dates(self):
+        dates = ["2023-12-24", "2023-12-25", "2024-01-01", "2024-01-02", "2024-01-08", "2024-01-09"]
+        for day in dates:
+            self.api("POST", expense(amount="19", paid_on=day), status=201)
+        self.api("POST", expense(amount="19.01", paid_on="2024-01-02"), status=201)
+        before = self.get("books?start=2023-12-01&end=2024-01-31")
+        self.post("receipts/add", vendor="Studio", amount="19", paid_on="2024-01-01", file=FILE)
+        row, = self.get("receipts")["receipts"]
+        self.assertEqual([e["id"] for e in row["choices"]], [3])
+        choices = self.get("receipts?near=1&id=1&revision=1")["choices"]
+        self.assertEqual([e["id"] for e in choices], [3, 4, 2, 5])
+        self.assertIsNone(self.get("receipts")["receipts"][0]["expense_id"])
+        selected = dict(id=1, revision=1, kind="match", near=True, expense_id=2, expected_expense=choices[2])
+        for change in [dict(near=False), dict(near="yes"), dict(expense_id=1), dict(expense_id=6),
+                       dict(expense_id=7), dict(expense_id=4), dict(expected_expense=None), dict(revision=2)]:
+            self.post("receipts/link", 400, **dict(selected, **change))
+        self.post("receipts/link", **selected)
+        linked, = self.get("receipts")["receipts"]
+        self.assertEqual((linked["paid_on"], linked["expense_date"]), ("2024-01-01", "2023-12-25"))
+        self.assertEqual(self.get("books?start=2023-12-01&end=2024-01-31"), before)
+        self.post("receipts/unlink", id=1, revision=2, expense_id=2)
+        self.post("receipts/link", 400, **selected)
+        self.assertEqual(self.get("books?start=2023-12-01&end=2024-01-31"), before)
+        self.assertEqual(self.original("receipts/file?id=1"), PDF)
+        self.assertEqual(self.get("receipts?near=1&id=1&revision=3")["choices"], choices)
+
+    def test_nearby_purchase_rechecked_against_other_tab(self):
+        self.api("POST", expense(amount="19", paid_on="2024-02-02"), status=201)
+        for i in range(2):
+            self.post("receipts/add", vendor="Studio", amount="19", paid_on="2024-01-31")
+        query = "receipts?near=1&id=1&revision=1"
+        candidate, = self.get(query)["choices"]
+        selected = dict(id=1, revision=1, kind="match", near=True, expense_id=1, expected_expense=candidate)
+        self.api("PATCH", dict(id=1, category="Travel"))
+        self.post("receipts/link", 400, **selected)
+        selected["expected_expense"], = self.get(query)["choices"]
+        self.post("receipts/link", **dict(selected, id=2))
+        self.post("receipts/link", 400, **selected)
+        self.assertFalse(self.get(query)["choices"])
+        self.post("receipts/link", 400, id=1, revision=1, kind="create", category="Other",
+                  near=True, reviewed_matches=[1])
+        self.post("receipts/correct", id=1, revision=1, vendor="Studio", amount="18", paid_on="2024-01-31")
+        self.api("GET", path="/api/" + query, status=400)
+        self.assertEqual(self.get("expenses?month=2024-02")["totals"], {"2024-02": 1900})
+
     def test_incomplete_file_does_not_post(self):
         self.post("receipts/add", 400, vendor="", amount="", paid_on="")
         self.post("receipts/add", file=FILE, filename="partial.pdf")
