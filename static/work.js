@@ -82,10 +82,10 @@
       error.hidden = true;
       try {
         const [endpoint, body, message, afterSave] = await submit(fields);
-        await request("/api" + path + "/" + endpoint, "POST", body);
+        const result = await request("/api" + path + "/" + endpoint, "POST", body);
         dialog.close();
         await load();
-        if (afterSave) afterSave();
+        if (afterSave) afterSave(result);
         notify(message);
       } catch (err) {
         error.textContent = err instanceof TypeError ? "Connection interrupted. Refresh before retrying." : err.message;
@@ -129,9 +129,12 @@
     editor("Add receipt", [
       field("Original file", input("file", "", { type: "file", required: false, accept: ".jpg,.jpeg,.png,.pdf" })),
       small("PDF, JPEG or PNG up to 5 MB. You can also start with just the details."),
-      receiptFields(), note("Leave uncertain fields blank. Saving a receipt does not record spending.")
+      receiptFields(), note("Leave fields blank for local suggestions. Adding a receipt does not record spending.")
     ], "Add receipt", async fields => ["add", { ...fields, filename: fields.file.name,
-      file: await attachment(fields.file) }, "Receipt added for review"]);
+      file: await attachment(fields.file) }, "Receipt added for review", result => {
+        const added = data.receipts.find(r => r.id === result.id);
+        if (added?.extension && !added.complete && !added.expense_id) matchReceipt(added);
+      }]);
   }
 
   function receiptOriginal(r) {
@@ -144,6 +147,38 @@
       : h("img", { src, alt: "Original receipt" });
     return box("receipt-original", small(r.filename || "Original receipt"), preview,
       h("a", { href: "/api/receipts/file?id=" + r.id, download: "" }, "Download " + r.extension.toUpperCase()));
+  }
+
+  async function suggestReceipt(version, proposed, status, edited, markChanged) {
+    status.textContent = "Reading on this computer… You can type while you wait.";
+    let result;
+    try {
+      result = await request("/api/receipts/suggest", "POST", version);
+    } catch (error) {
+      status.textContent = error instanceof TypeError ? "Reader unavailable. Enter details manually." : error.message;
+      return;
+    }
+    if (!dialog.open || !proposed.isConnected) return;
+    if (proposed.closest("form").querySelector("footer button").disabled) {
+      status.textContent = "";
+      return;
+    }
+    const names = { vendor: "vendor", amount: "total", paid_on: "payment date" };
+    const { vendor, cents, paid_on } = result.suggestions;
+    const values = { vendor, amount: cents && decimal(cents), paid_on };
+    const filled = [], missing = [];
+    for (const input of proposed.querySelectorAll("input")) {
+      if (edited.has(input) || input.value) continue;
+      if (values[input.name]) {
+        input.value = values[input.name];
+        filled.push(names[input.name]);
+      } else missing.push(names[input.name]);
+    }
+    status.textContent = result.message || [
+      filled.length ? "Suggested locally · " + filled.join(", ") + ". Check against the original." : "",
+      missing.length ? "Needs review · " + missing.join(", ") + "." : ""
+    ].filter(Boolean).join(" ");
+    if (filled.length) markChanged();
   }
 
   function matchReceipt(r, near = false) {
@@ -177,7 +212,9 @@
     const review = box("choices", note(instructions), r.complete && !near ? search : null, searchError, group, create);
     const changed = note("Save your corrections to check for matches. This does not record a purchase.");
     changed.hidden = true;
-    const edit = box("choices", r.source_ref ? small("From History · " + r.source_ref) : null, proposed, changed, review);
+    const status = h("small", { role: "status", className: "receipt-status" });
+    const edit = box("choices", r.source_ref ? small("From History · " + r.source_ref) : null, status, proposed,
+      changed, review);
     const content = box(r.extension ? "receipt-review with-original" : "receipt-review", receiptOriginal(r), edit);
     let dirty = false;
     const submit = editor("Review receipt", [content], "Confirm", fields => {
@@ -195,7 +232,8 @@
       }, fields.choice === "create" ? "Expense created" : "Receipt linked"];
     });
     submit.disabled = true;
-    proposed.oninput = () => {
+    const edited = new Set();
+    const markChanged = () => {
       dirty = review.hidden = true;
       changed.hidden = false;
       group.replaceChildren();
@@ -203,7 +241,15 @@
       submit.textContent = "Save corrections";
       submit.disabled = false;
     };
-    if (!r.complete) return;
+    proposed.oninput = event => {
+      edited.add(event.target);
+      status.textContent = "";
+      markChanged();
+    };
+    if (!r.complete) {
+      if (r.revision === 1 && r.extension) suggestReceipt(version, proposed, status, edited, markChanged);
+      return;
+    }
     const option = (value, title, hint) => {
       const radio = input("choice", value, { type: "radio" });
       radio.onchange = () => {

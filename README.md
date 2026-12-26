@@ -8,7 +8,7 @@
 
 ## Try the demo
 
-You need a recent browser and Python 3.10 or newer with SQLite. There are no packages to install or accounts to create.
+You need a recent browser and Python 3.10 or newer with SQLite. No Python packages or accounts are required. [Receipt suggestions](docs/history.md#correct-a-pending-receipt) can use optional tools on your computer.
 
 1. Choose **Code → Download ZIP** at the top of this branch or clone it. Extract the archive if needed and open a terminal in the folder containing `openbooks.py`.
 2. Start the demo and keep the terminal open.
@@ -102,7 +102,7 @@ OpenBooks is an early, single-user bookkeeping app for small businesses. The goa
 | Record a payee, payment date, amount, category and optional description | Each payment uses US dollars and one expense account. Start with 12 categories or add your own. |
 | Correct the category directly in the transaction list | Only the category is editable. Manual expenses cannot be deleted. |
 | Match imported rows and link transfers | One bank row per side. Search up to seven days from the posting date. Invoice and purchase matches need confirmation. A transfer rule can pair a unique counterpart. |
-| [Review and correct a receipt](docs/history.md#correct-a-pending-receipt) | Start with incomplete details or a file. Check same-day expenses or search up to seven days either way. Confirm one purchase and keep both dates. No automatic extraction. |
+| [Review and correct a receipt](docs/history.md#correct-a-pending-receipt) | Check local suggestions for the vendor, date and total against the original. Find expenses up to seven days either way. Confirm one purchase and keep both dates. |
 | [Find pending vendor bills](docs/history.md#inspect-a-pending-bill) | Inspect documents from a prepared package. They stay separate from paid expenses. No payment or scheduling. |
 | Suggest a category for repeating purchases | Rules match an exact debit description in one account. You confirm each new expense. |
 | Inspect earlier records and compare a restored copy | [History](docs/history.md) accepts prepared JSON. Its register stays separate from the journal. Open, incomplete or zero-value time stays out of billing. |

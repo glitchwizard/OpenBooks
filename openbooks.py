@@ -165,6 +165,13 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("BEGIN IMMEDIATE" if save else "BEGIN")
                 result = history.plan(db, fields, compare=path == "/history/compare", save=save, period=query)
             return self.send_data(200, result)
+        if self.command == "POST" and path == "/receipts/suggest":
+            fields = self.read_fields()
+            with closing(sqlite3.connect(self.server.db_path)) as db:
+                db.row_factory = sqlite3.Row
+                receipt = receipts.suggestion_source(db, fields)
+            # Recognition runs outside the database transaction and never writes details.
+            return self.send_data(200, receipts.suggestions(receipt))
         if self.command == "GET" and path in ("/receipts/file", "/receipts/preview"):
             key = identifier(int(query.get("id", "0")))
             with closing(sqlite3.connect(self.server.db_path)) as db:
@@ -189,7 +196,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA foreign_keys = ON")
                 db.execute("BEGIN IMMEDIATE")
-                WRITES[path](db, fields)
+                result = WRITES[path](db, fields)
                 if path == "/books/chart" and history.identity(db):
                     issues = {}
                     history.validate(history.current(db), db, issues)
@@ -197,6 +204,8 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Account mapping conflicts with source history. Check IDs and report sections.")
                 opening.check_dates(db)
                 ledger.sync(db, path.strip("/").replace("/", " · "))
+            if path == "/receipts/add":
+                return self.send_data(200, {"saved": True, "id": result})
             return self.send_data(200, {"saved": True})
         if self.command != "GET" or path not in PAGES:
             return self.send_data(404, {"error": "Page not found."})

@@ -114,7 +114,8 @@ footer { flex-wrap: wrap; }
 .receipt-original iframe, .receipt-original img { display: block; width: 100%; border: 0; }
 .receipt-original iframe { height: min(48vh, 480px); }
 .receipt-original img { object-fit: contain; max-height: 48vh; }
-.receipt-review [hidden] { display: none; }
+.receipt-review [hidden], .receipt-status:empty { display: none; }
+.receipt-status { margin: 0; padding: 10px 12px; color: #18564d; background: #eaf6f1; border-radius: 9px; }
 @media (min-width: 850px) {
   #editor:has(.with-original) { width: min(980px, calc(100% - 48px)); }
   .receipt-review.with-original { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 26px; }

@@ -59,13 +59,24 @@ To bill work that has never been invoiced, inspect an unbilled time record and s
 
 Start with **Receipts → Add receipt**. Attach a PDF, JPEG or PNG up to 5 MB or enter the details you have. Leave uncertain values blank. For a pending receipt already in **History**, open its record and choose **Copy for receipt review**. This copies the available document and proposed fields once. Changes in Receipts leave the source version intact.
 
+When you add a file with missing details, **Review receipt** opens automatically. OpenBooks tries to read the original on your computer. Check each suggestion against the document. You can type while the reader runs. It skips fields you entered and stops suggesting once you save corrections, even if you cleared a value.
+
+For example, a stationery receipt shows a $30 subtotal, a $32 total and two different dates. Expect a suggestion of $32 and a blank date. Enter the purchase date and choose **Save corrections** to refresh possible matches. A separate confirmation is required to link or create an expense. Cancel to leave the original pending without saving suggestions.
+
+The reader looks for a merchant, a US purchase date with a four-digit year and a labeled dollar total on one page. Conflicting or missing values may need manual entry. OpenBooks sends the file to local tools only and discards their text. It keeps the original in the database. If a tool is missing, the file is unreadable or the result looks wrong, enter the details yourself.
+
+- On macOS, the optional Swift helper uses PDFKit and Vision with Xcode or the Command Line Tools. The first read can take longer while Swift starts.
+- OpenBooks can also use Poppler’s `pdftotext` for text PDFs and Tesseract with English language data for images. Scanned PDFs on this path require both `pdftotext` and `pdftoppm` plus Tesseract. Make the tools available on the app’s `PATH`. OpenBooks installs nothing.
+
+To practice a correction without a file, try these steps.
+
 1. In a fresh demo, enter a $19 purchase dated January 11, 2024. Add a receipt with the same vendor and amount but a proposed payment date of January 12.
 2. Choose **Review**. Inspect the original when available. If your browser cannot preview a PDF, use the download link. Change the date to January 11 and choose **Save corrections**. The matching purchase should appear. Corrections never change spending.
 3. Check the payee, select the existing purchase and choose **Link expense**. **Unlink** returns the document to review and leaves the $19 expense in place.
 
 If both dates are accurate, leave the receipt unchanged. Choose **Search nearby dates** to see available purchases for the same amount up to seven days before or after the receipt date. Check the dates, payee and expense number, then select the right purchase and choose **Link expense**. If you cannot tell which purchase matches, cancel and leave the receipt pending. The link preserves both dates, the original file and the recorded spending.
 
-A date on a bank statement may differ from the purchase date. Keep the original receipt accurate. Search for the later posting in Bank review. Automatic field extraction and forwarding are outside this workflow.
+A date on a bank statement may differ from the purchase date. Keep the original receipt accurate. Search for the later posting in Bank review. Email forwarding and mobile capture are outside this workflow.
 
 ## Inspect a pending bill
 

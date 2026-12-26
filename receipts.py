@@ -7,6 +7,7 @@ import json
 
 from expenses import amount_in_cents, check_reviewed_matches, record, valid_category, validate_date
 import chart
+import receipt_reader
 from fields import identifier, required_text
 
 MAX_BYTES = 5 * 1024 * 1024
@@ -65,10 +66,10 @@ def insert(db, values, data=None, filename=None, ref=None, version=None):
             raise ValueError("That file is already in Receipts.")
     if not (data or any(values) or ref):
         raise ValueError("Add a document or at least one proposed detail.")
-    db.execute("""
+    return db.execute("""
         INSERT INTO receipts(paid_on,vendor,cents,extension,attachment,file_hash,filename,source_ref,source_version)
         VALUES (?,?,?,?,?,?,?,?,?)
-    """, (*values, extension, data, fingerprint, filename, ref, version))
+    """, (*values, extension, data, fingerprint, filename, ref, version)).lastrowid
 
 
 def add(db, fields):
@@ -80,7 +81,7 @@ def add(db, fields):
             raise ValueError("Choose a valid receipt file.") from exc
         if fields.get("filename"):
             filename = required_text(fields, "filename", 255)
-    insert(db, details(fields), data, filename)
+    return insert(db, details(fields), data, filename)
 
 
 def copy_pending(db, fields):
@@ -102,6 +103,24 @@ def copy_pending(db, fields):
     if vendor is not None and (not isinstance(vendor, str) or not vendor.strip() or len(vendor) > 100):
         vendor = None
     insert(db, (row.get("date"), vendor, row.get("cents")), content, row.get("filename"), ref, key)
+
+
+def suggestion_source(db, fields):
+    """Read a verified original. A manual correction, including a cleared field, wins."""
+    row = db.execute("""
+        SELECT vendor, paid_on, cents, attachment, extension, file_hash
+        FROM receipts WHERE id=? AND expense_id IS NULL AND revision=1 AND revision=?
+    """, (identifier(fields.get("id")), identifier(fields.get("revision")))).fetchone()
+    if not row or not row["attachment"]:
+        raise ValueError("Choose a new pending receipt with a file.")
+    if hashlib.sha256(row["attachment"]).digest() != row["file_hash"]:
+        raise ValueError("Receipt file verification failed.")
+    return row
+
+
+def suggestions(row):
+    values, message = receipt_reader.suggest(row["attachment"], row["extension"])
+    return {"suggestions": {k: v for k, v in values.items() if row[k] is None}, "message": message}
 
 
 def correct(db, fields):
