@@ -2,6 +2,7 @@ import base64
 import sqlite3
 from contextlib import closing
 from http.client import HTTPConnection
+from unittest.mock import patch
 
 import openbooks
 from test_openbooks import LocalServer, expense
@@ -104,6 +105,45 @@ class DocumentTests(LocalServer):
         self.post("receipts/correct", id=1, revision=1, vendor="Studio", amount="18", paid_on="2024-01-31")
         self.api("GET", path="/api/" + query, status=400)
         self.assertEqual(self.get("expenses?month=2024-02")["totals"], {"2024-02": 1900})
+
+    @patch("receipt_reader._read", return_value=b"Willow Stationery\n1/10/2024\n1/11/2024\nSubtotal $30\nTotal $32")
+    def test_private_suggestions_require_review_and_cannot_overwrite_corrections(self, read):
+        self.api("POST", expense(payee="Willow Stationery", amount="32", paid_on=DAY), status=201)
+        added = self.post("receipts/add", file=FILE, filename="stationery.pdf")
+        version = dict(id=added["id"], revision=1)
+        before = self.get("receipts")
+        journal = self.get("books?start=2024-01-01&end=2024-01-31")
+        preview = self.post("receipts/suggest", **version)
+        read.assert_called_once_with(PDF, "pdf")
+        self.assertEqual(preview["suggestions"], {"vendor": "Willow Stationery", "cents": 3200})
+        self.assertEqual(self.get("receipts"), before)
+        self.post("receipts/link", 400, **version, kind="match", expense_id=1)
+        self.post("receipts/correct", **version, vendor="Willow", paid_on=DAY, amount="32")
+        row, = self.get("receipts")["receipts"]
+        self.assertEqual([e["id"] for e in row["choices"]], [1])
+        self.post("receipts/link", **dict(version, revision=2), kind="match", expense_id=1)
+        self.post("receipts/suggest", 400, **version)
+        self.post("receipts/unlink", id=1, expense_id=1, revision=3)
+        self.post("receipts/correct", id=1, revision=4, vendor="Willow", paid_on=DAY, amount="")
+        self.post("receipts/suggest", 400, id=1, revision=5)
+        read.assert_called_once()
+        self.assertIsNone(self.get("receipts")["receipts"][0]["cents"])
+        self.assertEqual(self.get("books?start=2024-01-01&end=2024-01-31"), journal)
+        self.assertEqual(self.original("receipts/file?id=1"), PDF)
+
+    @patch("receipt_reader._read", return_value=b"Printed Name\nJan 11, 2024\nTotal $32.00")
+    def test_history_suggestions_only_fill_blanks_and_check_file_integrity(self, read):
+        self.package(dict(id="receipt:r", status="pending", vendor="Known payee",
+                          filename="shop.pdf", file=FILE, cents=1900))
+        original = self.get("history?ref=receipt:r")["versions"][0]
+        self.post("history/receipt", version=original["version"])
+        guess = self.post("receipts/suggest", id=1, revision=1)
+        self.assertEqual(guess["suggestions"], {"paid_on": DAY})
+        self.assertEqual(self.get("history?ref=receipt:r")["versions"][0], original)
+        with closing(sqlite3.connect(self.server.db_path)) as db, db:
+            db.execute("UPDATE receipts SET attachment=?", (b"changed",))
+        self.post("receipts/suggest", 400, id=1, revision=1)
+        read.assert_called_once()
 
     def test_incomplete_file_does_not_post(self):
         self.post("receipts/add", 400, vendor="", amount="", paid_on="")
