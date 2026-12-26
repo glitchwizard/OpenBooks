@@ -34,6 +34,28 @@ Exit code 0 means the copy check found no flags, 1 means review is needed and 2 
 
 Open the second copy offline. Follow an older payment from the statement to its invoice and the year's ledger. Recompute each year-end balance and compare it with the original report. For a fictional exercise, use twelve monthly payments of $23 in year one and twelve of $24 in year two, starting at zero with no other activity. Expect $276 and $564. Remove one month **only from a disposable copy**. The inventory should name the missing file. If the month was absent from the very first export, only the independent period list and totals can catch it.
 
+## Compare reviewed receipts with a separate register
+
+A copy can match every downloaded file and still omit receipt 7 if the first download skipped it. Check the reviewed receipts for a known period against a register collected independently. Use a separate working folder for the reviewed attachments in scope. Keep the complete archive intact, including pending receipts and unrelated files.
+
+1. Inventory the working folder as above. In the private index, enter each original attachment ID in `source`, the receipt ID in `receipt` and the linked purchase ID in `purchase`. Add `receipt` to older indexes. Leave the recorded fingerprints untouched.
+2. Prepare a separate comma-separated file named `reviewed.csv` in UTF-8. Use one row per attachment. Keep leading zeros, repeated rows and the IDs exactly as issued. Use a SHA-256 fingerprint calculated from an independently retrieved original. Leave an unknown field empty. Copying the index into this file defeats the check.
+3. Keep both files outside the working folders. Run the verification against the original download, then against the restored copy. Keep the output private.
+
+For example, this fictional register has an attachment with a known purchase and an unknown fingerprint. The empty last field should produce `unverified sha256`.
+
+```csv
+receipt,attachment,purchase,sha256
+r7,a7,p7,
+```
+
+```sh
+python3 archive_check.py verify /private/path/original /private/path/index.json --receipts /private/path/reviewed.csv
+python3 archive_check.py verify /private/path/restored /private/path/index.json --receipts /private/path/reviewed.csv
+```
+
+The check pairs records by unique attachment ID. Several documents may support the same purchase. If the same attachment ID appears twice in either source, review every occurrence against the register row numbers and file paths. A missing file, an extra document, a different purchase, conflicting evidence or an unknown ID keeps the result open. A matched receipt means the supplied identifiers and bytes agree. Verify the register’s dates, first and last pages, and coverage independently before relying on it.
+
 ## Review subscriptions and payment services separately
 
 Use one row per service in a private register. Include the bookkeeping plan, payment processor, bank connections, integrations, recurring links, time tools and any other billed products. Check the billing owner, renewal date, actual last day of access, customer dependencies, uncompleted work, export location and responsible person. Give every row a decision of **keep**, **replace**, **retire** or **investigate**. An active listing alone does not establish current activity or cost.

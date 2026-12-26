@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 import subprocess
 import sys
@@ -72,6 +73,109 @@ class ArchiveTests(unittest.TestCase):
         problems = {r["file"]: r["status"] for r in verify(self.copy, self.manifest)
                     if r["status"] != ["verified copy"]}
         self.assertEqual(problems, {"2023-05.csv": ["missing"], "2024-01.csv": ["changed"]})
+
+    def receipt_register(self, count=2, omit=()):
+        self.register = self.root / "reviewed.csv"
+        self.docs = self.files / "attachments"
+        self.docs.mkdir()
+        self.records = []
+        for n in range(1, count + 1):
+            data = f"%PDF-fictional document {n}".encode()
+            self.records.append([f"r{n}", f"a{n}", f"p{n}", hashlib.sha256(data).hexdigest()])
+            if n not in omit:
+                (self.docs / f"{n}.pdf").write_bytes(data)
+        inventory(self.files, self.manifest)
+        self.items = json.loads(self.manifest.read_text())
+        for key, item in self.items.items():
+            n = Path(key).stem
+            item.update(receipt=f"r{n}", source=f"a{n}", purchase=f"p{n}")
+        shutil.copytree(self.files, self.copy)
+
+    def save_inputs(self):
+        self.manifest.write_text(json.dumps(self.items))
+        with self.register.open("w", newline="", encoding="utf-8-sig") as out:
+            writer = csv.writer(out)
+            writer.writerow(["receipt", "attachment", "purchase", "sha256"])
+            writer.writerows(self.records)
+
+    def test_independent_register_detects_shared_omission_and_swapped_links(self):
+        self.receipt_register(13, omit=[7])
+        self.items["attachments/1.pdf"]["purchase"] = "p2"
+        self.items["attachments/2.pdf"]["purchase"] = "p1"
+        self.save_inputs()
+        before = self.manifest.read_bytes(), self.register.read_bytes()
+        self.assertEqual([r["status"] for r in verify(self.copy, self.manifest)], [["linked"]] * 12)
+        script = Path(__file__).resolve().parents[1] / "archive_check.py"
+        result = subprocess.run([sys.executable, "-B", script, "verify", self.copy, self.manifest,
+                                 "--receipts", self.register], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        rows = [json.loads(line) for line in result.stdout.splitlines()[:-1]]
+        self.assertEqual(len(rows), 13)
+        self.assertEqual({r["source"]: r["status"] for r in rows if r["status"] != ["matched receipt"]},
+                         {"a7": ["missing from archive"], "a1": ["purchase mismatch"], "a2": ["purchase mismatch"]})
+        self.assertEqual(before, (self.manifest.read_bytes(), self.register.read_bytes()))
+
+    def test_multiple_documents_and_ambiguous_page_boundary(self):
+        self.receipt_register()
+        first, second = self.records
+        first[0] = second[0] = "recéipt,01"
+        first[2] = second[2] = "0007"
+        for item in self.items.values():
+            item.update(receipt=first[0], purchase="0007")
+        self.save_inputs()
+        rows = verify(self.copy, self.manifest, self.register)
+        self.assertEqual([r["status"] for r in rows], [["matched receipt"]] * 2)
+        second[2] = "7"
+        self.save_inputs()
+        rows = verify(self.copy, self.manifest, self.register)
+        self.assertTrue(all("conflicting purchases in register" in r["status"] for r in rows))
+        second[2] = "0007"
+        self.records.append(first)
+        self.save_inputs()
+        group = [r for r in verify(self.copy, self.manifest, self.register) if r["source"] == "a1"]
+        self.assertEqual([r.get("register_row") for r in group], [None, 2, 4])
+        self.assertTrue(all("repeated attachment ID" in r["status"] for r in group))
+        self.records.pop()
+        self.items["attachments/2.pdf"]["source"] = "a1"
+        self.save_inputs()
+        rows = verify(self.copy, self.manifest, self.register)
+        self.assertTrue(all(r["status"] != ["matched receipt"] for r in rows))
+
+    def test_no_inference_from_identical_files_or_incomplete_ids(self):
+        self.receipt_register(5)
+        self.records[0][0] = "different"
+        self.records[1][1] = ""
+        self.records[2][2] = ""
+        self.records[3][3] = ""
+        del self.items["attachments/5.pdf"]["receipt"]
+        self.save_inputs()
+        rows = verify(self.copy, self.manifest, self.register)
+        states = {r["source"]: r["status"] for r in rows}
+        self.assertEqual(states, {"a1": ["receipt mismatch"], "a2": ["absent from register"],
+                                  "": ["unknown attachment ID"], "a3": ["unverified purchase"],
+                                  "a4": ["unverified sha256"], "a5": ["unverified receipt"]})
+        shutil.copyfile(self.copy / "attachments/1.pdf", self.copy / "attachments/2.pdf")
+        self.records[1][1] = "a2"
+        self.save_inputs()
+        rows = verify(self.copy, self.manifest, self.register)
+        self.assertEqual(rows[1]["status"], ["changed", "sha256 mismatch"])
+        self.items["attachments/2.pdf"]["sha256"] = self.records[0][3]
+        self.save_inputs()
+        self.assertEqual(verify(self.copy, self.manifest, self.register)[1]["status"], ["duplicate", "sha256 mismatch"])
+
+    def test_ambiguous_or_malformed_input_cannot_pass(self):
+        self.receipt_register()
+        for bad in [[], [["extra"] * 5], [["r", " a", "p", ""]], [["r", "a", "p", "wrong"]]]:
+            self.records = bad
+            self.save_inputs()
+            with self.assertRaises(ValueError):
+                verify(self.copy, self.manifest, self.register)
+        self.register.write_text("receipt,attachment,purchase\nr1,a1,p1\n")
+        with self.assertRaises(ValueError):
+            verify(self.copy, self.manifest, self.register)
+        self.manifest.write_text('{"same": {}, "same": {}}')
+        with self.assertRaises(ValueError):
+            verify(self.copy, self.manifest)
 
     def test_distinct_purchases_and_duplicate_evidence(self):
         docs = self.files / "attachments"
