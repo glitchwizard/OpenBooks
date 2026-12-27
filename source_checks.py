@@ -109,9 +109,19 @@ def references(row, warning):
         postings = lines(row, "postings")
         for p in postings:
             link(p.get("account"), "account")
-            require(amount(p.get("cents"), True), "Empty posting.")
-        require(not sum(p["cents"] for p in postings) and len({p["account"] for p in postings}) >= 2,
-                "Check the register entry. Debits must equal credits across accounts.")
+            amount(p.get("cents"), True)
+        accounts = {p["account"] for p in postings}
+        values = [p["cents"] for p in postings]
+        label = row["kind"].strip().casefold()
+        if label == "transfer" and values == [0, 0] and len(accounts) == 2:
+            warning("Zero transfer. Both original lines are present. No funds moved.")
+        else:
+            require(all(values), "Empty posting.")
+            require(not sum(values), "Debits must equal credits.")
+            if label == "credit card credit" and len(values) == 2 and len(accounts) == 1:
+                warning("Same card on both lines. Review the debit and credit. Net change is zero.")
+            else:
+                require(len(accounts) >= 2, "Check the register entry. Use distinct accounts.")
     elif entity == "bank":
         link(row.get("account"), "account")
         require(amount(row.get("cents"), True), "Bank amount is zero.")
@@ -285,6 +295,9 @@ def check_links(records, refs, chart, problems, warnings):
                     require(code in chart and chart[code]["section"] == row["section"]
                             and chart[code]["source_id"] in (None, key.partition(":")[2]),
                             "Unmapped or incompatible local account.")
+            elif entity == "entry" and len({p["account"] for p in row["postings"]}) == 1:
+                require(records[row["postings"][0]["account"]]["section"] == "card",
+                        "Offsetting lines require the original card account.")
             elif entity == "bank":
                 require(records[row["account"]]["section"] in ("bank", "card"), "Check bank account.")
                 if "entry" in row:

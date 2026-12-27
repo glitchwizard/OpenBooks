@@ -63,6 +63,50 @@ class HistoryTests(LocalServer):
         self.server.db_path = copy
         openbooks.initialize(copy)
 
+    def test_offsetting_originals_keep_gross_activity_and_both_lines(self):
+        transfer = entry("zero", "cash", "card", 0, kind="Transfer")
+        credit = entry("offset", "card", "card", 2100, kind="Credit Card Credit")
+        rows = [account("cash", "bank"), account("card", "card"), transfer, credit]
+        self.assertEqual(set(self.save(rows)["warnings"]), {"entry:zero", "entry:offset"})
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": 4})
+        self.restore()
+        for row in (transfer, credit):
+            result = self.get("?ref=" + row["id"])
+            self.assertTrue(result["warnings"])
+            self.assertEqual([v["record"] for v in result["versions"]], [row])
+        accounts = {r["id"]: r for r in self.get()["report"]["accounts"]}
+        card = accounts["account:card"]
+        self.assertEqual((card["debit"], card["credit"], card["ending"]), (2100, 2100, 0))
+        self.assertEqual(accounts["account:cash"]["entries"], ["entry:zero"])
+        self.assertEqual(self.post(rows, "compare")["counts"], {"unchanged": 4})
+        changed = entry("offset", "card", "card", 2200, kind=credit["kind"])
+        compare = self.post(rows[:2] + [changed], "compare")
+        self.assertEqual(compare["counts"], {"unchanged": 2, "unexpected": 1, "changed": 1})
+        self.assertEqual({r["state"]: r["id"] for r in compare["items"] if r["state"] != "unchanged"},
+                         {"unexpected": transfer["id"], "changed": credit["id"]})
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            for table in ("journal", "postings", "bank_decisions", "bank_lines", "expenses"):
+                self.assertEqual(db.execute("SELECT count(*) FROM " + table).fetchone()[0], 0)
+
+    def test_offsetting_originals_require_exact_source_shapes(self):
+        rows = [account("cash", "bank"), account("card", "card")]
+        zero = entry("z", "cash", "card", 0, kind="Transfer")
+        offset = entry("o", "card", "card", 2100, kind="Credit Card Credit")
+        for bad in [zero | dict(kind="purchase"), offset | dict(kind="purchase"),
+                    entry("z", "card", "card", 0, kind="Transfer"),
+                    entry("o", "cash", "cash", 1, kind=offset["kind"]),
+                    offset | dict(postings=offset["postings"][:1]),
+                    zero | dict(postings=zero["postings"] * 2)]:
+            self.assertFalse(self.post(rows + [bad])["ready"])
+        for original in (zero, offset):
+            for value in (None, False, 1, 0.0):
+                bad = deepcopy(original)
+                bad["postings"][0]["cents"] = value
+                self.assertFalse(self.post(rows + [bad])["ready"])
+            bad = deepcopy(original)
+            del bad["postings"][0]["cents"]
+            self.assertFalse(self.post(rows + [bad])["ready"])
+
     def test_replay_interrupt_rejection_and_stale_preview(self):
         first = entry("one", "fees", "cash", 1800)
         second = entry("two", "fees", "cash", 1800)
