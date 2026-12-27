@@ -70,8 +70,11 @@
     const time = key.startsWith("time:");
     const sheet = key.startsWith("timesheet:") ?
       panel(small("Timesheet observation · This row stays in History and cannot be billed.")) : null;
-    const hold = time && item.warnings.length
-      ? panel(small("History only · Check the source before billing. This entry cannot be restored to Invoices.")) : null;
+    const converted = time && latest.record.status === "converted";
+    const hold = converted
+      ? panel(small("Converted time · This charge stays in History and cannot be billed again."))
+      : time && item.warnings.length
+        ? panel(small("History only · Check the source before billing. This entry cannot be restored to Invoices.")) : null;
     const restore = time && latest.record.status === "unbilled" && !item.warnings.length
       ? item.restored ? small("Restored to Invoices · #" + item.restored) :
         panel(small("Make this work available for one local invoice. This does not issue an invoice."),

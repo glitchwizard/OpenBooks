@@ -110,7 +110,7 @@ Use ISO dates such as `2024-02-01`. Monetary fields and hourly rates are integer
 | `statement` | `account`, `start`, closing `date`, signed `opening` and `closing`, status `effective`, `superseded` or `unavailable`, and separate arrays of `cleared` and `outstanding` bank IDs. Keep missing detail explicit. |
 | `activity` | `date`, `action`, original `time` as an ISO timestamp, `actor`, `links` and available `changes`. Missing actor or time remains unknown. |
 | `timesheet` | `report`, positive `row` number and `date`. Include `minutes`, `description` and the original `customer` reference when known. These observations stay in History. |
-| `time` | `customer`, `date` and status `open`, `unbilled` or `billed`. Include `description`, `minutes`, hourly `rate` and `cents` where known. Billed work requires `invoice` and its matching line. |
+| `time` | `customer`, `date` and status `open`, `unbilled`, `converted` or `billed`. Include `description`, `minutes`, hourly `rate` and `cents` where known. Billed work requires `invoice` and its matching line. |
 | `invoice` | `customer`, `date`, `reference`, `terms`, `due` when known, `cents`, and `lines` with original `id`, `cents` and any `time` and `income` references. Status can be open, partial, paid, deposited, overdue, disputed or void. |
 | `payment` | `customer`, `date`, `cents` and `allocations` with `invoice` and `cents`. Include the collection `entry` and subsequent `deposit` if known. |
 | `deposit` | `date`, `cents`, `bank` when available and status pending, deposited, cleared or unknown. Grouped or net settlements need independent review. |
@@ -134,6 +134,10 @@ The two rows above remain separate on reimport. Filter History by `timesheet` to
 Use the original time ID, even when the date and description repeat. Enter `0` only for an explicit zero. Omit unavailable values or use `null`. For example, `{"id":"time:42","customer":"customer:7","date":"2024-01-31","status":"open","cents":0}` preserves a zero total with unknown minutes and rate. Open, incomplete or zero-value time stays in History for review. Verify the details independently before accepting a corrected revision with the same ID.
 
 History flags two unusual originals for review. A `Transfer` can have exactly two explicit zero amounts on distinct accounts. A `Credit Card Credit` can debit and credit the same card for equal nonzero amounts. Inspect both lines in the entry. The trial balance retains the card's gross activity, with no net change. Neither record creates a transaction or a bank match. Leave missing amounts unresolved instead of supplying zeros.
+
+If the register says **Converted**, use `"status":"converted"` even when the original invoice line is missing. For example, `{"id":"time:42","customer":"customer:7","date":"2024-01-31","status":"converted","minutes":35}` keeps the status and flags the missing link. The charge creates no income or billable work. A later open register entry cannot make previously converted time eligible for billing.
+
+When the original invoice line is verified, keep the converted status and add `"invoice":"invoice:A"` to the charge and `"time":"time:42"` to that line in the same import. History checks both references and retains the earlier revision. A general link, a matching name or an equal amount cannot establish the relationship.
 
 A linked invoice line can include the original service `date`. It must match the time record, and work cannot fall after the invoice date. When the two amounts differ, both records show the original amounts and signed difference in cents. History keeps missing time details unknown. It never infers duration from the price.
 
