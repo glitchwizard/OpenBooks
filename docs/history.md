@@ -157,6 +157,8 @@ To bill work that has never been invoiced, inspect an unbilled time record and s
 
 ## Correct a pending receipt
 
+In **Receipts → Linked**, each receipt shows **Matched existing expense** or **Created expense from receipt**. Earlier links without a recorded action show **Link origin unknown**. **Unlink** returns the receipt to review and keeps the expense. If you match it again, the label describes the new link. Activity retains the earlier recorded change.
+
 Start with **Receipts → Add receipt**. Attach a PDF, JPEG or PNG up to 5 MB or enter the details you have. Leave uncertain values blank. For a pending receipt already in **History**, open its record and choose **Copy for receipt review**. This copies the available document and proposed fields once. Changes in Receipts leave the source version intact.
 
 When you add a file with missing details, **Review receipt** opens automatically. OpenBooks tries to read the original on your computer. Check each suggestion against the document. You can type while the reader runs. It skips fields you entered and stops suggesting once you save corrections, even if you cleared a value.

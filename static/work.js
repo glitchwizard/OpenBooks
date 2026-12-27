@@ -269,13 +269,15 @@
     $("#intro").textContent = "Review the original, correct missing details and check for an existing purchase first.";
     actions.append(h("a", { href: "/history#bills" }, "Pending bills"), action("+ Add receipt", receiptForm, "primary"));
     page.replaceChildren();
+    const origins = { match: "Matched existing expense", create: "Created expense from receipt" };
     for (const linked of [false, true]) {
       const items = data.receipts.filter(r => !!r.expense_id === linked);
       const rows = items.map(r => row(caption(r.vendor || r.filename || "Receipt #" + r.id,
         (r.paid_on ? fmt(r.paid_on) : "Date unknown") + (r.source_ref ? " · " + r.source_ref : "")),
         r.extension ? h("a", { href: "/api/receipts/file?id=" + r.id, download: "" },
           "Download " + r.extension.toUpperCase()) : null,
-        linked ? small(r.payee + " · " + r.category + " · #" + r.expense_id +
+        linked ? caption(origins[r.link_origin] || "Link origin unknown",
+          r.payee + " · " + r.category + " · #" + r.expense_id +
           (r.paid_on !== r.expense_date ? " · Expense " + fmt(r.expense_date) : ""))
           : !r.complete ? badge("Missing details", "neutral")
           : badge(r.choices.length ? r.choices.length === 1 ? "Possible match" : r.choices.length + " matches" : "No match"),
