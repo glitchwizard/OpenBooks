@@ -12,7 +12,7 @@ import history_cash
 import receipts
 from expenses import validate_date
 from fields import required_text
-from source_checks import DOCUMENTS, TYPES, check_links, kind, references, require
+from source_checks import DOCUMENTS, TYPES, check_links, kind, references, require, timesheet_key
 
 LIMIT = 16 * 1024 * 1024
 
@@ -84,8 +84,15 @@ def plan(db, fields, compare=False, save=False, period=None):
     for n, raw in enumerate(rows, 1):
         try:
             require(isinstance(raw, dict), "Expected a record.")
+            if raw.get("type") == "timesheet" and "id" not in raw:
+                raw = dict(raw, id=timesheet_key(raw))
             key = raw.get("id")
-            kind(key)
+            entity = kind(key)
+            if raw.get("type") == "timesheet":
+                require(entity == "timesheet", "Use a timesheet reference for a report row.")
+            if entity == "timesheet" and key in before:
+                require(timesheet_key(raw) == timesheet_key(before[key]),
+                        "Keep the original report and row for this timesheet reference.")
         except ValueError as exc:
             invalid.append(dict(id=f"Row {n}", state="unsupported", problem=str(exc)))
             continue
@@ -343,7 +350,7 @@ def listing(db, query):
         if needle and needle not in json.dumps(row, ensure_ascii=False).casefold() and not any(
                 needle in alias.casefold() for r in refs[key] + [key] for alias in aliases.get(r, [])):
             continue
-        state = row.get("status", "other")
+        state = row.get("status", "observed" if kind(key) == "timesheet" else "other")
         counts[str(state)] += 1
         if query.get("status") and query["status"] != state:
             continue
