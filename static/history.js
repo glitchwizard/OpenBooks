@@ -197,6 +197,8 @@
       ["Review reference", "Reason"], ...Object.entries(report.review),
       ["Year start", "Retained earnings", "Signed carry cents", "Original closing entry"],
       ...report.boundaries.map(b => [b.date, b.account, b.cents, b.entry || "Calculated"]),
+      ["Invoice", "Adjustment", "Date", "From", "To", "Amount cents", "Reversing payment", "Reversed on"],
+      ...report.adjustments.map(a => [a.invoice, a.id, a.date, a.unapplied, a.income, a.cents, a.reversed_by || "", a.reversed_on || ""]),
       ["Payment", "Invoice", "Received", "Applied", "Unapplied account", "Amount cents"],
       ...report.allocations.map(a => [a.payment, a.invoice, a.received, a.applied || "", a.unapplied || "", a.cents]),
       ["Section", "Total cents"], ...Object.entries(report.totals),
@@ -224,6 +226,9 @@
       review.length ? panel(element("p", "Some entries lack verified links. Cash totals may be incomplete.", "error"),
         detail("Review exclusions", review.map(([key, reason]) => row(view(key), small(reason))))) : null,
       block("metrics", Object.entries(titles).map(([k, title]) => metric(title, money(r.totals[k] || 0)))),
+      r.adjustments.length ? detail("Invoice income adjustments · " + r.adjustments.length, r.adjustments.map(a =>
+        row(view(a.invoice), caption(a.id, a.date), view(a.unapplied), small("to"), view(a.income), strong(money(a.cents)),
+          a.reversed_by ? small("Reversed " + a.reversed_on) : null, a.reversed_by ? view(a.reversed_by) : null))) : null,
       r.allocations.length ? detail("Payment allocations · " + r.allocations.length, r.allocations.map(a =>
         row(view(a.payment), a.invoice ? view(a.invoice) : small("Unallocated"),
           caption("Received " + a.received, a.applied ? "Applied " + a.applied : "Application unavailable"),

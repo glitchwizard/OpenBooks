@@ -206,6 +206,10 @@ def controls(report):
         prefix = item["payment"] + " · " + item["invoice"] + " · "
         for name in ("received", "applied", "unapplied", "cents"):
             values[prefix + name] = item[name]
+    for change in report["adjustments"]:
+        prefix = change["invoice"] + " · adjustment " + change["id"] + " · "
+        for name in ("date", "income", "unapplied", "cents", "reversed_by", "reversed_on"):
+            values[prefix + name] = change.get(name)
     for item in report["boundaries"]:
         values["Year start · " + item["date"] + " · " + item["account"]] = item["cents"]
     return values
@@ -216,7 +220,7 @@ def reports(records, start, end, projection=None):
     customer = Counter()
     sections = Counter(dict.fromkeys((*history_cash.RESULTS, "assets", "liabilities", "equity", "debits", "credits"), 0))
     paid = Counter()
-    aging, allocations, boundaries = [], [], []
+    aging, allocations, boundaries, adjustments = [], [], [], []
     events, review = projection or history_cash.project(records)
     for key, r in records.items():
         if kind(key) == "account":
@@ -265,6 +269,14 @@ def reports(records, start, end, projection=None):
     for key, r in records.items():
         if r.get("date", "") > end:
             continue
+        if kind(key) == "invoice":
+            for item in r.get("cash_adjustments", []):
+                payment = records.get(item.get("reversed_by"))
+                reversal = payment["date"] if payment and payment["date"] <= end else None
+                if r["date"] >= start or (reversal and reversal >= start):
+                    adjustments.append(dict(invoice=key, id=item["id"], date=r["date"], income=item["income"],
+                                            unapplied=item["unapplied"], cents=item["cents"], reversed_on=reversal,
+                                            reversed_by=payment["id"] if reversal else None))
         if kind(key) == "invoice" and r["status"] != "void" and r["cents"] != paid[key]:
             due = r.get("due")
             days = (date.fromisoformat(end) - date.fromisoformat(due)).days if due else None
@@ -282,7 +294,7 @@ def reports(records, start, end, projection=None):
     sections["profit"] = sections["operating"] + sections["other_income"] - sections["other_expense"]
     return dict(accounts=list(accounts.values()), totals=dict(sections), aging=aging, balances=dict(customer),
                 review={key: message for key, message in review.items() if records[key]["date"] <= end},
-                allocations=allocations, boundaries=boundaries)
+                allocations=allocations, boundaries=boundaries, adjustments=adjustments)
 
 
 def listing(db, query):
