@@ -216,7 +216,9 @@ def controls(report):
         for field in ("opening", "debit", "credit", "carry", "ending"):
             values[row["id"] + " · " + field] = row[field]
     for row in report["aging"]:
-        values[row["id"] + " · " + row["customer"] + " · " + row["group"]] = row["cents"]
+        label = row["id"] + " · " + row["customer"] + " · " + row["group"]
+        values[label] = row["cents"]
+        values[label + " · aging date"] = row["due"]
     for item in report["allocations"]:
         prefix = item["payment"] + " · " + item["invoice"] + " · "
         for name in ("received", "applied", "unapplied", "cents"):
@@ -230,29 +232,53 @@ def controls(report):
     return values
 
 
+def aging_row(record, cutoff, day, cents):
+    """Invoices age from their due date. Outstanding credits age from receipt."""
+    group = "Missing due date"
+    if day:
+        days = (date.fromisoformat(cutoff) - date.fromisoformat(day)).days
+        group = next((label for limit, label in (
+            (0, "Current"), (30, "1–30"), (60, "31–60"), (90, "61–90")) if days <= limit), "Over 90")
+    return dict(id=record["id"], customer=record["customer"], due=day, group=group, cents=cents)
+
+
 def reports(records, start, end, projection=None):
     accounts = {}
     customer = Counter()
     sections = Counter(dict.fromkeys((*history_cash.RESULTS, "assets", "liabilities", "equity", "debits", "credits"), 0))
     paid = Counter()
     aging, allocations, boundaries, adjustments = [], [], [], []
+    credits = []
     events, review = projection or history_cash.project(records)
+    review = dict(review)
     for key, r in records.items():
         if kind(key) == "account":
             accounts[key] = dict(id=key, name=r["name"], section=r["section"], opening=0, debit=0,
                                  credit=0, carry=0, ending=0, entries=[])
         elif kind(key) == "payment" and r["date"] <= end:
+            # Credits are as-of balances, even for receipts before the period start.
+            outstanding = r.get("unallocated", {}).get("cents", 0)
+            unknown = False
             for part in r["allocations"]:
                 invoice = records[part["invoice"]]
                 applied = history_cash.application_date(r, part, invoice)
-                if applied and applied <= end:
+                if not applied:
+                    unknown = True
+                elif applied <= end:
                     paid[part["invoice"]] += part["cents"]
+                else:
+                    outstanding += part["cents"]
                 if r["date"] >= start or (applied and start <= applied <= end):
                     allocations.append(dict(payment=key, invoice=part["invoice"], received=r["date"],
                                             applied=applied, unapplied=part.get("unapplied"), cents=part["cents"]))
             if "unallocated" in r and r["date"] >= start:
                 allocations.append(dict(payment=key, invoice="", received=r["date"], applied=None,
                                         unapplied=r["unallocated"]["income"], cents=r["unallocated"]["cents"]))
+            if unknown or (outstanding and key in review):
+                reason = review.get(key, "Application date unknown.")
+                review[key] = reason + " Verify the customer credit before including it in aging."
+            elif outstanding:
+                credits.append(aging_row(r, end, r["date"], -outstanding))
     for event in events:
         day = event["date"]
         if day > end:
@@ -293,13 +319,10 @@ def reports(records, start, end, projection=None):
                                             unapplied=item["unapplied"], cents=item["cents"], reversed_on=reversal,
                                             reversed_by=payment["id"] if reversal else None))
         if kind(key) == "invoice" and r["status"] != "void" and r["cents"] != paid[key]:
-            due = r.get("due")
-            days = (date.fromisoformat(end) - date.fromisoformat(due)).days if due else None
-            bucket = "Missing due date" if days is None else next(label for limit, label in [
-                (0, "Current"), (30, "1–30"), (60, "31–60"), (90, "61–90"), (4000000, "Over 90")] if days <= limit)
-            owed = r["cents"] - paid[key]
-            customer[r["customer"]] += owed
-            aging.append(dict(id=key, customer=r["customer"], due=due, group=bucket, cents=owed))
+            aging.append(aging_row(r, end, r.get("due"), r["cents"] - paid[key]))
+    aging.extend(credits)
+    for row in aging:
+        customer[row["customer"]] += row["cents"]
     for a in accounts.values():
         sections["debits" if a["ending"] >= 0 else "credits"] += abs(a["ending"])
         section = a["section"]

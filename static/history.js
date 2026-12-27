@@ -207,7 +207,8 @@
       ["Payment", "Invoice", "Received", "Applied", "Unapplied account", "Amount cents"],
       ...report.allocations.map(a => [a.payment, a.invoice, a.received, a.applied || "", a.unapplied || "", a.cents]),
       ["Section", "Total cents"], ...Object.entries(report.totals),
-      ["Invoice", "Customer", "Due", "Aging", "Cents"], ...report.aging.map(r => [r.id, r.customer, r.due || "", r.group, r.cents])];
+      ["Customer", "Net receivable cents"], ...Object.entries(report.balances),
+      ["Invoice or payment", "Customer", "Due or received", "Aging", "Cents"], ...report.aging.map(r => [r.id, r.customer, r.due || "", r.group, r.cents])];
     const csv = rows.map(r => r.map(v => {
       const prefix = typeof v === "string" && /^\s*[=+@-]/.test(v) ? "'" : "";
       return '"' + prefix + String(v).replaceAll('"', '""') + '"';
@@ -245,8 +246,12 @@
         "Opening " + money(a.opening) + " · Debits " + money(a.debit) + " · Credits " + money(a.credit) +
         (a.carry ? " · Year carry " + money(a.carry) : "") + " · Ending " + money(a.ending)),
         row(view(a.id), ...[...new Set(a.entries)].map(view))))),
-      detail("Customer aging · " + r.aging.length, r.aging.map(a => row(caption(data.names[a.customer] + " · " + a.customer,
-        (a.due || "Due date unknown") + " · " + a.group), view(a.id), strong(money(a.cents))))));
+      detail("Customer aging · " + r.aging.length,
+        Object.entries(r.balances).map(([key, cents]) => row(
+          caption(data.names[key] + " · " + key, "Net receivable"), strong(money(cents)))),
+        r.aging.map(a => row(caption(data.names[a.customer] + " · " + a.customer,
+          (a.cents < 0 ? "Credit received " + a.due : a.due ? "Due " + a.due : "Due date unknown") +
+          " · " + a.group), view(a.id), strong(money(a.cents))))));
     details.className = "card";
     return details;
   }

@@ -58,7 +58,7 @@ At January 31 the customer owes $40. This sale adds zero cash assets and income.
 
 Ordinary allocations take effect on receipt. For a partial payment against several income accounts, supply `categories` on the allocation, an array of original `income` account IDs and positive `cents` in separate objects. They must add to the allocation and stay within the invoice amounts. History never prorates an unknown split.
 
-For money originally reported as unapplied, record the verified `unapplied` income account and `applied_on` date. A receipt before the invoice requires both. A remaining unapplied portion belongs in `unallocated` on the payment. Here $25 arrives on March 3 and $15 moves to the invoice income category on March 12. The remaining $10 stays unapplied. The change on March 12 reduces aging and leaves total income unchanged.
+For money originally reported as unapplied, record the verified `unapplied` income account and `applied_on` date. A receipt before the invoice requires both. A remaining unapplied portion belongs in `unallocated` on the payment. Here $25 arrives on March 3 and $15 moves to the invoice income category on March 12. The remaining $10 stays unapplied. The change on March 12 reduces the open invoice and the credit by the same amount. Total income stays unchanged.
 
 ```json
 {
@@ -67,6 +67,16 @@ For money originally reported as unapplied, record the verified `unapplied` inco
   "unallocated":{"income":"account:held","cents":1000}
 }
 ```
+
+**Customer aging** shows the net receivable for each customer and the individual invoice and credit rows behind it. In this example, a $40 invoice dated March 10 leaves these balances.
+
+| Through | Open invoice | Customer credit | Net receivable |
+| --- | ---: | ---: | ---: |
+| March 8 | — | −$25 | −$25 |
+| March 10 | $40 | −$25 | $15 |
+| March 12 | $25 | −$10 | $15 |
+
+Open the payment reference to check the credit. Credits age from the payment date, including payments received before the report period. Each receipt contributes one negative row for its remaining amount. Invoice rows age from their due dates. A missing posting or an unresolved application can leave a credit out of aging. Check **Review exclusions** before relying on the balance. The CSV includes net customer balances and uses **Invoice or payment** and **Due or received** for the aging reference and date.
 
 Keep the original invoice, payment and account records alongside this allocation. If the entire receipt remains unapplied, use an empty `allocations` array and the full amount in `unallocated`. A missing allocation date for an advance leaves aging unresolved. Unsupported splits hold the whole collection out of the cash calculation. Check **Payment allocations** and the CSV against the original dates and income categories even when profit agrees.
 
