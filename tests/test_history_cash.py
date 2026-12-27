@@ -100,6 +100,61 @@ class CashHistoryTests(HistoryCase):
         self.assertIn("payment:p", self.post(rows)["warnings"])
         self.assertTrue(any("held" in w for w in self.post(rows)["warnings"]["payment:p"]))
 
+    def test_invoice_adjustment_and_verified_reversal_survive_restore(self):
+        rows = sale("2024-01-30", "paid") + receipt("p", "2024-02-04", 4000)
+        adjustment = dict(id="cash-row", date=rows[5]["date"], income="account:work",
+                          unapplied="account:held", cents=750)
+        rows[5]["cash_adjustments"] = [adjustment]
+        self.save(rows)
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": len(rows)})
+        self.restore()
+        jan = self.report(end=DAY)
+        self.assertEqual(jan["balances"]["customer:a"], 4000)
+        self.assertEqual((jan["totals"]["profit"], jan["totals"]["assets"]), (0, 0))
+        self.assertEqual(accounts(jan)["work"]["credit"], 750)
+        self.assertEqual(accounts(jan)["held"]["debit"], 750)
+        self.assertEqual(accounts(jan)["work"]["entries"], ["entry:bill"])
+        after = self.report()
+        self.assertEqual((accounts(after)["work"]["ending"], accounts(after)["held"]["ending"]), (-4750, 750))
+        self.assertEqual(after["totals"]["profit"], 4000)
+        adjustment["reversed_by"] = "payment:p"
+        changes = self.post(rows, "compare")["differences"]
+        self.assertTrue(any(d["field"].endswith("reversed_on") for d in changes))
+        self.save(rows, changed=True)
+        self.restore()
+        self.assertIsNone(self.report(end=DAY)["adjustments"][0]["reversed_on"])
+        feb = self.report(start="2024-02-01")
+        self.assertEqual(feb["adjustments"][0]["reversed_on"], "2024-02-04")
+        self.assertEqual(accounts(feb)["work"]["credit"], 3250)
+        self.assertEqual(accounts(feb)["work"]["debit"], 0)
+        self.assertEqual(accounts(feb)["held"]["credit"], 750)
+        self.assertEqual(accounts(feb)["held"]["ending"], 0)
+        self.assertEqual(feb["totals"]["profit"], 4000)
+        self.assertFalse(feb["aging"])
+        for row in (rows[6], rows[-1]):
+            self.assertEqual(self.get("?ref=" + row["id"])["versions"][0]["record"], row)
+
+    def test_reject_duplicate_or_unsubstantiated_income_adjustments(self):
+        rows = sale(status="partial") + receipt("p", "2024-02-04", 500)
+        change = dict(id="cash-row", date=DAY, income="account:work", unapplied="account:held", cents=750)
+        rows[5]["cash_adjustments"] = [change]
+        for wrong in [dict(date="2024-02-01"), dict(cents=True), dict(cents=0), dict(cents=4001),
+                      dict(unapplied="account:bank"), dict(unapplied="account:work"), dict(income="account:held"),
+                      dict(reversed_by="payment:other"), dict(reversed_by="payment:p")]:
+            bad = deepcopy(rows)
+            bad[5]["cash_adjustments"][0].update(wrong)
+            self.assertFalse(self.post(bad)["ready"])
+        self.assertFalse(self.post(rows + [dict(rows[5], id="invoice:duplicate")])["ready"])
+        rows[5]["cash_adjustments"].append(dict(change, id="copy"))
+        self.assertFalse(self.post(rows)["ready"])
+        rows[5]["cash_adjustments"].pop()
+        delayed = deepcopy(rows)
+        delayed[5]["cash_adjustments"][0].update(reversed_by="payment:p", cents=500)
+        delayed[7]["allocations"][0].update(applied_on="2024-02-06")
+        self.assertFalse(self.post(delayed)["ready"])
+        rows[7]["allocations"][0].update(unapplied="account:held", applied_on="2024-02-06")
+        self.assertFalse(self.post(rows)["ready"])
+
     def test_partial_split_needs_source_categories(self):
         rows = sale(status="partial") + receipt("p", DAY, 1000) + [account("goods", "income")]
         rows[6]["postings"][1]["cents"] = -3000

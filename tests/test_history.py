@@ -57,7 +57,7 @@ class HistoryCase(LocalServer):
         return result
 
     def restore(self):
-        copy = self.server.db_path.with_suffix(".copy")
+        copy = self.server.db_path.with_name(self.server.db_path.name + ".copy")
         with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(copy)) as target:
             db.backup(target)
         self.server.db_path = copy

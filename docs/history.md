@@ -70,6 +70,22 @@ For money originally reported as unapplied, record the verified `unapplied` inco
 
 Keep the original invoice, payment and account records alongside this allocation. If the entire receipt remains unapplied, use an empty `allocations` array and the full amount in `unallocated`. A missing allocation date for an advance leaves aging unresolved. Unsupported splits hold the whole collection out of the cash calculation. Check **Payment allocations** and the CSV against the original dates and income categories even when profit agrees.
 
+### Invoice income adjustments
+
+A cash report can show a separate debit to Unapplied cash and a credit to Sales on the invoice date. Verify both sides against the original dated report rows and invoice ID. Only then add `cash_adjustments` to the linked invoice. For example, this adjustment moves $7.50 between two income accounts on January 30. Profit, bank balances and the $40 owed in the example above stay unchanged.
+
+```json
+{
+  "cash_adjustments": [
+    {"id":"cash-row","date":"2024-01-30","income":"account:work","unapplied":"account:held","cents":750,"reversed_by":"payment:P"}
+  ]
+}
+```
+
+Include the separate income account `account:held` in the package. Supply `reversed_by` only when a source report credits Unapplied cash on the linked receipt date. Here the payment credits $32.50 to work and $7.50 to Unapplied cash. Without that evidence, omit the reversal. Review the two balances and **Invoice income adjustments** in the report and export.
+
+Use a single documented total per account pair on an invoice. A payment already classified as an advance handles its own application. Combining both treatments on the same invoice is unsupported. Keep the original report for comparison and leave any unclear split under review.
+
 ### Retained earnings
 
 On the verified equity account, include `"year_starts":["2025-01-01","2026-01-01"]` for those two confirmed openings. Supply the prior history and only the boundaries supported by the source. Before activity on each date, History moves the previous result into retained earnings and starts income and expense balances at zero. Losses reduce retained earnings. A start inside a longer report appears as a signed year carry, separate from period profit. No working journal entry is created.

@@ -208,6 +208,20 @@ def references(row, warning):
             require(row["due"] >= row["date"], "Due date precedes issue.")
         else:
             warning("Due date unknown.")
+        if "cash_adjustments" in row:
+            require("entry" in row, "Link the original invoice posting for cash adjustments.")
+            identifiers, pairs = set(), set()
+            for change in lines(row, "cash_adjustments"):
+                identifier = required_text(change, "id", 180)
+                validate_date(change.get("date"))
+                require(change["date"] == row["date"], "Check the original invoice adjustment date.")
+                amount(change.get("cents"))
+                pair = (link(change.get("income"), "account"), link(change.get("unapplied"), "account"))
+                require(identifier not in identifiers and pair not in pairs, "Duplicate invoice adjustment.")
+                identifiers.add(identifier)
+                pairs.add(pair)
+                if "reversed_by" in change:
+                    link(change["reversed_by"], "payment")
         items = lines(row, "lines")
         seen = set()
         for item in items:

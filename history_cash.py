@@ -57,6 +57,26 @@ def sale(records, invoice):
     return receivable, income
 
 
+def invoice_adjustment(records, invoice, income, advances):
+    """Only accept the separate, balanced classification shown on the original invoice date."""
+    key = invoice["id"]
+    check(key, key not in advances, "Check for an existing reclassification of an advance.")
+    adjusted, postings = Counter(), []
+    for item in invoice["cash_adjustments"]:
+        source, target, cents = item["unapplied"], item["income"], item["cents"]
+        check(key, records[source]["section"] in INCOME and source not in income,
+              "Check the separate unapplied income account.")
+        adjusted[target] += cents
+        check(key, adjusted <= income, "Adjustment exceeds the original invoice income.")
+        if "reversed_by" in item:
+            payment = records[item["reversed_by"]]
+            check(key, payment.get("entry") and any(p["invoice"] == key for p in payment["allocations"]),
+                  "Link the original receipt reversing this invoice adjustment.")
+        add(postings, source, cents)
+        add(postings, target, -cents)
+    return dict(id=invoice["entry"], date=invoice["date"], postings=postings)
+
+
 def categories(part, invoice, income, used):
     key = invoice["id"]
     if "categories" in part:
@@ -101,8 +121,11 @@ def collection(records, payment, sales, used, review):
             proceeds.append(p)
     check(key, sum(credits.values()) == payment["cents"], "Check income against payment.")
     direct = all(records[a]["section"] in INCOME for a in credits)
-    if direct and not held and all(not {"categories", "unapplied"} & p.keys()
-                                   and application_date(payment, p, records[p["invoice"]]) == day for p in parts):
+    reversals = {p["invoice"]: [a for a in records[p["invoice"]].get("cash_adjustments", [])
+                                if a.get("reversed_by") == key] for p in parts}
+    if direct and not held and not any(reversals.values()) and all(
+            not {"categories", "unapplied"} & p.keys()
+            and application_date(payment, p, records[p["invoice"]]) == day for p in parts):
         # The original already records cash income. Still check the invoice categories
         # when every sale has an accrual posting with independently identified income.
         if all(p["invoice"] in sales for p in parts):
@@ -145,7 +168,15 @@ def collection(records, payment, sales, used, review):
                 add(lines, account, -cents)
             later.append(dict(id=ref, date=applied, postings=lines))
         else:
-            recognized.update(split)
+            # Reassign only the evidenced part of this receipt. Keep gross activity
+            # intact without adding a synthetic debit and credit for the reversal.
+            remaining = split.copy()
+            for change in reversals[target]:
+                account, cents = change["income"], change["cents"]
+                check(key, remaining[account] >= cents, "Reversal exceeds the linked payment category.")
+                remaining[account] -= cents
+                recognized[change["unapplied"]] += cents
+            recognized.update(+remaining)
     if held and not direct:
         check(key, len(credits) == 1, "Check the unallocated receivable.")
         expected[next(iter(credits))] += held["cents"]
@@ -173,6 +204,11 @@ def project(records):
             linked.add(ref)
             if entity == "invoice":
                 sales[key] = sale(records, row)
+    advances = {p["invoice"] for key, row in records.items() if kind(key) == "payment"
+                for p in row["allocations"] if "unapplied" in p or row["date"] < records[p["invoice"]]["date"]}
+    for key, (_, income) in sales.items():
+        if "cash_adjustments" in records[key]:
+            events.append(invoice_adjustment(records, records[key], income, advances))
     retained = set(starts.values())
     for key, row in records.items():
         entity = kind(key)
@@ -201,6 +237,10 @@ def project(records):
     if starts:
         check(next(iter(starts.values())), len({day[5:] for day in starts}) == 1,
               "Use a consistent verified fiscal year start.")
+    for key in sales:
+        for change in records[key].get("cash_adjustments", []):
+            check(key, change.get("reversed_by") not in review,
+                  "Resolve the collection split before verifying a reversal.")
     for day, target in starts.items():
         events.append(dict(id=target, date=day, original=closing.get(day)))
     events.sort(key=lambda e: (e["date"], kind(e["id"]) != "account", e["id"]))
