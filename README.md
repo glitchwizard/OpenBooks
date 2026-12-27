@@ -112,7 +112,7 @@ OpenBooks is an early, single-user bookkeeping app for small businesses. The goa
 | [Invoice time and record full or partial payments](docs/walkthrough.md#3-bill-two-hours-once) | You can split one payment across open invoices for the same customer. Match its full deposit once. |
 | Bring forward open invoices and view aging | Enter prior payments and due dates separately. Review missing due dates and disputes. |
 | Map accounts and enter verified opening balances | Start in empty books. Prepare the account and balance files manually. Keep the original records. |
-| Inspect a balanced journal and export cash-basis reports | Calendar year, USD, supported entries only. Compare every account to independent records. |
+| Inspect a balanced journal and export cash-basis reports | [History](docs/history.md#cash-reports-from-a-journal) uses linked collections, unapplied receipts and verified fiscal openings. Review exclusions, aging and each account against independent records. Working books use calendar years and USD. |
 
 **Considering a switch?** [Preserve a readable archive](docs/archive.md), [compare reviewed receipts](docs/archive.md#compare-reviewed-receipts-with-a-separate-register) and [try a fictional month](docs/switching.md). The example follows a prior check, a card refund, a transfer and a customer payment through three statements and a restored copy. Compare your own books privately before relying on the results.
 

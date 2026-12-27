@@ -35,7 +35,7 @@ def payment(ref, customer, invoice_ref, cents, day=DAY, **fields):
                 allocations=[dict(invoice="invoice:" + invoice_ref, cents=cents)]) | fields
 
 
-class HistoryTests(LocalServer):
+class HistoryCase(LocalServer):
     def setUp(self):
         self.server.db_path = self.server.db_path.with_name(self._testMethodName + ".sqlite3")
         openbooks.initialize(self.server.db_path)
@@ -63,6 +63,8 @@ class HistoryTests(LocalServer):
         self.server.db_path = copy
         openbooks.initialize(copy)
 
+
+class HistoryTests(HistoryCase):
     def test_offsetting_originals_keep_gross_activity_and_both_lines(self):
         transfer = entry("zero", "cash", "card", 0, kind="Transfer")
         credit = entry("offset", "card", "card", 2100, kind="Credit Card Credit")

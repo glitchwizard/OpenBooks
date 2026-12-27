@@ -190,9 +190,15 @@
   }
 
   function exportReport(report) {
-    const rows = [["Cash basis", criteria.start || "First available", criteria.end || localToday()],
-      ["Account", "Name", "Section", "Opening cents", "Debit cents", "Credit cents", "Ending cents"],
-      ...report.accounts.map(a => [a.id, a.name, a.section, a.opening, a.debit, a.credit, a.ending]),
+    const provisional = Object.keys(report.review).length > 0;
+    const rows = [[provisional ? "Provisional cash report" : "Cash basis", criteria.start || "First available", criteria.end || localToday()],
+      ["Account", "Name", "Section", "Opening cents", "Debit cents", "Credit cents", "Year carry cents", "Ending cents"],
+      ...report.accounts.map(a => [a.id, a.name, a.section, a.opening, a.debit, a.credit, a.carry, a.ending]),
+      ["Review reference", "Reason"], ...Object.entries(report.review),
+      ["Year start", "Retained earnings", "Signed carry cents", "Original closing entry"],
+      ...report.boundaries.map(b => [b.date, b.account, b.cents, b.entry || "Calculated"]),
+      ["Payment", "Invoice", "Received", "Applied", "Unapplied account", "Amount cents"],
+      ...report.allocations.map(a => [a.payment, a.invoice, a.received, a.applied || "", a.unapplied || "", a.cents]),
       ["Section", "Total cents"], ...Object.entries(report.totals),
       ["Invoice", "Customer", "Due", "Aging", "Cents"], ...report.aging.map(r => [r.id, r.customer, r.due || "", r.group, r.cents])];
     const csv = rows.map(r => r.map(v => {
@@ -210,12 +216,24 @@
     const titles = { income: "Income", expense: "Expenses", operating: "Operating profit", other_income: "Other income",
       other_expense: "Other expenses", profit: "Net profit", assets: "Assets", liabilities: "Liabilities",
       equity: "Equity with results", debits: "Ending debits", credits: "Ending credits" };
-    const details = detail("Cash reports · " + (criteria.start || "First available") + " through " + (criteria.end || localToday()),
+    const review = Object.entries(r.review);
+    const title = review.length ? "Provisional cash reports · " + review.length + " to review" : "Cash reports";
+    const details = detail(title + " · " + (criteria.start || "First available") + " through " + (criteria.end || localToday()),
       row(small("All source accounts in the selected dates. Other search filters apply only to the list. Check coverage before relying on totals."),
         button("Export reports", () => exportReport(r))),
+      review.length ? panel(element("p", "Some entries lack verified links. Cash totals may be incomplete.", "error"),
+        detail("Review exclusions", review.map(([key, reason]) => row(view(key), small(reason))))) : null,
       block("metrics", Object.entries(titles).map(([k, title]) => metric(title, money(r.totals[k] || 0)))),
+      r.allocations.length ? detail("Payment allocations · " + r.allocations.length, r.allocations.map(a =>
+        row(view(a.payment), a.invoice ? view(a.invoice) : small("Unallocated"),
+          caption("Received " + a.received, a.applied ? "Applied " + a.applied : "Application unavailable"),
+          a.unapplied ? view(a.unapplied) : null, strong(money(a.cents))))) : null,
+      r.boundaries.length ? detail("Retained earnings · year openings", r.boundaries.map(b =>
+        row(caption(b.date, "Signed carry"), view(b.account), b.entry ? view(b.entry) : small("Calculated"),
+          strong(money(b.cents))))) : null,
       detail("Account activity · debit positive", r.accounts.map(a => detail(caption(a.name + " · " + a.id + " · " + a.section,
-        "Opening " + money(a.opening) + " · Debits " + money(a.debit) + " · Credits " + money(a.credit) + " · Ending " + money(a.ending)),
+        "Opening " + money(a.opening) + " · Debits " + money(a.debit) + " · Credits " + money(a.credit) +
+        (a.carry ? " · Year carry " + money(a.carry) : "") + " · Ending " + money(a.ending)),
         row(view(a.id), ...[...new Set(a.entries)].map(view))))),
       detail("Customer aging · " + r.aging.length, r.aging.map(a => row(caption(data.names[a.customer] + " · " + a.customer,
         (a.due || "Due date unknown") + " · " + a.group), view(a.id), strong(money(a.cents))))));

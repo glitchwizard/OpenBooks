@@ -99,6 +99,13 @@ def references(row, warning):
     if entity == "account":
         require(row.get("section") in SECTIONS, "Unsupported account section.")
         require(type(row.get("active")) is bool, "Preserve active status.")
+        if "year_starts" in row:
+            starts = row["year_starts"]
+            require(row["section"] == "equity" and isinstance(starts, list) and starts,
+                    "Supply verified fiscal starts on the retained earnings account.")
+            for day in starts:
+                validate_date(day)
+            require(len(starts) == len(set(starts)), "Duplicate year boundary.")
         if row.get("parent") is not None:
             link(row["parent"], "account")
         if "code" in row:
@@ -108,6 +115,8 @@ def references(row, warning):
         required_text(row, "kind", 80)
         if row.get("party") is not None:
             link(row["party"], "customer", "vendor")
+        if "closes_on" in row:
+            validate_date(row["closes_on"])
         postings = lines(row, "postings")
         for p in postings:
             link(p.get("account"), "account")
@@ -191,6 +200,8 @@ def references(row, warning):
     elif entity == "invoice":
         link(row.get("customer"), "customer")
         required_text(row, "reference", 160)
+        if "entry" in row:
+            link(row["entry"], "entry")
         status("open", "partial", "paid", "deposited", "overdue", "void", "disputed")
         if row.get("due") is not None:
             validate_date(row["due"])
@@ -211,10 +222,27 @@ def references(row, warning):
                 "Invoice total differs from the lines.")
     elif entity == "payment":
         link(row.get("customer"), "customer")
-        parts = lines(row, "allocations")
+        remainder = 0
+        if "unallocated" in row:
+            held = row["unallocated"]
+            require(isinstance(held, dict), "Check the unallocated receipt.")
+            link(held.get("income"), "account")
+            remainder = amount(held.get("cents"))
+        parts = [] if remainder and row.get("allocations") == [] else lines(row, "allocations")
         for p in parts:
             link(p.get("invoice"), "invoice")
-        require(sum(amount(p.get("cents")) for p in parts) == amount(row.get("cents")), "Check payment allocations.")
+            if "applied_on" in p:
+                validate_date(p["applied_on"])
+            if "unapplied" in p:
+                link(p["unapplied"], "account")
+            if "categories" in p:
+                categories = lines(p, "categories")
+                for split in categories:
+                    link(split.get("income"), "account")
+                require(sum(amount(x.get("cents")) for x in categories) == p.get("cents"),
+                        "Check allocation categories.")
+        require(remainder + sum(amount(p.get("cents")) for p in parts) == amount(row.get("cents")),
+                "Check payment allocations.")
         require(len({p["invoice"] for p in parts}) == len(parts), "Repeated invoice allocation.")
         if row.get("deposit"):
             link(row["deposit"], "deposit")
@@ -334,8 +362,11 @@ def check_links(records, refs, chart, problems, warnings):
             elif entity == "payment":
                 for p in row["allocations"]:
                     invoice = records[p["invoice"]]
-                    require(invoice["customer"] == row["customer"] and invoice["date"] <= row["date"]
-                            and invoice["status"] != "void", "Check invoice customer, status and date.")
+                    require(invoice["customer"] == row["customer"] and invoice["status"] != "void",
+                            "Check invoice customer and status.")
+                    if "applied_on" in p:
+                        require(p["applied_on"] >= max(invoice["date"], row["date"]),
+                                "Application precedes payment or invoice.")
                     paid[p["invoice"]] += p["cents"]
                 if row.get("deposit"):
                     require(records[row["deposit"]]["date"] >= row["date"], "Deposit precedes payment.")
@@ -346,9 +377,6 @@ def check_links(records, refs, chart, problems, warnings):
                     unique(settled, ("collection", row["entry"]))
                     require(event["date"] == row["date"] and event.get("party") == row["customer"],
                             "Check collection posting date and customer.")
-                    income = sum(-p["cents"] for p in event["postings"]
-                                 if records[p["account"]]["section"] in ("income", "other_income"))
-                    require(income == row["cents"], "Check income against payment.")
             elif entity == "deposit" and row.get("bank"):
                 bank = records[row["bank"]]
                 unique(settled, ("deposit", row["bank"]))

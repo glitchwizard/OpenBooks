@@ -29,6 +29,53 @@ Start a fresh demo and save this example as `shop.json` outside your checkout. A
 3. Choose **Clear**, reopen the import panel and preview the same file. Expect five unchanged rows. The expense is still $19 in History. The demo's own Expenses total never changed.
 4. In a separate copy, change the name of the vendor and keep its ID. Preview shows the change. Saving requires a second acknowledgment. Earlier versions stay available. Searching the old name still finds the purchase.
 
+## Cash reports from a journal
+
+Use **History → Cash reports** and choose the same dates as the independent cash report. The report includes all accounts. A provisional heading means that some links or classifications need review. Open **Review exclusions** for the source IDs. A period without warnings can still be incomplete. Verify source coverage separately.
+
+### Invoices and collections
+
+Keep both original journal entries. On an invoice, `entry` identifies the `Invoice` journal record with the original debit to a receivable in the asset section and the credits to income. The entry's `party`, date and total must match the invoice. On a payment, `entry` identifies the original collection from that same customer. Each journal entry can be used once. Use original links only.
+
+For example, add accounts `account:ar` (asset), `account:bank` (bank) and `account:work` (income) and customer `customer:a` to a test package with these four records.
+
+```json
+[
+  {"id":"invoice:A","date":"2024-01-30","due":"2024-02-15","customer":"customer:a","status":"paid",
+   "reference":"A","entry":"entry:bill","cents":4000,"lines":[{"id":"1","income":"account:work","cents":4000}]},
+  {"id":"entry:bill","date":"2024-01-30","party":"customer:a","kind":"Invoice","description":"Design",
+   "postings":[{"account":"account:ar","cents":4000},{"account":"account:work","cents":-4000}]},
+  {"id":"payment:P","date":"2024-02-04","customer":"customer:a","entry":"entry:paid","cents":4000,
+   "allocations":[{"invoice":"invoice:A","cents":4000}]},
+  {"id":"entry:paid","date":"2024-02-04","party":"customer:a","kind":"Payment","description":"Collected",
+   "postings":[{"account":"account:bank","cents":4000},{"account":"account:ar","cents":-4000}]}
+]
+```
+
+At January 31 the customer owes $40. This sale adds zero cash assets and income. In February it adds $40 to both. A collection already credited to income counts once. An unlinked `Invoice` or `Payment` with a receivable posting stays available in History but is excluded from cash activity. Other journal kinds keep their original treatment. Check nonstandard labels, missing links, taxes, discounts, fees and other unsupported splits against the original report before relying on the totals.
+
+### Allocations and unapplied cash
+
+Ordinary allocations take effect on receipt. For a partial payment against several income accounts, supply `categories` on the allocation, an array of original `income` account IDs and positive `cents` in separate objects. They must add to the allocation and stay within the invoice amounts. History never prorates an unknown split.
+
+For money originally reported as unapplied, record the verified `unapplied` income account and `applied_on` date. A receipt before the invoice requires both. A remaining unapplied portion belongs in `unallocated` on the payment. Here $25 arrives on March 3 and $15 moves to the invoice income category on March 12. The remaining $10 stays unapplied. The change on March 12 reduces aging and leaves total income unchanged.
+
+```json
+{
+  "id":"payment:early","date":"2024-03-03","entry":"entry:early","customer":"customer:a","cents":2500,
+  "allocations":[{"invoice":"invoice:later","cents":1500,"unapplied":"account:held","applied_on":"2024-03-12"}],
+  "unallocated":{"income":"account:held","cents":1000}
+}
+```
+
+Keep the original invoice, payment and account records alongside this allocation. If the entire receipt remains unapplied, use an empty `allocations` array and the full amount in `unallocated`. A missing allocation date for an advance leaves aging unresolved. Unsupported splits hold the whole collection out of the cash calculation. Check **Payment allocations** and the CSV against the original dates and income categories even when profit agrees.
+
+### Retained earnings
+
+On the verified equity account, include `"year_starts":["2025-01-01","2026-01-01"]` for those two confirmed openings. Supply the prior history and only the boundaries supported by the source. Before activity on each date, History moves the previous result into retained earnings and starts income and expense balances at zero. Losses reduce retained earnings. A start inside a longer report appears as a signed year carry, separate from period profit. No working journal entry is created.
+
+For a source closing entry dated the day before or the day of the opening, set `closes_on` to the new year's first date. Its postings must match the previous balances exactly. History uses that close once at the opening. A second close or conflicting target blocks import. Check unmarked transfers between results and retained earnings under **Review exclusions**.
+
 ## Prepare a package
 
 Use one stable source name per database and one unique `type:id` for each original object. Include linked records in the same batch or load their dependencies first. Use up to 10,000 records and 16 MB per request. Keep both sides of a circular relationship, such as billed time and its invoice, together. Reusing an ID updates that record only after review. Omitting a record from an import never deletes it.
