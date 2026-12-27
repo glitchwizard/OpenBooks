@@ -81,12 +81,16 @@ class CashHistoryTests(HistoryCase):
         self.restore()
         early = self.report(end="2024-03-08")
         self.assertEqual(early["totals"]["profit"], 2500)
-        self.assertFalse(early["aging"])
+        self.assertEqual(early["aging"], [dict(id="payment:p", customer="customer:a", due="2024-03-03",
+                                                group="1–30", cents=-2500)])
+        self.assertEqual(early["balances"], {"customer:a": -2500})
         self.assertEqual(accounts(early)["held"]["ending"], -2500)
         self.assertEqual(self.report(end="2024-03-10")["aging"][0]["cents"], 4000)
         later = self.report(start="2024-03-12")
         self.assertEqual(later["totals"]["profit"], 0)
-        self.assertEqual(later["aging"][0]["cents"], 2500)
+        self.assertEqual([(a["id"], a["cents"]) for a in later["aging"]],
+                         [("invoice:A", 2500), ("payment:p", -1000)])
+        self.assertEqual(later["balances"], {"customer:a": 1500})
         self.assertEqual(accounts(later)["held"]["ending"], -1000)
         self.assertEqual(accounts(later)["work"]["ending"], -1500)
         self.assertEqual(later["allocations"][0]["received"], "2024-03-03")
@@ -99,6 +103,65 @@ class CashHistoryTests(HistoryCase):
         part.pop("applied_on")
         self.assertIn("payment:p", self.post(rows)["warnings"])
         self.assertTrue(any("held" in w for w in self.post(rows)["warnings"]["payment:p"]))
+
+    def test_credit_ages_from_receipt_until_verified_application_across_months(self):
+        part = dict(invoice="invoice:A", cents=4000, applied_on="2024-03-04", unapplied="account:held")
+        rows = sale("2024-03-01", "paid") + receipt("advance", DAY, 4000, allocations=[part])
+        self.save(rows)
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": len(rows)})
+        self.restore()
+        self.restore()
+        self.assertFalse(self.report(end="2024-01-30")["aging"])
+        for start, end, group in [(DAY, DAY, "Current"), ("2024-02-01", "2024-02-29", "1–30"),
+                                  ("2024-03-01", "2024-03-03", "31–60")]:
+            result = self.report(start, end)
+            credits = [r for r in result["aging"] if r["id"] == "payment:advance"]
+            self.assertEqual(credits, [dict(id="payment:advance", customer="customer:a", due=DAY,
+                                            group=group, cents=-4000)])
+            self.assertEqual(result["balances"], {"customer:a": 0 if end >= "2024-03-01" else -4000})
+            self.assertEqual(result["totals"]["profit"], 4000 if start == DAY else 0)
+        settled = self.report(start="2024-03-04")
+        self.assertFalse(settled["aging"] or settled["balances"] or settled["totals"]["profit"])
+        self.assertIn("invoice:A", self.get("?ref=payment:advance")["related"])
+        rows[7]["allocations"][0]["applied_on"] = "2024-03-03"
+        differences = self.post(rows, "compare?end=2024-03-03")["differences"]
+        self.assertTrue(any(d["field"].startswith("payment:advance · customer:a") for d in differences))
+
+    def test_age_only_the_pending_portion_and_keep_customers_separate(self):
+        rows = sale(DAY, "paid")
+        rows += [dict(rows[5], id="invoice:B", reference="B", entry="entry:B",
+                      status="partial", date="2024-02-12"),
+                 dict(rows[6], id="entry:B", date="2024-02-12")]
+        rows += receipt("split", DAY, 5500, allocations=[
+            dict(invoice="invoice:A", cents=4000),
+            dict(invoice="invoice:B", cents=1500, applied_on="2024-02-12", unapplied="account:held")])
+        rows += [dict(id="customer:b", name="Example"),
+                 invoice("C", "b", 1500, due="2024-02-10")]
+        self.save(rows)
+        self.restore()
+        early = self.report(end="2024-02-04")
+        self.assertEqual(early["balances"], {"customer:a": -1500, "customer:b": 1500})
+        self.assertEqual({r["id"]: r["cents"] for r in early["aging"]},
+                         {"invoice:C": 1500, "payment:split": -1500})
+        self.assertEqual(self.report(end="2024-02-12")["balances"], {"customer:a": 2500, "customer:b": 1500})
+
+    def test_missing_credit_evidence_is_flagged_without_guessing(self):
+        part = dict(invoice="invoice:A", cents=2500, unapplied="account:held")
+        rows = sale("2024-03-10", "partial") + receipt("p", DAY, 2500, allocations=[part])
+        self.save(rows)
+        for missing in ("application date", "posting", "unapplied category"):
+            with self.subTest(missing=missing):
+                changed = deepcopy(rows)
+                if missing != "application date":
+                    changed[7]["allocations"][0]["applied_on"] = "2024-03-15"
+                if missing == "posting":
+                    del changed[7]["entry"]
+                if missing == "unapplied category":
+                    del changed[7]["allocations"][0]["unapplied"]
+                self.save(changed, changed=missing != "application date")
+                result = self.report(end="2024-02-28")
+                self.assertFalse(result["aging"] or result["balances"])
+                self.assertIn("credit", result["review"]["payment:p"].lower())
 
     def test_invoice_adjustment_and_verified_reversal_survive_restore(self):
         rows = sale("2024-01-30", "paid") + receipt("p", "2024-02-04", 4000)
@@ -213,6 +276,8 @@ class CashHistoryTests(HistoryCase):
         self.save(rows)
         self.assertEqual(accounts(self.report())["held"]["credit"], 2500)
         self.assertEqual(self.report()["aging"][0]["cents"], 4000)
+        self.assertEqual(self.report()["balances"], {"customer:a": 1500})
+        self.assertEqual(self.report()["aging"][1]["group"], "Over 90")
         self.save(receipt("q", DAY, 500))
         self.assertIn("payment:q", self.report()["review"])
         self.assertEqual(self.report()["totals"]["income"], 2500)
