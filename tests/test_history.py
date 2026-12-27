@@ -255,6 +255,53 @@ class HistoryTests(LocalServer):
                 self.assertFalse(self.post([customer, dict(work, **fields)])["ready"])
         self.assertFalse(self.post([customer, work, work])["ready"])
 
+    def test_billed_time_and_price_have_independent_values(self):
+        customer = dict(id="customer:c", name="Studio")
+        work = dict(id="time:t", customer=customer["id"], date="2024-01-22", status="billed",
+                    cents=8000, invoice="invoice:A", description="Design")
+        line = dict(id="first", time=work["id"], date=work["date"], cents=6000)
+        bill = invoice("A", "c", 6000, lines=[line])
+        rows = [customer, work, bill]
+        self.save(rows)
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": 3})
+        self.restore()
+        for row in (work, bill):
+            detail = self.get("?ref=" + row["id"])
+            self.assertEqual([v["record"] for v in detail["versions"]], [row])
+            self.assertTrue(any("8000" in w and "6000" in w and "-2000" in w for w in detail["warnings"]))
+        self.assertEqual(self.get()["report"]["balances"], {"customer:c": 6000})
+        self.api("POST", dict(ref=work["id"], version=self.get("?ref=time:t")["versions"][0]["version"]),
+                 path="/api/history/time", status=400)
+        self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
+        for changed in ([customer, dict(work, cents=7900), bill],
+                        [customer, work, dict(bill, cents=5900, lines=[dict(line, cents=5900)])]):
+            self.assertEqual(self.post(changed, "compare")["counts"]["changed"], 1)
+        for bad in [dict(bill, lines=[dict(line, date=DAY)]), dict(bill, lines=[dict(line, time="time:wrong")]),
+                    dict(bill, cents=12000, lines=[line, dict(line, id="second")]), dict(work, invoice="invoice:B"),
+                    dict(work, date="2024-02-03"), dict(work, customer="customer:d")]:
+            self.assertFalse(self.post([dict(customer, id="customer:d"), bad])["ready"])
+
+    def test_long_time_endings_survive_compare_search_and_restore(self):
+        customer = dict(id="customer:c", name="Studio")
+        prefix = "a" * 500
+        work = dict(id="time:a", date=DAY, customer=customer["id"], description=prefix + "X", status="open")
+        other = dict(work, id="time:b", description=prefix + "Y", status="unbilled", minutes=60, rate=500, cents=500)
+        rows = [customer, work, other]
+        self.save(rows)
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": 3})
+        self.restore()
+        for row in rows[1:]:
+            detail = self.get("?ref=" + row["id"])
+            self.assertEqual(detail["versions"][0]["record"], row)
+            self.assertTrue(detail["warnings"])
+            self.assertEqual(self.get("?q=" + row["description"][-12:])["total"], 1)
+            self.api("POST", dict(ref=row["id"], version=detail["versions"][0]["version"]),
+                     path="/api/history/time", status=400)
+        review = self.post([customer, dict(work, description=prefix + "Z"), other], "compare")
+        self.assertEqual([i["fields"] for i in review["items"] if i["state"] == "changed"], [["description"]])
+        self.assertFalse(self.post([dict(work, description="bad\x00data")])["ready"])
+        self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
+
     def test_invoice_identity_time_and_later_payment(self):
         customer = dict(id="customer:one", name="Same")
         work = dict(id="time:1", status="billed", invoice="invoice:A", customer="customer:one", date=DAY,

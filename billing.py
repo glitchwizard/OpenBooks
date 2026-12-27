@@ -4,7 +4,7 @@ from datetime import date
 
 import chart
 from expenses import amount_in_cents, validate_date
-from fields import identifier, required_text, selection
+from fields import TIME_DESCRIPTION_LIMIT, identifier, required_text, selection
 
 
 def initialize(db):
@@ -72,7 +72,7 @@ def initialize(db):
 
 def save_time(db, fields):
     customer = required_text(fields, "customer", 100)
-    description = required_text(fields, "description", 200)
+    description = required_text(fields, "description", TIME_DESCRIPTION_LIMIT)
     worked = fields.get("worked_on")
     validate_date(worked)
     minutes = fields.get("minutes")
