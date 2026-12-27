@@ -1,6 +1,7 @@
 """Input checks shared across the local workflows."""
 
 ACCOUNTS = ("Checking", "Savings")
+TIME_DESCRIPTION_LIMIT = 200
 
 
 def identifier(value):

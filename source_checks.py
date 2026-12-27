@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import datetime
 
 from expenses import validate_date
-from fields import required_text
+from fields import TIME_DESCRIPTION_LIMIT, required_text
 
 TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "bill", "attachment", "rule",
          "time", "invoice", "payment", "deposit", "statement", "activity")
@@ -44,7 +44,9 @@ def check_time(row, warning):
     if description is None or (isinstance(description, str) and not description.strip()):
         warning("Description unavailable.")
     else:
-        required_text(row, "description", 500)
+        require(isinstance(description, str) and "\x00" not in description, "Check time description.")
+        if row["status"] == "unbilled" and len(description) > TIME_DESCRIPTION_LIMIT:
+            warning("Original description exceeds the invoice editor limit. Preserved in History only.")
     complete = True
     for field, label in (("minutes", "Minutes"), ("rate", "Hourly rate"), ("cents", "Amount")):
         value = row.get(field)
@@ -321,7 +323,14 @@ def check_links(records, refs, chart, problems, warnings):
                         work = records[item["time"]]
                         require(work.get("invoice") == key and work["customer"] == row["customer"]
                                 and work["date"] <= row["date"], "Check billed work, date and customer.")
-                        require(item["cents"] == work["cents"], "Time and invoice amounts differ.")
+                        require(item.get("date", work["date"]) == work["date"], "Check the invoice service date.")
+                        if work.get("cents") is not None and item["cents"] != work["cents"]:
+                            delta = item["cents"] - work["cents"]
+                            note = (f'{item["time"]} recorded {work["cents"]} cents. '
+                                    f'{key} line {item["id"]} billed {item["cents"]} cents '
+                                    f'({delta:+d} cents difference). Review both originals.')
+                            warnings[key].append(note)
+                            warnings[item["time"]].append(note)
             elif entity == "payment":
                 for p in row["allocations"]:
                     invoice = records[p["invoice"]]
