@@ -8,6 +8,7 @@ from datetime import date
 
 import billing
 import chart
+import history_cash
 import receipts
 from expenses import validate_date
 from fields import required_text
@@ -60,6 +61,15 @@ def validate(records, db, problems):
         except ValueError as exc:
             problems[key] = str(exc)
     check_links(records, refs, chart.records(db), problems, warnings)
+    if not problems:
+        try:
+            projection = history_cash.project(records)
+            for key, message in projection[1].items():
+                warnings[key].append(message)
+            if any(kind(e["id"]) == "account" and e["original"] for e in projection[0]):
+                reports(records, "1000-01-01", "9999-12-31", projection)
+        except history_cash.LinkError as exc:
+            problems[exc.ref] = str(exc)
     return refs, {k: v for k, v in warnings.items() if v}
 
 
@@ -188,42 +198,73 @@ def controls(report):
     values = dict(report["totals"])
     values.update(report["balances"])
     for row in report["accounts"]:
-        for field in ("opening", "debit", "credit", "ending"):
+        for field in ("opening", "debit", "credit", "carry", "ending"):
             values[row["id"] + " · " + field] = row[field]
     for row in report["aging"]:
         values[row["id"] + " · " + row["customer"] + " · " + row["group"]] = row["cents"]
+    for item in report["allocations"]:
+        prefix = item["payment"] + " · " + item["invoice"] + " · "
+        for name in ("received", "applied", "unapplied", "cents"):
+            values[prefix + name] = item[name]
+    for item in report["boundaries"]:
+        values["Year start · " + item["date"] + " · " + item["account"]] = item["cents"]
     return values
 
 
-def reports(records, start, end):
+def reports(records, start, end, projection=None):
     accounts = {}
     customer = Counter()
-    sections = Counter(dict.fromkeys(("income", "expense", "other_income", "other_expense"), 0))
+    sections = Counter(dict.fromkeys((*history_cash.RESULTS, "assets", "liabilities", "equity", "debits", "credits"), 0))
     paid = Counter()
-    aging = []
+    aging, allocations, boundaries = [], [], []
+    events, review = projection or history_cash.project(records)
     for key, r in records.items():
         if kind(key) == "account":
             accounts[key] = dict(id=key, name=r["name"], section=r["section"], opening=0, debit=0,
-                                 credit=0, ending=0, entries=[])
+                                 credit=0, carry=0, ending=0, entries=[])
         elif kind(key) == "payment" and r["date"] <= end:
             for part in r["allocations"]:
-                paid[part["invoice"]] += part["cents"]
+                invoice = records[part["invoice"]]
+                applied = history_cash.application_date(r, part, invoice)
+                if applied and applied <= end:
+                    paid[part["invoice"]] += part["cents"]
+                if r["date"] >= start or (applied and start <= applied <= end):
+                    allocations.append(dict(payment=key, invoice=part["invoice"], received=r["date"],
+                                            applied=applied, unapplied=part.get("unapplied"), cents=part["cents"]))
+            if "unallocated" in r and r["date"] >= start:
+                allocations.append(dict(payment=key, invoice="", received=r["date"], applied=None,
+                                        unapplied=r["unallocated"]["income"], cents=r["unallocated"]["cents"]))
+    for event in events:
+        day = event["date"]
+        if day > end:
+            break
+        boundary = kind(event["id"]) == "account"
+        key = event["id"]
+        postings = history_cash.carry(event, accounts) if boundary else event["postings"]
+        if boundary:
+            original = event["original"]
+            boundaries.append(dict(date=day, account=key, entry=original["id"] if original else None,
+                                   cents=sum(p["cents"] for p in postings if p["account"] == key)))
+            if original:
+                key = original["id"]
+        for part in postings:
+            account = accounts[part["account"]]
+            cents = part["cents"]
+            account["ending"] += cents
+            if day < start or (boundary and day == start):
+                account["opening"] += cents
+            elif boundary:
+                account["carry"] += cents
+                account["entries"].append(key)
+            else:
+                account["entries"].append(key)
+                account["debit" if cents > 0 else "credit"] += abs(cents)
+                section = account["section"]
+                if section in history_cash.RESULTS:
+                    sections[section] += cents if section.endswith("expense") else -cents
     for key, r in records.items():
         if r.get("date", "") > end:
             continue
-        if kind(key) == "entry":
-            for part in r["postings"]:
-                account = accounts[part["account"]]
-                cents = part["cents"]
-                account["ending"] += cents
-                if r["date"] < start:
-                    account["opening"] += cents
-                else:
-                    account["entries"].append(key)
-                    account["debit" if cents > 0 else "credit"] += abs(cents)
-                    section = account["section"]
-                    if section in ("income", "other_income", "expense", "other_expense"):
-                        sections[section] += cents if section.endswith("expense") else -cents
         if kind(key) == "invoice" and r["status"] != "void" and r["cents"] != paid[key]:
             due = r.get("due")
             days = (date.fromisoformat(end) - date.fromisoformat(due)).days if due else None
@@ -239,7 +280,9 @@ def reports(records, start, end):
         sections[group] += a["ending"] if group == "assets" else -a["ending"]
     sections["operating"] = sections["income"] - sections["expense"]
     sections["profit"] = sections["operating"] + sections["other_income"] - sections["other_expense"]
-    return dict(accounts=list(accounts.values()), totals=dict(sections), aging=aging, balances=dict(customer))
+    return dict(accounts=list(accounts.values()), totals=dict(sections), aging=aging, balances=dict(customer),
+                review={key: message for key, message in review.items() if records[key]["date"] <= end},
+                allocations=allocations, boundaries=boundaries)
 
 
 def listing(db, query):

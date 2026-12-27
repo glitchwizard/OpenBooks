@@ -1,0 +1,182 @@
+from copy import deepcopy
+
+from test_history import DAY, HistoryCase, account, entry, invoice, payment
+
+
+def sale(day=DAY, status="open"):
+    return [account("bank", "bank"), account("ar", "asset"), account("work", "income"),
+            account("held", "income"), dict(id="customer:a", name="Example"),
+            invoice("A", "a", 4000, entry="entry:bill", date=day, due="2024-03-31", status=status),
+            entry("bill", "ar", "work", 4000, day, kind="Invoice", party="customer:a")]
+
+
+def receipt(ref, day, cents, credit="ar", **fields):
+    return [payment(ref, "a", "A", cents, day, entry="entry:" + ref, **fields),
+            entry(ref, "bank", credit, cents, day, party="customer:a", kind="Payment")]
+
+
+def accounts(report):
+    return {row["id"].split(":")[1]: row for row in report["accounts"]}
+
+
+class CashHistoryTests(HistoryCase):
+    def report(self, start="2023-01-01", end="2025-01-31"):
+        result = self.get("?start=" + start + "&end=" + end)["report"]
+        self.assertEqual(result["totals"]["debits"], result["totals"]["credits"])
+        for a in result["accounts"]:
+            self.assertEqual(a["opening"] + a["debit"] - a["credit"] + a["carry"], a["ending"])
+        return result
+
+    def test_receipt_date_and_outstanding_aging_are_independent(self):
+        rows = sale("2024-01-30", "paid") + receipt("p", "2024-02-04", 4000)
+        self.save(rows)
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": len(rows)})
+        self.restore()
+        jan = self.report(end=DAY)
+        self.assertEqual(jan["balances"], {"customer:a": 4000})
+        self.assertEqual((jan["totals"]["assets"], jan["totals"]["income"]), (0, 0))
+        feb = self.report(start="2024-02-01")
+        self.assertEqual((feb["totals"]["income"], feb["totals"]["assets"]), (4000, 4000))
+        self.assertFalse(feb["aging"] or feb["review"])
+        self.assertEqual(accounts(feb)["work"]["entries"], ["entry:p"])
+        for row in (rows[6], rows[-1]):
+            self.assertEqual(self.get("?ref=" + row["id"])["versions"][0]["record"], row)
+        self.assertIn("invoice:A", self.get("?ref=entry:bill")["related"])
+
+    def test_outstanding_then_partial_over_year_with_existing_cash_posting(self):
+        rows = sale("2023-12-15", "partial")
+        self.save(rows)
+        self.assertEqual(self.report()["totals"]["profit"], 0)
+        self.save(receipt("p", "2023-12-29", 1000))
+        self.save(receipt("q", DAY, 2000, credit="work"))
+        prior = self.report(end="2023-12-31")
+        self.assertEqual(prior["totals"]["profit"], 1000)
+        self.assertEqual(prior["aging"][0]["cents"], 3000)
+        current = self.report(start="2024-01-01")
+        self.assertEqual(current["totals"]["income"], 2000)
+        self.assertEqual(current["aging"][0]["cents"], 1000)
+        self.assertEqual(accounts(current)["work"]["ending"], -3000)
+
+    def test_unsupported_links_cannot_create_cash(self):
+        rows = sale() + receipt("p", DAY, 4000)
+        for i, change in [(5, dict(entry="entry:missing")), (6, dict(party=None)), (6, dict(date="2024-02-01")),
+                          (6, dict(kind="Payment")), (8, dict(kind="Invoice")),
+                          (7, dict(entry="entry:bill")), (8, dict(party=None))]:
+            bad = deepcopy(rows)
+            bad[i].update(change)
+            self.assertFalse(self.post(bad)["ready"])
+        self.assertFalse(self.post(rows + [dict(rows[5], id="invoice:other")])["ready"])
+        del rows[5]["entry"]
+        self.save(rows)
+        report = self.report()
+        self.assertEqual(set(report["review"]), {"entry:bill", "payment:p"})
+        self.assertEqual(report["totals"]["income"], 0)
+        self.assertFalse(self.post(rows, "compare")["agrees"])
+
+    def test_customer_receipt_before_partial_application_and_unchanged_profit(self):
+        part = dict(invoice="invoice:A", cents=1500, applied_on="2024-03-12", unapplied="account:held")
+        rows = sale("2024-03-10", "partial") + receipt("p", "2024-03-03", 2500, allocations=[part],
+                                                     unallocated=dict(income="account:held", cents=1000))
+        self.save(rows)
+        self.restore()
+        early = self.report(end="2024-03-08")
+        self.assertEqual(early["totals"]["profit"], 2500)
+        self.assertFalse(early["aging"])
+        self.assertEqual(accounts(early)["held"]["ending"], -2500)
+        self.assertEqual(self.report(end="2024-03-10")["aging"][0]["cents"], 4000)
+        later = self.report(start="2024-03-12")
+        self.assertEqual(later["totals"]["profit"], 0)
+        self.assertEqual(later["aging"][0]["cents"], 2500)
+        self.assertEqual(accounts(later)["held"]["ending"], -1000)
+        self.assertEqual(accounts(later)["work"]["ending"], -1500)
+        self.assertEqual(later["allocations"][0]["received"], "2024-03-03")
+        self.assertEqual(self.report()["totals"]["income"], 2500)
+        part["applied_on"] = "2024-03-11"
+        changes = self.post(rows, "compare?end=2024-03-31")["differences"]
+        self.assertTrue(any(d["field"].endswith("applied") for d in changes))
+        part["applied_on"] = "2024-03-09"
+        self.assertFalse(self.post(rows)["ready"])
+        part.pop("applied_on")
+        self.assertIn("payment:p", self.post(rows)["warnings"])
+        self.assertTrue(any("held" in w for w in self.post(rows)["warnings"]["payment:p"]))
+
+    def test_partial_split_needs_source_categories(self):
+        rows = sale(status="partial") + receipt("p", DAY, 1000) + [account("goods", "income")]
+        rows[6]["postings"][1]["cents"] = -3000
+        rows[6]["postings"].append(dict(account="account:goods", cents=-1000))
+        self.save(rows)
+        self.assertIn("payment:p", self.report()["review"])
+        self.assertEqual(self.report()["totals"]["profit"], 0)
+        part = rows[7]["allocations"][0]
+        part["categories"] = [dict(income="account:goods", cents=1000)]
+        self.save(rows, changed=True)
+        self.assertEqual(accounts(self.report())["goods"]["credit"], 1000)
+        self.assertFalse(self.post(receipt("q", DAY, 1000, allocations=[part]))["ready"])
+        part["categories"][0]["income"] = "account:work"
+        changes = self.post(rows, "compare")["differences"]
+        self.assertTrue(any(r["field"] == "account:goods · ending" for r in changes))
+        self.assertFalse(any(r["field"] == "profit" for r in changes))
+
+    def test_retained_earnings_loss_and_non_calendar_start(self):
+        starts = ["2023-07-01", "2024-07-01"]
+        rows = [account("retained", "equity", year_starts=starts), account("cash", "bank"),
+                account("fees", "expense"), account("work", "income"),
+                entry("a", "cash", "work", 4000, "2023-06-30"),
+                entry("b", "fees", "cash", 5000, "2023-07-01"),
+                entry("c", "cash", "work", 600, "2024-07-01")]
+        self.save(rows)
+        self.restore()
+        middle = accounts(self.report("2023-07-01", "2024-06-30"))
+        self.assertEqual(middle["retained"]["opening"], -4000)
+        self.assertEqual(middle["work"]["opening"], 0)
+        last = self.report("2024-07-01")
+        self.assertEqual(accounts(last)["retained"]["opening"], 1000)
+        self.assertEqual(accounts(last)["fees"]["opening"], 0)
+        self.assertEqual(last["totals"]["profit"], 600)
+        self.assertEqual(self.report()["totals"]["profit"], -400)
+        self.assertEqual(self.report()["boundaries"][1]["cents"], 5000)
+        for bad in [account("second", "equity", year_starts=starts),
+                    account("retained", "equity", year_starts=starts * 2),
+                    account("retained", "bank", year_starts=starts)]:
+            self.assertFalse(self.post([bad])["ready"])
+
+    def test_unmarked_close_cannot_repeat_a_year_boundary(self):
+        starts = ["2025-01-01"]
+        close = entry("close", "work", "retained", 4000, starts[0], kind="Closing Entry")
+        rows = sale(status="paid") + receipt("p", DAY, 4000) + [account("retained", "equity", year_starts=starts), close]
+        self.save(rows)
+        report = self.report(starts[0])
+        self.assertIn("entry:close", report["review"])
+        self.assertEqual(accounts(report)["retained"]["ending"], -4000)
+        self.assertEqual(report["totals"]["profit"], 0)
+        self.save([dict(close, closes_on=starts[0])], changed=True)
+        self.assertFalse(self.report(starts[0])["review"])
+
+    def test_unapplied_without_a_sale_and_receipt_without_category_evidence(self):
+        rows = sale("2024-03-10") + receipt("p", DAY, 2500, allocations=[],
+                                           unallocated=dict(cents=2500, income="account:held"))
+        self.save(rows)
+        self.assertEqual(accounts(self.report())["held"]["credit"], 2500)
+        self.assertEqual(self.report()["aging"][0]["cents"], 4000)
+        self.save(receipt("q", DAY, 500))
+        self.assertIn("payment:q", self.report()["review"])
+        self.assertEqual(self.report()["totals"]["income"], 2500)
+        self.assertEqual(self.report()["aging"][0]["cents"], 4000)
+
+    def test_explicit_closing_entry_is_used_only_once(self):
+        start = "2025-01-01"
+        close = entry("close", "work", "retained", 4000, "2024-12-31", kind="Closing Entry", closes_on=start)
+        rows = sale(status="paid") + receipt("p", DAY, 4000) + [account("retained", "equity", year_starts=[start]), close]
+        self.save(rows)
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": len(rows)})
+        self.restore()
+        self.assertEqual(self.report(end="2024-12-31")["totals"]["profit"], 4000)
+        current = self.report(start)
+        self.assertEqual(current["totals"]["profit"], 0)
+        self.assertEqual(accounts(current)["retained"]["opening"], -4000)
+        self.assertEqual(accounts(current)["work"]["opening"], 0)
+        self.assertEqual(current["boundaries"][0]["entry"], "entry:close")
+        self.assertFalse(self.post([dict(close, id="entry:other")])["ready"])
+        changed = entry("close", "work", "retained", 3900, close["date"], closes_on=start)
+        self.assertFalse(self.post([changed])["ready"])
+        self.assertEqual(self.get("?ref=entry:close")["versions"][0]["record"], close)
