@@ -37,6 +37,11 @@ def initialize(db):
                       SELECT id,paid_on,vendor,cents,extension,attachment,file_hash,expense_id
                       FROM receipts_before_review""")
         db.execute("DROP TABLE receipts_before_review")
+    if "link_origin" not in old:
+        # Existing links have no reliable record of the action that made them.
+        db.execute("""ALTER TABLE receipts ADD COLUMN link_origin TEXT
+                      CHECK (link_origin IS NULL OR
+                             (expense_id IS NOT NULL AND link_origin IN ('match', 'create')))""")
     db.execute("""
         CREATE TABLE IF NOT EXISTS category_rules (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -138,7 +143,7 @@ def correct(db, fields):
 def listing(db):
     rows = [dict(row) for row in db.execute("""
         SELECT r.id, r.vendor, r.cents, r.paid_on, r.extension, r.filename, r.expense_id,
-               r.revision, r.source_ref, e.payee, e.category, e.paid_on AS expense_date
+               r.revision, r.source_ref, r.link_origin, e.payee, e.category, e.paid_on AS expense_date
         FROM receipts r LEFT JOIN expenses e ON r.expense_id = e.id
         ORDER BY r.paid_on DESC, r.id DESC
     """)]
@@ -199,11 +204,12 @@ def link(db, fields):
                                  "paid_on": receipt["paid_on"], "amount": f"{whole}.{part:02}"})
     else:
         raise ValueError("Choose a payment or create an expense.")
-    db.execute("UPDATE receipts SET expense_id = ?, revision=revision+1 WHERE id = ?", (expense_id, key))
+    db.execute("UPDATE receipts SET expense_id=?, link_origin=?, revision=revision+1 WHERE id=?",
+               (expense_id, fields["kind"], key))
 
 
 def unlink(db, fields):
-    if not db.execute("""UPDATE receipts SET expense_id=NULL,revision=revision+1
+    if not db.execute("""UPDATE receipts SET expense_id=NULL,link_origin=NULL,revision=revision+1
                          WHERE id=? AND expense_id=? AND revision=?""",
                       (identifier(fields.get("id")), identifier(fields.get("expense_id")),
                        identifier(fields.get("revision", 2)))).rowcount:

@@ -12,7 +12,7 @@ Start [the demo](../README.md#try-the-demo). The sample month opens with 12 expe
 2. In **Bank review**, choose **Review** beside the $45 debit. Select **Match Figma**, then **Match expense**.
 3. Return to **Expenses**. Spending stays at $4,113.14 because the receipt and the bank entry refer to the same purchase.
 
-If you link the wrong receipt, select **Unlink**. The expense remains in the books. A new receipt can also create an expense when there is no existing purchase to link. With several candidates, check the payee and description before choosing one.
+Check **Linked** to see whether the receipt matched an existing expense or created one. Older links can show **Link origin unknown**. If you link the wrong receipt, select **Unlink**. The expense remains in the books. A new receipt can also create an expense when there is no existing purchase to link. With several candidates, check the payee and description before choosing one.
 
 ## 2. Separate a transfer from a purchase
 

@@ -80,6 +80,7 @@ class DocumentTests(LocalServer):
         self.post("receipts/link", **selected)
         linked, = self.get("receipts")["receipts"]
         self.assertEqual((linked["paid_on"], linked["expense_date"]), ("2024-01-01", "2023-12-25"))
+        self.assertEqual(linked["link_origin"], "match")
         self.assertEqual(self.get("books?start=2023-12-01&end=2024-01-31"), before)
         self.post("receipts/unlink", id=1, revision=2, expense_id=2)
         self.post("receipts/link", 400, **selected)
@@ -179,6 +180,63 @@ class DocumentTests(LocalServer):
         self.assertEqual(self.original("receipts/file?id=1"), PDF)
         self.assertFalse(self.get("expenses?month=2024-01")["totals"])
 
+    def restore_receipts(self):
+        target = self.server.db_path.with_name(self.server.db_path.name + ".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(target)) as copy:
+            db.backup(copy)
+        openbooks.initialize(target)
+        self.server.db_path = target
+
+    def test_link_origin_survives_restore_and_follows_the_current_link(self):
+        self.api("POST", expense(payee="Studio", amount="19", category="Other", paid_on=DAY), status=201)
+        self.post("receipts/add", vendor="Studio", amount="19", paid_on=DAY)
+        self.post("receipts/add", vendor="Studio", amount="19", paid_on=DAY, file=FILE)
+        self.post("receipts/link", id=1, revision=1, kind="match", expense_id=1, link_origin="create")
+        self.post("receipts/link", id=2, revision=1, kind="create", category="Other", link_origin="match")
+        self.restore_receipts()
+
+        def origins():
+            return {r["id"]: (r["expense_id"], r["link_origin"]) for r in self.get("receipts")["receipts"]}
+
+        self.assertEqual(origins(), {1: (1, "match"), 2: (2, "create")})
+        self.post("receipts/unlink", 400, id=2, revision=1, expense_id=2)
+        self.assertEqual(origins()[2], (2, "create"))
+        for i in (1, 2):
+            self.post("receipts/unlink", id=i, revision=2, expense_id=i)
+        self.assertEqual(origins(), {1: (None, None), 2: (None, None)})
+        self.assertEqual(self.api("GET")["totals"], {"2024-01": 3800})
+        for i in (1, 2):
+            self.post("receipts/link", id=i, revision=3, kind="match", expense_id=i)
+        self.restore_receipts()
+        self.assertEqual(origins(), {1: (1, "match"), 2: (2, "match")})
+        self.assertEqual(self.original("receipts/file?id=2"), PDF)
+        self.assertEqual(self.api("GET")["totals"], {"2024-01": 3800})
+        events = self.get("activity?entity=receipts&action=update")["events"]
+        self.assertTrue(any(e["before_data"]["link_origin"] == "create"
+                            and e["after_data"]["link_origin"] is None for e in events))
+
+    def test_upgrade_of_revisioned_receipts_does_not_guess_link_origin(self):
+        path = self.server.db_path.with_suffix(".reviewed")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, paid_on TEXT, vendor TEXT,
+                       cents INTEGER, extension TEXT, attachment BLOB, file_hash BLOB UNIQUE,
+                       expense_id INTEGER UNIQUE REFERENCES expenses(id), revision INTEGER NOT NULL DEFAULT 1,
+                       filename TEXT, source_ref TEXT UNIQUE, source_version INTEGER REFERENCES source_revisions(version))""")
+            db.execute("""CREATE TABLE expenses (id INTEGER PRIMARY KEY, paid_on TEXT, payee TEXT, category TEXT,
+                       description TEXT, cents INTEGER)""")
+            db.execute("INSERT INTO expenses VALUES (5,?,'Shop','Other','',1900)", (DAY,))
+            db.execute("""INSERT INTO receipts(id,paid_on,vendor,cents,expense_id,revision)
+                          VALUES (9,?,'Shop',1900,5,6)""", (DAY,))
+        self.server.db_path = path
+        openbooks.initialize(path)
+        self.restore_receipts()
+        row, = self.get("receipts")["receipts"]
+        self.assertEqual((row["expense_id"], row["revision"], row["link_origin"]), (5, 6, None))
+        self.post("receipts/unlink", id=9, revision=6, expense_id=5)
+        self.post("receipts/link", id=9, revision=7, kind="match", expense_id=5)
+        row, = self.get("receipts")["receipts"]
+        self.assertEqual((row["expense_id"], row["link_origin"]), (5, "match"))
+
     def test_legacy_receipt_migration_keeps_key_file_and_link(self):
         import hashlib
         path = self.server.db_path.with_suffix(".legacy")
@@ -196,6 +254,7 @@ class DocumentTests(LocalServer):
         openbooks.initialize(path)
         row, = self.get("receipts")["receipts"]
         self.assertEqual((row["id"], row["expense_id"]), (9, 5))
+        self.assertIsNone(row["link_origin"])
         self.assertEqual(self.original("receipts/file?id=9"), PDF)
         self.post("receipts/unlink", id=9, revision=1, expense_id=5)
         self.post("receipts/add", vendor="Next")
