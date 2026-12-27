@@ -109,10 +109,27 @@ Use ISO dates such as `2024-02-01`. Monetary fields and hourly rates are integer
 | `bill` | Use status `pending`. Preserve the original `reference`, `source`, `vendor` or vendor ID in `party`, `category`, `date`, `due`, `cents`, `filename` and `file` where available. The same file limits apply. |
 | `statement` | `account`, `start`, closing `date`, signed `opening` and `closing`, status `effective`, `superseded` or `unavailable`, and separate arrays of `cleared` and `outstanding` bank IDs. Keep missing detail explicit. |
 | `activity` | `date`, `action`, original `time` as an ISO timestamp, `actor`, `links` and available `changes`. Missing actor or time remains unknown. |
+| `timesheet` | `report`, positive `row` number and `date`. Include `minutes`, `description` and the original `customer` reference when known. These observations stay in History. |
 | `time` | `customer`, `date` and status `open`, `unbilled` or `billed`. Include `description`, `minutes`, hourly `rate` and `cents` where known. Billed work requires `invoice` and its matching line. |
 | `invoice` | `customer`, `date`, `reference`, `terms`, `due` when known, `cents`, and `lines` with original `id`, `cents` and any `time` and `income` references. Status can be open, partial, paid, deposited, overdue, disputed or void. |
 | `payment` | `customer`, `date`, `cents` and `allocations` with `invoice` and `cents`. Include the collection `entry` and subsequent `deposit` if known. |
 | `deposit` | `date`, `cents`, `bank` when available and status pending, deposited, cleared or unknown. Grouped or net settlements need independent review. |
+
+### Timesheet rows and time charges
+
+Keep a fixed report reference and the original row numbers even if the report is later filtered or sorted. Supply a stable `timesheet:` ID when the original has one. Otherwise use `"type":"timesheet"` and omit `id`. History reserves `timesheet:@` for IDs it builds from the report and row. Use a different report reference for a different export.
+
+```json
+{
+  "source": "Example",
+  "records": [
+    {"type":"timesheet","report":"Week-4","row":7,"date":"2024-01-31","minutes":35,"description":"Drawing"},
+    {"type":"timesheet","report":"Week-4","row":8,"date":"2024-01-31","minutes":35,"description":"Drawing"}
+  ]
+}
+```
+
+The two rows above remain separate on reimport. Filter History by `timesheet` to inspect them. Neither creates a customer or any billable work. Leave a missing customer or charge unresolved. When an independent source establishes a link, supply the original `charge` such as `time:42` and a `charge_evidence` reference to that source. Check the evidence yourself. OpenBooks validates the date, any known customer and minutes, and one use of that charge per report. Matching descriptions alone cannot identify a charge.
 
 Use the original time ID, even when the date and description repeat. Enter `0` only for an explicit zero. Omit unavailable values or use `null`. For example, `{"id":"time:42","customer":"customer:7","date":"2024-01-31","status":"open","cents":0}` preserves a zero total with unknown minutes and rate. Open, incomplete or zero-value time stays in History for review. Verify the details independently before accepting a corrected revision with the same ID.
 

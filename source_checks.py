@@ -7,7 +7,7 @@ from expenses import validate_date
 from fields import TIME_DESCRIPTION_LIMIT, required_text
 
 TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "bill", "attachment", "rule",
-         "time", "invoice", "payment", "deposit", "statement", "activity")
+         "time", "timesheet", "invoice", "payment", "deposit", "statement", "activity")
 SECTIONS = ("bank", "card", "income", "expense", "other_income", "other_expense", "asset", "liability", "equity")
 DOCUMENTS = ("receipt", "bill", "attachment")
 
@@ -38,20 +38,30 @@ def lines(row, key):
     return result
 
 
-def check_time(row, warning):
+def timesheet_key(row):
+    """Row positions belong to one fixed report, never to a customer or date."""
+    report = required_text(row, "report", 140)
+    position = row.get("row")
+    require(report == row["report"] and report.isprintable(), "Check the report reference.")
+    require(type(position) is int and 1 <= position < 2**63, "Use a positive report row number.")
+    return f"timesheet:@{report}:{position}"
+
+
+def check_time(row, warning, *, observation=False):
     """A register can show a zero total without disclosing duration or rate."""
     description = row.get("description")
     if description is None or (isinstance(description, str) and not description.strip()):
         warning("Description unavailable.")
     else:
         require(isinstance(description, str) and "\x00" not in description, "Check time description.")
-        if row["status"] == "unbilled" and len(description) > TIME_DESCRIPTION_LIMIT:
+        if row.get("status") == "unbilled" and len(description) > TIME_DESCRIPTION_LIMIT:
             warning("Original description exceeds the invoice editor limit. Preserved in History only.")
     complete = True
     for field, label in (("minutes", "Minutes"), ("rate", "Hourly rate"), ("cents", "Amount")):
         value = row.get(field)
         if value is None:
-            warning(label + " unavailable.")
+            if not observation or field == "minutes":
+                warning(label + " unavailable.")
         else:
             limit = 1440 if field == "minutes" else 99_999_999_999
             require(type(value) is int and 0 <= value <= limit, "Check " + field + ".")
@@ -89,6 +99,8 @@ def references(row, warning):
         return keys
 
     many("links")
+    require(not any(kind(ref) == "timesheet" for ref in refs),
+            "Record a verified charge on the timesheet row instead of a general link.")
     undated = entity in ("receipt", "bill") and row.get("status") == "pending" and "date" not in row
     if undated:
         warning("Bill date unknown." if entity == "bill" else "Purchase date unknown.")
@@ -187,6 +199,23 @@ def references(row, warning):
             warning("Attachment has no recorded link.")
         if not row.get("sha256"):
             warning("Original file unavailable.")
+    elif entity == "timesheet":
+        generated = timesheet_key(row)
+        require(not row["id"].startswith("timesheet:@") or row["id"] == generated,
+                "Check the report and row for this generated reference.")
+        require(not refs and "invoice" not in row and "time" not in row,
+                "Use a documented charge reference for a timesheet row.")
+        check_time(row, warning, observation=True)
+        if row.get("customer") is None:
+            warning("Customer unknown.")
+        else:
+            link(row["customer"], "customer")
+        if "charge" in row:
+            link(row["charge"], "time")
+            required_text(row, "charge_evidence", 500)
+        else:
+            require("charge_evidence" not in row, "Supply the documented charge reference.")
+            warning("Time charge link unknown.")
     elif entity == "time":
         link(row.get("customer"), "customer")
         state = status("open", "billed", "unbilled")
@@ -308,6 +337,7 @@ def references(row, warning):
 
 def check_links(records, refs, chart, problems, warnings):
     used, mapped, effective, cleared, settled = {}, {}, {}, {}, {}
+    positions, charges = {}, {}
     paid, deposited, payments = Counter(), Counter(), Counter()
     for key, row in records.items():
         if key in problems:
@@ -356,6 +386,16 @@ def check_links(records, refs, chart, problems, warnings):
                             if records[p["account"]]["section"] in ("expense", "other_expense"))
                 if "cents" in row and total != row["cents"]:
                     warnings[key].append("Review receipt and purchase amounts.")
+            elif entity == "timesheet":
+                unique(positions, (row["report"], row["row"]))
+                if "charge" in row:
+                    unique(charges, (row["report"], row["charge"]))
+                    work = records[row["charge"]]
+                    require(work["date"] == row["date"], "Check the charge date.")
+                    if row.get("customer") is not None:
+                        require(row["customer"] == work["customer"], "Check the charge customer.")
+                    if work.get("minutes") is not None and row.get("minutes") is not None:
+                        require(work["minutes"] == row["minutes"], "Check the charge duration.")
             elif entity == "invoice":
                 for item in row["lines"]:
                     if "income" in item:

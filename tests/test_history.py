@@ -257,6 +257,64 @@ class HistoryTests(HistoryCase):
                 self.assertFalse(self.post([customer, dict(work, **fields)])["ready"])
         self.assertFalse(self.post([customer, work, work])["ready"])
 
+    def test_timesheet_report_preserves_indistinguishable_rows_without_billing(self):
+        first = dict(type="timesheet", report="Week-4", row=7, date=DAY, minutes=35, description="Drawing")
+        rows = [first, dict(first, row=8)]
+        baseline = history.reports({}, DAY, DAY)
+        check = self.save(rows)
+        self.assertEqual(check["counts"], {"new": 2})
+        self.assertEqual(self.save(rows[::-1])["counts"], {"unchanged": 2})
+        self.restore()
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": 2})
+        self.assertFalse(self.post(rows, "compare")["agrees"])
+        listing = self.get("?type=timesheet&q=Drawing")
+        self.assertEqual(listing["total"], 2)
+        self.assertEqual(listing["report"], baseline)
+        self.assertEqual(self.get("?type=customer")["total"], 0)
+        self.assertEqual(self.get("?type=time")["total"], 0)
+        self.assertEqual(self.get("?type=invoice")["total"], 0)
+        for row in rows:
+            key = "timesheet:@Week-4:" + str(row["row"])
+            detail = self.get("?ref=" + key)
+            self.assertEqual([v["record"] for v in detail["versions"]], [dict(row, id=key)])
+            self.assertIn("Customer unknown.", detail["warnings"])
+            self.assertIn("Time charge link unknown.", detail["warnings"])
+            self.assertEqual(detail["related"], [])
+            self.api("POST", dict(ref=key, version=detail["versions"][0]["version"]),
+                     path="/api/history/time", status=400)
+        self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
+        self.assertFalse(self.post([first, first])["ready"])
+        self.assertFalse(self.post([dict(first, id="timesheet:duplicate")])["ready"])
+        self.assertEqual(self.post([dict(first, report="Other")])["counts"], {"new": 1})
+        self.assertEqual(self.post([dict(first, minutes=45)])["items"][0]["fields"], ["minutes"])
+
+    def test_timesheet_charge_requires_a_documented_reference(self):
+        party = dict(id="customer:c", name="Studio")
+        charge = dict(id="time:t", date=DAY, customer=party["id"], description="Drawing",
+                      minutes=35, status="open")
+        row = dict(id="timesheet:original", report="Week-4", row=1, date=DAY,
+                   minutes=35, description="Drawing", customer=party["id"])
+        self.save([party, charge, row])
+        self.assertEqual(self.get("?ref=timesheet:original")["related"], [party["id"]])
+        linked = dict(row, charge=charge["id"], charge_evidence="Source export mapping 42")
+        for patch in [dict(charge=charge["id"]), dict(charge_evidence="mapping"),
+                      dict(links=[charge["id"]]), dict(invoice="invoice:x"), dict(time=charge["id"]),
+                      dict(row=True), dict(row=0), dict(report=" "), dict(minutes=-1),
+                      dict(minutes=1441), dict(customer="customer:missing"), dict(report="Moved")]:
+            with self.subTest(patch=patch):
+                self.assertFalse(self.post([dict(row, **patch)])["ready"])
+        for patch in [dict(charge="time:missing"), dict(charge_evidence=" "), dict(minutes=40),
+                      dict(date="2024-01-01"), dict(customer="customer:d")]:
+            with self.subTest(patch=patch):
+                self.assertFalse(self.post([dict(id="customer:d", name="Studio"), dict(linked, **patch)])["ready"])
+        self.assertFalse(self.post([dict(charge, links=[row["id"]])])["ready"])
+        self.save([linked], changed=True)
+        self.restore()
+        self.assertIn(row["id"], self.get("?ref=time:t")["related"])
+        self.assertIn(charge["id"], self.get("?ref=timesheet:original")["related"])
+        self.assertFalse(self.post([dict(linked, id="timesheet:other", row=2)])["ready"])
+        self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
+
     def test_billed_time_and_price_have_independent_values(self):
         customer = dict(id="customer:c", name="Studio")
         work = dict(id="time:t", customer=customer["id"], date="2024-01-22", status="billed",
