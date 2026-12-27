@@ -218,12 +218,14 @@ def references(row, warning):
             warning("Time charge link unknown.")
     elif entity == "time":
         link(row.get("customer"), "customer")
-        state = status("open", "billed", "unbilled")
+        state = status("open", "billed", "unbilled", "converted")
         check_time(row, warning)
-        if state == "billed":
+        if state == "billed" or (state == "converted" and "invoice" in row):
             link(row.get("invoice"), "invoice")
+        elif state == "converted":
+            warning("Converted time has no verified invoice line. Keep it out of billing.")
         else:
-            require("invoice" not in row, "Only billed time can be allocated.")
+            require("invoice" not in row, "Only billed or converted time can be allocated.")
             if state == "open":
                 warning("Open status does not establish whether this work is billable.")
     elif entity == "invoice":
@@ -386,6 +388,10 @@ def check_links(records, refs, chart, problems, warnings):
                             if records[p["account"]]["section"] in ("expense", "other_expense"))
                 if "cents" in row and total != row["cents"]:
                     warnings[key].append("Review receipt and purchase amounts.")
+            elif entity == "time" and row["status"] == "converted":
+                for ref in row.get("links", []):
+                    if kind(ref) == "invoice":
+                        require(ref == row.get("invoice"), "Link converted time through its invoice line.")
             elif entity == "timesheet":
                 unique(positions, (row["report"], row["row"]))
                 if "charge" in row:
@@ -397,6 +403,9 @@ def check_links(records, refs, chart, problems, warnings):
                     if work.get("minutes") is not None and row.get("minutes") is not None:
                         require(work["minutes"] == row["minutes"], "Check the charge duration.")
             elif entity == "invoice":
+                for ref in row.get("links", []):
+                    if kind(ref) == "time" and records[ref]["status"] == "converted":
+                        require(records[ref].get("invoice") == key, "Link converted time through its invoice line.")
                 for item in row["lines"]:
                     if "income" in item:
                         require(records[item["income"]]["section"] in ("income", "other_income"), "Check income account.")
@@ -452,7 +461,7 @@ def check_links(records, refs, chart, problems, warnings):
     for key, row in records.items():
         if key in problems:
             continue
-        if kind(key) == "time" and row["status"] == "billed" and key not in used:
+        if kind(key) == "time" and "invoice" in row and key not in used:
             problems[key] = "Unlinked · missing billed invoice line."
         if kind(key) == "invoice":
             if paid[key] > row["cents"]:

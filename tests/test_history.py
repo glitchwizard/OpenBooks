@@ -315,6 +315,58 @@ class HistoryTests(HistoryCase):
         self.assertFalse(self.post([dict(linked, id="timesheet:other", row=2)])["ready"])
         self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
 
+    def test_converted_charge_survives_without_an_invoice_and_never_becomes_work(self):
+        customer = dict(id="customer:c", name="Studio")
+        work = dict(id="time:t", customer=customer["id"], date=DAY, status="converted",
+                    description="Drawing", minutes=35, rate=6000, cents=3500)
+        rows = [customer, work]
+        self.assertIn("invoice", self.save(rows)["warnings"]["time:t"][0])
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": 2})
+        self.restore()
+        self.assertEqual(self.get("?type=time&status=converted")["total"], 1)
+        self.assertEqual(self.get()["report"]["totals"]["income"], 0)
+        self.assertFalse(self.get()["report"]["aging"])
+        self.assertFalse(self.post(rows, "compare")["agrees"])
+        detail = self.get("?ref=time:t")
+        self.assertEqual(detail["related"], [customer["id"]])
+        self.assertEqual([v["record"] for v in detail["versions"]], [work])
+        self.api("POST", dict(ref=work["id"], version=detail["versions"][0]["version"]),
+                 path="/api/history/time", status=400)
+        # A later register showing only "open" cannot undo the original conversion.
+        self.save([dict(work, status="open")], changed=True)
+        self.assertFalse(self.post([dict(work, status="unbilled")])["ready"])
+        self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
+        self.assertEqual(self.get("?type=invoice")["total"], 0)
+
+    def test_converted_charge_requires_both_original_references_before_linking(self):
+        customer = dict(id="customer:c", name="Studio")
+        work = dict(id="time:t", customer=customer["id"], date=DAY, status="converted",
+                    description="Drawing", minutes=35, rate=6000, cents=3500)
+        bill = invoice("A", "c", 3500)
+        self.save([customer, work, bill])
+        self.assertNotIn(bill["id"], self.get("?ref=time:t")["related"])
+        linked = dict(work, invoice=bill["id"])
+        line = dict(id="first", time=work["id"], date=DAY, cents=3500)
+        paired = dict(bill, lines=[line])
+        for rows in [[linked], [paired], [dict(work, links=[bill["id"]])], [dict(bill, links=[work["id"]])],
+                     [linked, dict(paired, lines=[dict(line, date="2024-01-25")])],
+                     [linked, dict(id="customer:d", name="Studio"), dict(paired, customer="customer:d")],
+                     [linked, dict(paired, cents=7000, lines=[line, dict(line, id="second")])]]:
+            with self.subTest(rows=rows):
+                self.assertFalse(self.post(rows)["ready"])
+        self.save([linked, paired], changed=True)
+        self.restore()
+        detail = self.get("?ref=time:t")
+        self.assertEqual([v["record"] for v in detail["versions"]], [linked, work])
+        self.assertFalse(detail["warnings"])
+        self.assertIn(bill["id"], detail["related"])
+        self.assertIn(work["id"], self.get("?ref=invoice:A")["related"])
+        self.assertTrue(self.post([customer, linked, paired], "compare")["agrees"])
+        self.assertEqual(self.get()["report"]["balances"], {"customer:c": 3500})
+        self.api("POST", dict(ref=work["id"], version=detail["versions"][0]["version"]),
+                 path="/api/history/time", status=400)
+        self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
+
     def test_billed_time_and_price_have_independent_values(self):
         customer = dict(id="customer:c", name="Studio")
         work = dict(id="time:t", customer=customer["id"], date="2024-01-22", status="billed",

@@ -108,6 +108,14 @@ def plan(db, fields, compare=False, save=False, period=None):
             problems[key] = str(exc)
     combined = changes if compare else {**before, **changes}
     _, warnings = validate(combined, db, problems)
+    # An intervening open register entry cannot erase a past conversion.
+    if not compare:
+        for key, row in changes.items():
+            if key in before and kind(key) == "time" and row.get("status") == "unbilled":
+                converted = db.execute("""SELECT 1 FROM source_revisions WHERE ref=?
+                                        AND json_extract(payload, '$.status')='converted' LIMIT 1""", (key,))
+                if converted.fetchone():
+                    problems[key] = "Previously converted work cannot be marked unbilled."
     for key, in db.execute("SELECT ref FROM restored_work"):
         if key in changes and changes[key] != before[key]:
             problems[key] = "Work already restored to Invoices. Check the local copy before changing its source."
