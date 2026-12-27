@@ -53,6 +53,8 @@ Use ISO dates such as `2024-02-01`. Monetary fields and hourly rates are integer
 
 Use the original time ID, even when the date and description repeat. Enter `0` only for an explicit zero. Omit unavailable values or use `null`. For example, `{"id":"time:42","customer":"customer:7","date":"2024-01-31","status":"open","cents":0}` preserves a zero total with unknown minutes and rate. Open, incomplete or zero-value time stays in History for review. Verify the details independently before accepting a corrected revision with the same ID.
 
+History flags two unusual originals for review. A `Transfer` can have exactly two explicit zero amounts on distinct accounts. A `Credit Card Credit` can debit and credit the same card for equal nonzero amounts. Inspect both lines in the entry. The trial balance retains the card's gross activity, with no net change. Neither record creates a transaction or a bank match. Leave missing amounts unresolved instead of supplying zeros.
+
 To bill work that has never been invoiced, inspect an unbilled time record and select **Restore unbilled time**. This creates one editable time entry in Invoices. It preserves the customer ID in the label. It never sends an invoice. Repeating the import cannot restore that work a second time. Check the original before restoring it. A later change to its source record requires review outside this workflow.
 
 ## Correct a pending receipt
