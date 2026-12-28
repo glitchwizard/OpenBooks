@@ -81,7 +81,7 @@ def check_reconciliation_detail(row):
     validate_date(report.get("as_of"))
     require(report["as_of"] >= end, "The register date precedes the statement ending date.")
     groups = ("cleared_out", "cleared_in", "outstanding", "later_cleared", "later_uncleared")
-    for key in ("opening", "register", "later_register", *groups):
+    for key in ("opening", "register", "later_register"):
         amount(report.get(key), True)
     items = report.get("lines")
     require(isinstance(items, list), "Supply the original reconciliation lines.")
@@ -101,7 +101,12 @@ def check_reconciliation_detail(row):
                 "Check the direction of cleared payments and deposits.")
         totals[group] += value
     for group in groups:
-        require(totals[group] == report[group], "Check total for " + group.replace("_", " ") + " transactions.")
+        # An absent section is different from rows that happen to net to zero.
+        if group == "outstanding" and group not in report:
+            require(group not in totals, "Supply the outstanding total when there are outstanding lines.")
+            continue
+        require(totals[group] == amount(report.get(group), True),
+                "Check total for " + group.replace("_", " ") + " transactions.")
     require(report["opening"] + totals["cleared_out"] + totals["cleared_in"] == row["closing"],
             "Cleared activity does not explain the statement ending balance.")
     require(row["closing"] + totals["outstanding"] == report["register"],
