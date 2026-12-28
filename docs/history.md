@@ -125,6 +125,7 @@ Use ISO dates such as `2024-02-01`. Monetary fields and hourly rates are integer
 | `rule` | `name`, `account`, `destination`, `priority`, `direction`, `field`, `operator`, `pattern`, `kind`, `memo`, `enabled` and `auto`. Archived rules are inert. Unsupported conditions are for review. |
 | `receipt`, `attachment` | `date`, `filename` and original `file` as base64 data without a URL prefix. Up to 5 MB per PDF, JPEG or PNG. A receipt can carry `party` and `cents`. Use status `pending` or `reviewed` with an `entry` for reviewed items. Use `links` for other attachments. Missing originals are flagged. A pending receipt may omit the date, amount and vendor. Supply a vendor name in `vendor` or a vendor ID in `party`. |
 | `bill` | Use status `pending`. Preserve the original `reference`, `source`, `vendor` or vendor ID in `party`, `category`, `date`, `due`, `cents`, `filename` and `file` where available. The same file limits apply. |
+| `reconciliation` | A summary from the reconciliation history list. Supply the bank or card `account`, statement ending `date`, `reconciled_on` work date and original `closing` balance in signed cents. Optional `changes` and `auto_adjustment` are signed cents. Set `attachments_listed` to true or false only when shown. Omit unknown values. |
 | `statement` | `account`, `start`, closing `date`, signed `opening` and `closing`, status `effective`, `superseded` or `unavailable`, and separate arrays of `cleared` and `outstanding` bank IDs. Keep missing detail explicit. |
 | `activity` | `date`, `action`, original `time` as an ISO timestamp, `actor`, `links` and available `changes`. Missing actor or time remains unknown. |
 | `timesheet` | `report`, positive `row` number and `date`. Include `minutes`, `description` and the original `customer` reference when known. These observations stay in History. |
@@ -170,6 +171,16 @@ A linked invoice line can include the original service `date`. It must match the
 Time descriptions retain their full text within the import size limit. Even verified unbilled work stays in History when the description exceeds the editor's 200-character limit. Search for a distinctive ending or open the record to review the complete text.
 
 To bill work that has never been invoiced, inspect an unbilled time record and select **Restore unbilled time**. This creates one editable time entry in Invoices. It preserves the customer ID in the label. It never sends an invoice. Repeating the import cannot restore that work a second time. Check the original before restoring it. A later change to its source record requires review outside this workflow.
+
+## Check past reconciliation summaries
+
+Choose **History → Find records** and select **reconciliation**. Filter by account and statement ending date. Open each reference to compare versions. A reconciliation can happen after the ending date. Use a separate stable source ID for each session, even when both dates repeat. A change to the same session keeps its existing ID.
+
+```json
+{"id":"reconciliation:session42","account":"account:bank","date":"2024-03-31","reconciled_on":"2024-04-05","closing":5000,"changes":-100,"attachments_listed":true}
+```
+
+Here the reported closing balance stays $50. The −$1 change is shown separately. The automatic adjustment is unknown. An attachment indicator cannot verify the file. A summary never posts a balance, clears entries or locks a period. Import the separate `statement` record when the required details are available.
 
 ## Correct a pending receipt
 

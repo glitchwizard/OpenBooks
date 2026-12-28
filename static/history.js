@@ -45,6 +45,10 @@
 
   function fields(record) {
     const moneyFields = new Set(["cents", "opening", "closing", "rate"]);
+    if (record.id?.startsWith?.("reconciliation:")) {
+      moneyFields.add("changes");
+      moneyFields.add("auto_adjustment");
+    }
     const entries = [];
     for (const [k, v] of Object.entries(record)) {
       if (k === "id" || k === "sha256" || k === "format") continue;
@@ -367,6 +371,16 @@
     return details;
   }
 
+  function reconciliation(r) {
+    const amount = value => value == null ? "unknown" : money(value);
+    const files = r.attachments_listed == null ? "Attachments unknown" :
+      r.attachments_listed ? "Attachments listed" : "No attachments listed";
+    return row(caption(r.label + " · Ending " + r.date,
+      ["Reconciled on " + r.reconciled_on, "Changes " + amount(r.changes),
+        "Auto adjustment " + amount(r.auto_adjustment), files].join(" · ")),
+      small("Summary only"), strong(money(r.closing)), view(r.id));
+  }
+
   async function load() {
     const active = ++revision;
     page.setAttribute("aria-busy", "true");
@@ -381,7 +395,8 @@
         { href: bills ? "#all" : "#bills" }));
       $("main h1").textContent = bills ? "Pending bills" : "History";
       if (bills) $("#intro").textContent = "Vendor bills awaiting review · All dates. These records do not create expenses or payments.";
-      const items = data.items.map(r => row(caption(r.label, (bills
+      const items = data.items.map(r => r.id.startsWith("reconciliation:") ? reconciliation(r)
+        : row(caption(r.label, (bills
         ? [r.party || "Unknown vendor", r.date ? "Billed " + r.date : "Date unknown", r.due ? "Due " + r.due : "Due date unknown",
           r.category, r.source] : [r.date, r.party, r.status]).filter(Boolean).join(" · ")),
         data.warnings[r.id] ? small("Review") : "", r.cents != null ? strong(money(r.cents)) : "", view(r.id)));

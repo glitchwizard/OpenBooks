@@ -231,6 +231,46 @@ class HistoryTests(HistoryCase):
         self.assertFalse(self.post([dict(rows[5], code="Checking")])["ready"])
         self.assertFalse(self.post([dict(rows[1], code="Interest"), dict(rows[2], code="Interest")])["ready"])
 
+    def test_reconciliation_summaries_keep_both_dates_without_creating_closes(self):
+        earlier = dict(id="reconciliation:a", account="account:card", date=DAY,
+                       reconciled_on="2024-02-05", closing=-5000, changes=-100, attachments_listed=True)
+        later = dict(earlier, id="reconciliation:b", changes=0, auto_adjustment=0, attachments_listed=False)
+        items = [account("card", "card"), earlier, later]
+        self.save(items)
+        self.assertEqual(self.save(items)["counts"], {"unchanged": 3})
+        self.restore()
+        query = "?type=reconciliation&account=account:card&status=summary&start=" + DAY + "&end=" + DAY
+        result = self.get(query)
+        self.assertEqual(result["counts"], {"summary": 2})
+        new, old = result["items"]
+        self.assertEqual((old["reconciled_on"], old["closing"], old["changes"]), ("2024-02-05", -5000, -100))
+        self.assertIsNone(old["auto_adjustment"])
+        self.assertTrue(old["attachments_listed"])
+        self.assertEqual((new["changes"], new["auto_adjustment"], new["attachments_listed"]), (0, 0, False))
+        self.assertEqual(self.get("?type=reconciliation&start=2024-02-01")["total"], 0)
+        self.assertEqual(self.get("?type=statement")["total"], 0)
+        self.assertIn("Summary only", self.get("?ref=reconciliation:a")["warnings"][0])
+        self.save([dict(earlier, changes=-250)], changed=True)
+        self.restore()
+        versions = self.get("?ref=reconciliation:a")["versions"]
+        self.assertEqual([v["record"]["changes"] for v in versions], [-250, -100])
+        self.assertEqual(self.get("?ref=reconciliation:b")["versions"][0]["record"], later)
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            for table in ("statements", "cleared", "journal", "bank_lines"):
+                self.assertIsNone(db.execute("SELECT 1 FROM " + table).fetchone())
+
+    def test_summary_cannot_claim_statement_detail_or_use_an_expense_account(self):
+        record = dict(id="reconciliation:r", date=DAY, reconciled_on=DAY, closing=500, account="account:bank")
+        accounts = [account("bank", "bank"), account("cost", "expense")]
+        self.assertTrue(self.post(accounts + [record])["ready"])
+        for patch in (dict(account="account:cost"), dict(account="account:missing"), dict(status="effective"),
+                      dict(attachments_listed=1), dict(reconciled_on="2024-02-30"), dict(changes=True),
+                      dict(closing="500"), dict(auto_adjustment=1.5), dict(cleared=[]), dict(outstanding=[]),
+                      dict(postings=[])):
+            with self.subTest(patch=patch):
+                self.assertFalse(self.post(accounts + [dict(record, **patch)])["ready"])
+        self.assertFalse(self.post(accounts + [record, record])["ready"])
+
     def test_bank_statement_states_cross_month_and_activity(self):
         rows = [account("card", "card"), account("bank", "bank"), account("moving", "asset"), account("cost", "expense"),
                 entry("kit", "cost", "card", 8000), entry("credit", "card", "cost", 1500, kind="refund"),

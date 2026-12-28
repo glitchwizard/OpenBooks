@@ -7,7 +7,7 @@ from expenses import validate_date
 from fields import TIME_DESCRIPTION_LIMIT, required_text
 
 TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "bill", "attachment", "rule",
-         "time", "timesheet", "invoice", "payment", "deposit", "statement", "activity")
+         "time", "timesheet", "invoice", "payment", "deposit", "statement", "reconciliation", "activity")
 SECTIONS = ("bank", "card", "income", "expense", "other_income", "other_expense", "asset", "liability", "equity")
 DOCUMENTS = ("receipt", "bill", "attachment")
 
@@ -304,6 +304,19 @@ def references(row, warning):
             link(row["bank"], "bank")
         else:
             warning("Bank posting unavailable.")
+    elif entity == "reconciliation":
+        link(row.get("account"), "account")
+        validate_date(row.get("reconciled_on"))
+        amount(row.get("closing"), True)
+        for field in ("changes", "auto_adjustment"):
+            if field in row:
+                amount(row[field], True)
+        if "attachments_listed" in row:
+            require(type(row["attachments_listed"]) is bool, "Check whether attachments were listed.")
+        require(row.get("status", "summary") == "summary"
+                and not {"cleared", "outstanding", "postings"}.intersection(row),
+                "Use a statement record for a verified close and its entries.")
+        warning("Summary only. Statement detail and file coverage remain unverified.")
     elif entity == "statement":
         link(row.get("account"), "account")
         validate_date(row.get("start"))
@@ -444,6 +457,8 @@ def check_links(records, refs, chart, problems, warnings):
                 bank = records[row["bank"]]
                 unique(settled, ("deposit", row["bank"]))
                 require(row["cents"] == bank["cents"], "Check deposit amount.")
+            elif entity == "reconciliation":
+                require(records[row["account"]]["section"] in ("bank", "card"), "Check reconciliation account.")
             elif entity == "statement":
                 if row["status"] == "effective":
                     unique(effective, (row["account"], row["date"]))
