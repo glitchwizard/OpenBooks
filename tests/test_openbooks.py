@@ -150,6 +150,14 @@ class BankReviewTests(LocalServer):
     def undo(self, key, status=200):
         return self.api("POST", {"decision_id": key}, path="/api/bank/undo", status=status)
 
+    def test_bank_description_does_not_become_an_unknown_payee(self):
+        self.upload("date,description,amount\n2024-02-29,Card reference 8,-28")
+        self.decide(1, "create", category="Other", status=400)
+        self.decide(1, "create", category="Other", payee="")
+        row, = self.api("GET")["expenses"]
+        self.assertEqual((row["payee"], row["description"]), ("", "Card reference 8"))
+        self.assertEqual(self.lines()[0]["payee"], "")
+
     def test_reimport_of_same_batch_preserves_identical_purchases(self):
         row = '2024-02-29,"Cafe, Inc",-12.00\n'
         data = "date,description,amount\n" + row * 2 + "2024-02-28,Store,-3\n"

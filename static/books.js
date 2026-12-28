@@ -76,12 +76,12 @@
     });
     const funding = data.unassigned.map(r => {
       const account = select(data.accounts);
-      account.setAttribute("aria-label", "Funding for " + r.payee + " #" + r.id);
-      return row(caption(r.payee, r.paid_on + " · Expense " + r.id), strong(money(r.cents)), account,
+      account.setAttribute("aria-label", "Funding for " + payeeLabel(r) + " #" + r.id);
+      return row(caption(payeeLabel(r), r.paid_on + " · Expense " + r.id), strong(money(r.cents)), account,
         button("Assign", () => submit("fund", { id: r.id, account: account.value }, "Funding assigned")));
     });
     const assigned = data.assigned.map(r =>
-      row(caption(r.payee, r.paid_on + " · Expense " + r.id + " · " + data.labels[r.account]),
+      row(caption(payeeLabel(r), r.paid_on + " · Expense " + r.id + " · " + data.labels[r.account]),
         strong(money(r.cents)), button("Undo assignment", () =>
           submit("fund", { id: r.id, previous: r.account }, "Review the original payment account"))));
     page.replaceChildren(box("card metrics", metric("Active accounts", data.chart.filter(r => r.active).length),
@@ -129,6 +129,11 @@
       small("Enter payments as negative. When a bank entry arrives, match the opening item once."), review), preview));
   }
 
+  function entryLabel(r) {
+    const memo = r.memo || (r.source.startsWith("Expense ") ? "Unknown payee" : "");
+    return memo ? r.source + " · " + memo : r.source;
+  }
+
   function journal() {
     const groups = new Map();
     for (const r of data.entries) {
@@ -138,7 +143,7 @@
     const items = [...groups.values()].map(lines => {
       const r = lines[0];
       return node("details", "", node("summary", "",
-        caption(r.source + " · " + r.memo, r.day + " · #" + r.id + " · " +
+        caption(entryLabel(r), r.day + " · #" + r.id + " · " +
           (r.reversal_of ? "Reverses #" + r.reversal_of + " · " : "") + r.reason),
         strong(money(lines.reduce((n, x) => n + Math.max(0, x.cents), 0)))),
         lines.map(x => row(data.labels[x.account], small(x.cents > 0 ? "Debit" : "Credit"), strong(money(Math.abs(x.cents))))));
@@ -203,7 +208,7 @@
   function accountDetail(account, amount, description) {
     const list = data.entries.filter(r => r.account === account.code);
     return node("details", "", node("summary", "", caption(data.labels[account.code], description), strong(money(amount))),
-      list.length ? list.map(r => row(caption(r.source + " · " + r.memo, r.day + " · Journal #" + r.id +
+      list.length ? list.map(r => row(caption(entryLabel(r), r.day + " · Journal #" + r.id +
         (r.reversal_of ? " · Reversal" : "")), small(r.cents > 0 ? "Debit" : "Credit"), strong(money(Math.abs(r.cents))))) :
         panel("No activity in this period. Use an earlier From date to inspect the opening."));
   }

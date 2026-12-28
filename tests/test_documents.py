@@ -38,6 +38,26 @@ class DocumentTests(LocalServer):
             self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
             return response.read()
 
+    def test_unknown_payees_remain_distinct_after_link_and_restore(self):
+        for invalid in (None, "   ", "x" * 101, False):
+            self.api("POST", expense(payee=invalid), status=400)
+        for memo in ("Paper order", "New folders"):
+            self.api("POST", expense(payee="", description=memo, amount="28", paid_on=DAY), status=201)
+        self.post("receipts/add", vendor="Shop", amount="28", paid_on=DAY)
+        self.restore_receipts()
+        pending, = self.get("receipts")["receipts"]
+        self.assertIsNone(pending["expense_id"])
+        self.assertEqual([(r["id"], r["payee"], r["description"]) for r in pending["choices"]],
+                         [(1, "", "Paper order"), (2, "", "New folders")])
+        self.post("receipts/link", id=1, revision=1, kind="match", expense_id=2)
+        self.restore_receipts()
+        linked, = self.get("receipts")["receipts"]
+        self.assertEqual((linked["expense_id"], linked["payee"], linked["vendor"]), (2, "", "Shop"))
+        report = self.get("reports?start=2024-01-01&end=2024-01-31")
+        self.assertEqual(report["total"], 5600)
+        self.assertEqual([(r["id"], r["payee"], r["description"]) for r in report["expenses"]],
+                         [(2, "", "New folders"), (1, "", "Paper order")])
+
     def test_prefilled_date_correction_stale_review_unlink_and_original(self):
         self.api("POST", expense(payee="Studio", amount="19", paid_on=DAY), status=201)
         self.post("receipts/add", vendor="Studio", amount="19", paid_on="2024-01-12", file=FILE)

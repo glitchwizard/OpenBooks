@@ -4,6 +4,8 @@ const $ = (selector) => document.querySelector(selector);
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const money = (cents) => usd.format(cents / 100);
 
+const payeeLabel = expense => expense.payee || "Unknown payee";
+
 let noticeTimer;
 
 function element(tag, text, className) {
@@ -186,7 +188,7 @@ function categoryField(expense, categories) {
   chip.append(element("span", accountLabels[expense.category]));
   chip.insertAdjacentHTML("beforeend", '<svg class="arrow" aria-hidden="true"><use href="#down"/></svg>');
   const select = element("select");
-  select.setAttribute("aria-label", "Category for " + expense.payee + " on " + expense.paid_on);
+  select.setAttribute("aria-label", "Category for " + payeeLabel(expense) + " on " + expense.paid_on);
   if (!categories.includes(expense.category)) {
     const inactive = new Option(accountLabels[expense.category] + " · Inactive", expense.category, false, true);
     inactive.disabled = true;
@@ -227,7 +229,7 @@ function renderRows(expenses, categories) {
     const row = rows.insertRow();
     const day = new Date(expense.paid_on + "T12:00:00")
       .toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-    row.insertCell().textContent = expense.payee;
+    row.insertCell().textContent = payeeLabel(expense);
     row.insertCell().textContent = day;
     row.insertCell().append(categoryField(expense, categories));
     row.insertCell().textContent = expense.description || "—";
