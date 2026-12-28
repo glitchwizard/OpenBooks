@@ -274,6 +274,23 @@ input::placeholder, .optional, select:invalid { color: #748187; font-weight: 400
 .currency { display: block; position: relative; }
 .currency span { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: #58686f; }
 .currency input { padding-left: 30px; }
+.purchase-item {
+  display: grid;
+  grid-template-columns: 1fr 100px auto;
+  align-items: end;
+  gap: 10px;
+  padding: 12px 0;
+  border-top: 1px solid #e9eded;
+}
+.purchase-item button { height: 45px; font-size: 13px; color: #a62a36; }
+.item-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+#add-items { padding: 6px 0; color: var(--green); }
+#items-total { font-size: 14px; font-variant-numeric: tabular-nums; }
+.item-detail { display: block; margin-top: 4px; }
+@media (max-width: 450px) {
+  .purchase-item { grid-template-columns: 1fr auto; }
+  .purchase-item label:first-child { grid-column: 1/-1; }
+}
 .pair { display: grid; grid-template-columns: 1fr 1.1fr; gap: 15px; }
 footer { justify-content: flex-end; gap: 12px; margin-top: 6px; }
 #load-error, #form-error { color: #a62a36; font-size: 14px; }

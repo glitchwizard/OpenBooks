@@ -187,8 +187,9 @@ async function showReview(row, near = false) {
       choice("carry", item.ref, "Clear opening item · " + item.ref, item.invoice_ref ? "Invoice " + item.invoice_ref + " · Paid " + item.paid_on + " · No new income" : "Already included in the opening balance");
     }
     for (const payment of data.match) {
-      choice("match", payment.id, "Match " + payeeLabel(payment), dateLabel(payment.paid_on) + " · Expense #" + payment.id + " · " + accounts.labels[payment.category]
-        + (payment.description ? " · " + payment.description : "") + " · No change to spending");
+      const hint = [dateLabel(payment.paid_on), "Expense #" + payment.id, accounts.labels[payment.category],
+        purchaseDetail(payment), "No change to spending"].filter(Boolean).join(" · ");
+      choice("match", payment.id, "Match " + payeeLabel(payment), hint);
     }
     for (const other of data.transfer) {
       choice("transfer", other.id, "Link transfer with " + accounts.labels[other.account],

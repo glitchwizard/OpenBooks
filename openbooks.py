@@ -23,7 +23,7 @@ import ledger
 import opening
 import receipts
 import statements
-from expenses import record, valid_category
+from expenses import record, valid_category, with_items
 from fields import ACCOUNTS, identifier
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -86,6 +86,15 @@ def initialize(path, demo=False):
                 cents INTEGER NOT NULL CHECK (typeof(cents) = 'integer' AND cents > 0)
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS expense_items (
+                expense INTEGER NOT NULL REFERENCES expenses(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                description TEXT NOT NULL,
+                cents INTEGER NOT NULL CHECK (cents > 0),
+                PRIMARY KEY (expense, position)
+            )
+        """)
         db.execute("CREATE INDEX IF NOT EXISTS payment_date ON expenses(paid_on)")
         # Older databases use plain SQLite row IDs. Reserve removed numbers without
         # rebuilding their existing expenses table.
@@ -131,7 +140,7 @@ def report(db, month):
         "SELECT * FROM expenses WHERE paid_on BETWEEN ? AND ? ORDER BY paid_on DESC, id DESC",
         (month + "-01", month + "-31"),
     )
-    expenses = [dict(row) for row in rows]
+    expenses = with_items(db, rows)
     totals = dict(db.execute(
         "SELECT substr(paid_on, 1, 7), sum(cents) FROM expenses GROUP BY substr(paid_on, 1, 7)"
     ))
@@ -338,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
                     data = report(db, month)
                 return self.send_data(200, {**data, "demo": self.server.demo, "bank_review": True})
 
-            fields = self.read_fields()
+            fields = self.read_fields(128 * 1024)
             with closing(sqlite3.connect(self.server.db_path)) as db, db:
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA foreign_keys = ON")

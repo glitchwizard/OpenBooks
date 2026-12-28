@@ -5,7 +5,7 @@ import json
 from collections import defaultdict
 from datetime import date
 
-from expenses import amount_in_cents, validate_date
+from expenses import amount_in_cents, validate_date, with_items
 import chart
 from fields import identifier, selection
 
@@ -134,13 +134,13 @@ def spending(db, start, end):
     validate_date(end)
     if start > end:
         raise ValueError("The start date must be on or before the end date.")
-    rows = [dict(r) for r in db.execute("""
+    rows = with_items(db, db.execute("""
         SELECT e.*, coalesce(b.account, f.account) AS account FROM expenses e
         LEFT JOIN funding f ON f.expense=e.id
         LEFT JOIN bank_decisions d ON d.expense_id = e.id
         LEFT JOIN bank_lines b ON b.decision_id = d.id
         WHERE e.paid_on BETWEEN ? AND ? ORDER BY e.paid_on DESC, e.id DESC
-    """, (start, end))]
+    """, (start, end)))
     rows.extend(dict(r) for r in db.execute("""
         SELECT b.id, b.account, b.posted_on AS paid_on, b.memo AS payee, d.target AS category,
                'Refund' AS description, -b.cents AS cents FROM bank_lines b

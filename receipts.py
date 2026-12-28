@@ -5,7 +5,7 @@ import binascii
 import hashlib
 import json
 
-from expenses import amount_in_cents, check_reviewed_matches, record, valid_category, validate_date
+from expenses import amount_in_cents, check_reviewed_matches, record, valid_category, validate_date, with_items
 import chart
 import receipt_reader
 from fields import identifier, required_text
@@ -155,14 +155,15 @@ def listing(db):
         ORDER BY r.paid_on DESC, r.id DESC
     """)]
     choices = {}
-    for item in db.execute("""
+    matches = db.execute("""
         SELECT e.id, e.payee, e.category, e.paid_on, e.cents, e.description FROM expenses e
         WHERE NOT EXISTS (SELECT 1 FROM receipts WHERE expense_id = e.id)
           AND EXISTS (SELECT 1 FROM receipts WHERE expense_id IS NULL
                       AND paid_on = e.paid_on AND cents = e.cents)
         ORDER BY id
-    """):
-        choices.setdefault((item["paid_on"], item["cents"]), []).append(dict(item))
+    """)
+    for item in with_items(db, matches):
+        choices.setdefault((item["paid_on"], item["cents"]), []).append(item)
     for row in rows:
         if not row["expense_id"]:
             row["complete"] = bool(row["paid_on"] and row["cents"] and row["vendor"])
@@ -185,12 +186,12 @@ def pending(db, key, revision):
 
 
 def candidates(db, receipt, near):
-    return [dict(row) for row in db.execute("""
+    return with_items(db, db.execute("""
         SELECT e.id, e.payee, e.category, e.paid_on, e.cents, e.description FROM expenses e
         WHERE e.cents = ? AND abs(julianday(e.paid_on) - julianday(?)) <= ?
           AND NOT EXISTS (SELECT 1 FROM receipts WHERE expense_id = e.id)
         ORDER BY abs(julianday(e.paid_on) - julianday(?)), e.paid_on, e.id
-    """, (receipt["cents"], receipt["paid_on"], 7 if near else 0, receipt["paid_on"]))]
+    """, (receipt["cents"], receipt["paid_on"], 7 if near else 0, receipt["paid_on"])))
 
 
 def link(db, fields):

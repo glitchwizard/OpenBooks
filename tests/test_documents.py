@@ -38,6 +38,56 @@ class DocumentTests(LocalServer):
             self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
             return response.read()
 
+    def test_itemized_purchase_matches_one_receipt_and_one_debit_after_restore(self):
+        items = [dict(description="Paper", amount="11"), dict(description="Envelopes", amount="17.00")]
+        expected = [dict(description="Paper", cents=1100), dict(description="Envelopes", cents=1700)]
+        self.api("POST", expense(amount="28", paid_on=DAY, category="Office supplies",
+                                 description="Workshop", items=items), status=201)
+        self.post("receipts/add", vendor="Shop", amount="28", paid_on=DAY)
+        self.post("bank/import", account="Checking", csv=f"date,description,amount\n{DAY},Shop,-28")
+        self.restore_receipts()
+        candidate, = self.get("bank?id=1")["match"]
+        self.assertEqual(candidate["items"], expected)
+        self.post("bank/decide", kind="match", id=1, target=candidate["id"])
+        receipt, = self.get("receipts")["receipts"]
+        choice, = receipt["choices"]
+        self.assertEqual(choice["items"], expected)
+        self.assertEqual(self.get("receipts?near=1&id=1&revision=1")["choices"], [choice])
+        self.post("receipts/link", kind="match", id=1, expense_id=choice["id"])
+        self.restore_receipts()
+        linked, = self.get("receipts")["receipts"]
+        self.assertEqual(linked["expense_id"], 1)
+        report = self.get("reports?start=2024-01-01&end=2024-01-31")
+        self.assertEqual(report["total"], 2800)
+        self.assertEqual(report["categories_total"], {"Office supplies": 2800})
+        purchase, = report["expenses"]
+        self.assertEqual((purchase["description"], purchase["items"]), ("Workshop", expected))
+        self.assertEqual((purchase["cents"], purchase["account"]), (2800, "Checking"))
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            self.assertEqual(db.execute("SELECT cents FROM postings WHERE account='Checking'").fetchall(), [(-2800,)])
+
+    def test_identical_items_keep_both_positions_and_count_once(self):
+        items = [dict(description="Sketchbook", amount="14")] * 2
+        self.api("POST", expense(amount="28", paid_on=DAY, items=items), status=201)
+        self.api("PATCH", dict(id=1, category="Office supplies"))
+        self.restore_receipts()
+        month = self.get("expenses?month=2024-01")
+        self.assertEqual(month["totals"], {"2024-01": 2800})
+        purchase, = month["expenses"]
+        self.assertEqual(purchase["items"], [dict(description="Sketchbook", cents=1400)] * 2)
+        report = self.get("reports?start=2024-01-01&end=2024-01-31")
+        self.assertEqual(report["categories_total"], {"Office supplies": 2800})
+
+    def test_invalid_items_leave_no_partial_purchase(self):
+        item = dict(description="Paper", amount="11")
+        for items in (None, [], "bad", [None], [item, dict(item, amount="17.01")],
+                      [item, dict(item, amount="17", category="Rent")],
+                      [dict(item, description=" ", amount="28")], [dict(item, amount="0")],
+                      [dict(item, amount="28.001")], [dict(item, description="x" * 201, amount="28")]):
+            self.api("POST", expense(amount="28", paid_on=DAY, items=items), status=400)
+        self.assertFalse(self.get("expenses?month=2024-01")["totals"])
+        self.assertFalse(self.get("activity?entity=expense_items")["events"])
+
     def test_unknown_payees_remain_distinct_after_link_and_restore(self):
         for invalid in (None, "   ", "x" * 101, False):
             self.api("POST", expense(payee=invalid), status=400)

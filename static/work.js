@@ -326,7 +326,7 @@
       group.append(h("label", { className: "option" }, radio, caption(title, hint)));
     };
     for (const e of r.choices) {
-      option(String(e.id), payeeLabel(e) + " · #" + e.id, [near ? fmt(e.paid_on) : "", e.category, e.description].filter(Boolean).join(" · "));
+      option(String(e.id), payeeLabel(e) + " · #" + e.id, [near ? fmt(e.paid_on) : "", e.category, purchaseDetail(e)].filter(Boolean).join(" · "));
     }
     option("create", "Create a new expense", "Adds " + money(r.cents) + " to spending");
   }
@@ -630,8 +630,8 @@
       bar.style.width = Math.min(100, 100 * Math.abs(total) / (Math.abs(data.total) || 1)) + "%";
       bar.style.background = colors[category] || colors.Other;
       return h("details", {}, h("summary", {}, caption(data.labels[category], items.length === 1 ? "1 payment" : items.length + " payments"),
-        box("track", bar), price(total)), items.map(e => row(caption(payeeLabel(e), fmt(e.paid_on) +
-          (e.cents < 0 ? " · Bank #" : " · Expense #") + e.id + (e.description ? " · " + e.description : "")),
+        box("track", bar), price(total)), items.map(e => row(caption(payeeLabel(e),
+          [fmt(e.paid_on), (e.cents < 0 ? "Bank #" : "Expense #") + e.id, purchaseDetail(e)].filter(Boolean).join(" · ")),
           small(data.labels[e.account] || "No funding account"), price(e.cents))));
     });
     page.replaceChildren(box("card filters", from, to, update),

@@ -10,7 +10,7 @@ from datetime import date
 
 import automation
 import billing
-from expenses import amount_in_cents, check_reviewed_matches, record, validate_date
+from expenses import amount_in_cents, check_reviewed_matches, record, validate_date, with_items
 import chart
 import opening
 from fields import identifier
@@ -206,7 +206,7 @@ def candidates(db, key, near=False):
         WHERE abs(julianday(posted_on)-julianday(?)) <= ? AND cents = ? AND account != ? AND decision_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM deposit_links WHERE line_id = bank_lines.id) ORDER BY id
     """, (*values, line["account"]))
-    result = {"match": [dict(row) for row in expenses], "transfer": [dict(row) for row in transfers]}
+    result = {"match": with_items(db, expenses), "transfer": [dict(row) for row in transfers]}
     for group, field in (("match", "paid_on"), ("transfer", "posted_on")):
         result[group].sort(key=lambda r: r[field] != day)
     carry = [r for r in opening.available(db) if r["account"] == line["account"] and r["cents"] == line["cents"]]

@@ -48,6 +48,39 @@ def check_reviewed_matches(fields, available_ids):
         raise ValueError("Possible matches changed. Refresh and check the purchases before creating an expense.")
 
 
+def purchase_items(fields, total):
+    if "items" not in fields:
+        return []
+    items = fields["items"]
+    if not isinstance(items, list) or not items:
+        raise ValueError("Enter at least one item or remove the item list.")
+    lines = []
+    for item in items:
+        if not isinstance(item, dict) or item.keys() != {"description", "amount"}:
+            raise ValueError("Each item needs just a description and an amount.")
+        description = item["description"]
+        if not isinstance(description, str) or not description.strip() or len(description) > 200:
+            raise ValueError("Enter an item description of up to 200 characters.")
+        lines.append((description, amount_in_cents(item["amount"])))
+    if sum(cents for _, cents in lines) != total:
+        raise ValueError("Item amounts must add up to the purchase amount.")
+    return lines
+
+
+def with_items(db, rows):
+    """Attach detail after selecting purchases so joins never multiply their totals."""
+    purchases = [dict(row) for row in rows]
+    for start in range(0, len(purchases), 500):
+        batch = {row["id"]: row for row in purchases[start:start + 500]}
+        marks = ",".join("?" for _ in batch)
+        for key, description, cents in db.execute(f"""
+            SELECT expense, description, cents FROM expense_items
+            WHERE expense IN ({marks}) ORDER BY expense, position
+        """, tuple(batch)):
+            batch[key].setdefault("items", []).append({"description": description, "cents": cents})
+    return purchases
+
+
 def record(db, fields):
     paid_on = fields.get("paid_on")
     validate_date(paid_on)
@@ -60,6 +93,7 @@ def record(db, fields):
         raise ValueError("Use up to 200 characters for the description.")
     category = valid_category(fields.get("category"), db)
     cents = amount_in_cents(fields.get("amount"))
+    lines = purchase_items(fields, cents)
     # Allocate in the same statement as the insert, even for simultaneous saves.
     cursor = db.execute("""
         INSERT INTO expenses (id, paid_on, payee, category, description, cents)
@@ -69,4 +103,8 @@ def record(db, fields):
         """,
         (paid_on, payee.strip(), category, description.strip(), cents),
     )
-    return cursor.lastrowid
+    key = cursor.lastrowid
+    if lines:
+        db.executemany("INSERT INTO expense_items (expense, position, description, cents) VALUES (?, ?, ?, ?)",
+                       ((key, pos, description, amount) for pos, (description, amount) in enumerate(lines)))
+    return key
