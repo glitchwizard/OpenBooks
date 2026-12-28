@@ -76,7 +76,8 @@ date,description,amount,id
 ```
 
 - Expense descriptions, item descriptions and bank transaction descriptions accept up to 2,000 characters each. Longer descriptions produce an error. Original bank text has a separate 500-character limit.
-- In **Books → Financials → Export reports**, the journal includes separate columns for the expense description, bank description and original bank text on current entries. Reversed entries retain their posted memo without later matching details.
+- For standalone income, enter an optional **Income line description** of up to 2,000 characters during review. It describes what the deposit paid for and leaves the original memo untouched.
+- In **Books → Financials → Export reports**, the journal includes separate columns for the expense description, bank description, original bank text and income line description on current entries. Reversed entries retain their posted memo without later matching details.
 - Use the column names above. The `id` and `bank_text` columns are optional. Keep original bank text distinct from the displayed description. Dates use `YYYY-MM-DD`. Money out is negative and money in is positive. Use plain dollar amounts with at most two decimal places. Files must be UTF-8, up to 1,000 transactions and 256 KB.
 - A positive deposit with a stable `id` may have a blank description. **No description** is a display label. The original field stays empty and the credit waits for manual review even if a rule matches the bank text.
 - Use a stable, unique bank transaction ID when available. OpenBooks skips known IDs for the same account. Conflicting details or a malformed row stop the entire import.

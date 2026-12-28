@@ -56,6 +56,7 @@ function render() {
     const title = element("div");
     title.append(element("strong", bankDescription(row)), element("small", dateLabel(row.posted_on)));
     if (row.bank_text) title.append(element("small", row.bank_text));
+    if (row.income_description) title.append(element("small", "Income line · " + row.income_description));
     if (row.automatic || row.proposal || row.kind) title.append(element("small", row.automatic
       ? "Automatic · " + row.automatic : row.kind ? "Manual" : "Suggested · " + row.proposal + (row.hold ? " · " + row.hold : "")));
     label.append(icon, title);
@@ -139,6 +140,7 @@ function choice(kind, id, title, hint) {
     const destinations = { income: accounts.income, refund: accounts.categories,
       owner: accounts.equity.filter(code => code !== "Retained earnings") }[kind];
     $("#destination").hidden = $("#posting").disabled = !destinations;
+    $("#income-fields").hidden = $("#income-description").disabled = kind !== "income";
     if (destinations) $("#posting").replaceChildren(new Option("Choose account…", ""),
       ...destinations.map(code => new Option(accounts.labels[code], code)));
     $("#create-fields").hidden = $("#payee").disabled = kind !== "create" && kind !== "refund";
@@ -158,6 +160,7 @@ async function showReview(row, near = false) {
   const version = ++reviewRequest;
   row.near = near;
   $("#destination").hidden = $("#posting").disabled = true;
+  $("#income-fields").hidden = $("#income-description").disabled = true;
   $("#near").textContent = near ? "Use exact dates" : "Search within 7 days";
   $("#near").onclick = () => showReview(row, !near);
   active = row;
@@ -294,6 +297,7 @@ $("#review-form").onsubmit = event => {
   const option = $("#choices input:checked");
   if (!option) return;
   const body = { id: active.id, kind: option.value, near: active.near };
+  if (body.kind === "income") body.description = $("#income-description").value;
   if (body.kind === "create" || body.kind === "refund") body.payee = $("#payee").value;
   if (body.kind === "create") {
     body.category = $("#category").value;

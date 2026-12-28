@@ -60,9 +60,12 @@ def initialize(db):
             db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='bank_decisions'", (sequence[0],))
     if "bank_text" not in {r[1] for r in db.execute("PRAGMA table_info(bank_lines)")}:
         db.execute("ALTER TABLE bank_lines ADD COLUMN bank_text TEXT")
-    if "refund_payee" not in {r[1] for r in db.execute("PRAGMA table_info(bank_decisions)")}:
+    columns = {r[1] for r in db.execute("PRAGMA table_info(bank_decisions)")}
+    if "refund_payee" not in columns:
         # Earlier refunds have no recorded payee. Keep the imported bank row untouched.
         db.execute("ALTER TABLE bank_decisions ADD COLUMN refund_payee TEXT NOT NULL DEFAULT ''")
+    if "income_description" not in columns:
+        db.execute("ALTER TABLE bank_decisions ADD COLUMN income_description TEXT NOT NULL DEFAULT ''")
     db.execute("CREATE INDEX IF NOT EXISTS bank_amount ON bank_lines(posted_on, cents)")
     db.execute("CREATE INDEX IF NOT EXISTS bank_review ON bank_lines(decision_id)")
 
@@ -146,7 +149,7 @@ def queue(db):
     lines = [dict(row) for row in db.execute("""
         SELECT l.id, l.account, l.posted_on, l.memo, l.bank_text, l.source_key, l.cents, l.decision_id,
                CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
-               d.target, dep.id AS deposit_id, dep.payment_id, p.invoice_id, p.invoice_numbers,
+               d.target, d.income_description, dep.id AS deposit_id, dep.payment_id, p.invoice_id, p.invoice_numbers,
                CASE WHEN d.kind='refund' THEN d.refund_payee ELSE e.payee END AS payee,
                e.category, other.account AS paired_account,
                coalesce(c.statement_id, oc.statement_id) AS locked
@@ -232,6 +235,7 @@ def decide(db, fields):
     kind = fields.get("kind")
     ids = [line["id"]]
     expense_id = target_code = None
+    income_description = ""
     near = fields.get("near") is True
     if kind == "carry":
         target_code = fields.get("ref")
@@ -244,6 +248,10 @@ def decide(db, fields):
     elif kind in ("income", "refund") and line["cents"] > 0:
         if kind == "income":
             chart.check(db, line["account"], "bank")
+            income_description = fields.get("description", "")
+            if (not isinstance(income_description, str) or "\x00" in income_description
+                    or len(income_description) > TRANSACTION_DESCRIPTION_LIMIT):
+                raise ValueError(f"Use up to {TRANSACTION_DESCRIPTION_LIMIT} characters for the income line.")
         target_code = chart.check(db, fields.get("account"), "income" if kind == "income" else "expense")
     elif kind in ("match", "transfer", "payment"):
         target = identifier(fields.get("target"))
@@ -269,8 +277,8 @@ def decide(db, fields):
         raise ValueError("Choose an available review action.")
     refund_payee = validated_payee(fields.get("payee", "")) if kind == "refund" else ""
     decision = db.execute("""
-        INSERT INTO bank_decisions(kind, expense_id, target, refund_payee) VALUES (?,?,?,?)
-    """, (kind, expense_id, target_code, refund_payee))
+        INSERT INTO bank_decisions(kind, expense_id, target, refund_payee, income_description) VALUES (?,?,?,?,?)
+    """, (kind, expense_id, target_code, refund_payee, income_description))
     db.executemany("UPDATE bank_lines SET decision_id = ? WHERE id = ?",
                    [(decision.lastrowid, key) for key in ids])
 

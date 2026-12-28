@@ -147,14 +147,15 @@ def history(db, start, end):
     return [dict(r) for r in db.execute("""
         -- Attach current source text only to active entries. A later match must
         -- never relabel a reversed journal entry or change a posted memo.
-        WITH originals(source, description, bank_description, bank_text) AS (
-            SELECT 'Expense ' || e.id, e.description, b.memo, b.bank_text
+        WITH originals(source, description, bank_description, bank_text, income_description) AS (
+            SELECT 'Expense ' || e.id, e.description, b.memo, b.bank_text, NULL
             FROM expenses e LEFT JOIN bank_decisions d ON d.expense_id=e.id
             LEFT JOIN bank_lines b ON b.decision_id=d.id
             UNION ALL
-            SELECT 'Bank ' || id, NULL, memo, bank_text FROM bank_lines
+            SELECT 'Bank ' || b.id, NULL, b.memo, b.bank_text, d.income_description
+            FROM bank_lines b LEFT JOIN bank_decisions d ON d.id=b.decision_id
         )
-        SELECT j.*,p.account,p.cents,o.description,o.bank_description,o.bank_text
+        SELECT j.*,p.account,p.cents,o.description,o.bank_description,o.bank_text,o.income_description
         FROM journal j JOIN postings p ON p.entry=j.id
         LEFT JOIN current_events c ON c.entry=j.id
         LEFT JOIN originals o ON o.source=c.source
