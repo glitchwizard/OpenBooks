@@ -56,6 +56,9 @@ function render() {
     const title = element("div");
     title.append(element("strong", bankDescription(row)), element("small", dateLabel(row.posted_on)));
     if (row.bank_text) title.append(element("small", row.bank_text));
+    if (row.payee && (row.kind === "income" || row.kind === "transfer")) {
+      title.append(element("small", "Recorded name · " + row.payee));
+    }
     if (row.income_description) title.append(element("small", "Income line · " + row.income_description));
     if (row.automatic || row.proposal || row.kind) title.append(element("small", row.automatic
       ? "Automatic · " + row.automatic : row.kind ? "Manual" : "Suggested · " + row.proposal + (row.hold ? " · " + row.hold : "")));
@@ -128,7 +131,7 @@ function errorText(form, text) {
   error.textContent = text;
 }
 
-function choice(kind, id, title, hint) {
+function choice(kind, id, title, hint, repayment = false) {
   const label = element("label", undefined, "choice");
   const radio = element("input");
   radio.type = "radio";
@@ -141,6 +144,8 @@ function choice(kind, id, title, hint) {
       owner: accounts.equity.filter(code => code !== "Retained earnings") }[kind];
     $("#destination").hidden = $("#posting").disabled = !destinations;
     $("#income-fields").hidden = $("#income-description").disabled = kind !== "income";
+    $("#recorded-name-field").hidden = $("#recorded-name").disabled = kind !== "income" && !repayment;
+    $("#recorded-name").value = "";
     if (destinations) $("#posting").replaceChildren(new Option("Choose account…", ""),
       ...destinations.map(code => new Option(accounts.labels[code], code)));
     $("#create-fields").hidden = $("#payee").disabled = kind !== "create" && kind !== "refund";
@@ -161,6 +166,7 @@ async function showReview(row, near = false) {
   row.near = near;
   $("#destination").hidden = $("#posting").disabled = true;
   $("#income-fields").hidden = $("#income-description").disabled = true;
+  $("#recorded-name-field").hidden = $("#recorded-name").disabled = true;
   $("#near").textContent = near ? "Use exact dates" : "Search within 7 days";
   $("#near").onclick = () => showReview(row, !near);
   active = row;
@@ -202,7 +208,8 @@ async function showReview(row, near = false) {
     }
     for (const other of data.transfer) {
       choice("transfer", other.id, "Link transfer with " + accounts.labels[other.account],
-        dateLabel(other.posted_on) + " · Entry #" + other.id + " · " + bankDescription(other) + " · " + amountLabel(-row.cents) + " · No change to spending");
+        dateLabel(other.posted_on) + " · Entry #" + other.id + " · " + bankDescription(other) + " · " + amountLabel(-row.cents) + " · No change to spending",
+        other.card_repayment);
     }
     for (const payment of data.payment || []) {
       const split = payment.invoice_numbers.includes(",");
@@ -297,6 +304,7 @@ $("#review-form").onsubmit = event => {
   const option = $("#choices input:checked");
   if (!option) return;
   const body = { id: active.id, kind: option.value, near: active.near };
+  if (!$("#recorded-name").disabled) body.payee = $("#recorded-name").value;
   if (body.kind === "income") body.description = $("#income-description").value;
   if (body.kind === "create" || body.kind === "refund") body.payee = $("#payee").value;
   if (body.kind === "create") {
