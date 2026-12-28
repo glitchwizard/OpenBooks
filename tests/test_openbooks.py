@@ -195,6 +195,7 @@ class BankReviewTests(LocalServer):
         openbooks.initialize(path)
         openbooks.initialize(path)
         line, = self.lines()
+        self.assertEqual(line["income_description"], "")
         self.assertEqual((line["decision_id"], line["payee"], line["memo"]), (7, "", "Cafe return"))
         report = self.api("GET", path="/api/reports?start=2024-02-01&end=2024-02-29")
         refund, = report["expenses"]
@@ -234,6 +235,41 @@ class BankReviewTests(LocalServer):
         self.upload(header + "x3,Taxi,-20,2024-02-01\nx1,Station,-30,2024-02-29", status=400)
         self.assertEqual(len(self.lines()), 3)
 
+    def restore_bank_copy(self):
+        target = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(target)) as copy:
+            db.backup(copy)
+        openbooks.initialize(target)
+        self.server.db_path = target
+
+    def test_income_line_survives_restore_separately_from_memo_and_raw_text(self):
+        data = ("date,description,amount,id,bank_text\n"
+                "2024-02-29,Studio deposit,18.75,c1,Raw 54\n2024-02-28,,18.75,c2,Raw 55")
+        self.upload(data)
+        notes = ("Backdrop rental", "x" * 2000)
+        for bad in (None, 0, "a\x00b", "x" * 2001):
+            self.decide(1, "income", account="Interest", description=bad, status=400)
+        for line, note in zip(self.lines(), notes):
+            self.decide(line["id"], "income", account="Interest", description=note)
+        self.assertEqual(self.upload(data)["skipped"], 2)
+        self.restore_bank_copy()
+        self.assertEqual(self.upload(data)["skipped"], 2)
+        expected = [("Studio deposit", "Raw 54", notes[0]), ("", "Raw 55", notes[1])]
+        self.assertEqual([(r["memo"], r["bank_text"], r["income_description"]) for r in self.lines()], expected)
+        path = "/api/books?start=2024-02-01&end=2024-02-29"
+        entries = self.api("GET", path=path)["entries"]
+        income = [r for r in entries if r["account"] == "Interest"]
+        self.assertEqual([(r["memo"], r["bank_text"], r["income_description"]) for r in income], expected)
+        self.assertEqual([r["cents"] for r in income], [-1875, -1875])
+        first = self.lines()[0]
+        self.undo(first["decision_id"])
+        self.decide(first["id"], "income", account="Interest")
+        self.assertEqual(self.lines()[0]["income_description"], "")
+        history = self.api("GET", path=path)["entries"]
+        source = "Bank " + str(first["id"])
+        self.assertCountEqual([r["income_description"] for r in history if r["source"] == source],
+                              ["", "", None, None, None, None])
+
     def test_blank_credit_needs_stable_id_and_keeps_bank_text_after_restore(self):
         self.upload("date,description,amount\n2024-02-29,,18.75", status=400)
         data = "date,description,amount,id,bank_text\n2024-02-29,,18.75,c1,Raw credit"
@@ -243,11 +279,7 @@ class BankReviewTests(LocalServer):
         self.assertEqual(self.upload(data), {"added": 0, "skipped": 1})
         self.upload(data.replace("Raw credit", "Different text"), status=400)
         self.decide(row["id"], "income", account="Interest")
-        target = self.server.db_path.with_suffix(".copy")
-        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(target)) as copy:
-            db.backup(copy)
-        self.server.db_path = target
-        openbooks.initialize(target)
+        self.restore_bank_copy()
         self.assertEqual(self.upload(data)["skipped"], 1)
         saved, = self.lines()
         self.assertEqual((saved["memo"], saved["bank_text"], saved["kind"]), ("", "Raw credit", "income"))
