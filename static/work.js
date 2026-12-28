@@ -247,12 +247,23 @@
     read(1);
   }
 
+  const funding = r => r.account ? data.labels[r.account] : "Unassigned funding";
+  function receiptHints(r) {
+    const hints = [];
+    if (r.suggested_payment_account) hints.push("Payment account · " + r.suggested_payment_account);
+    if (r.suggested_category) hints.push("Category · " + r.suggested_category);
+    return hints.length ? box("receipt-suggestions", strong("Suggestions from History"), hints.map(note)) : null;
+  }
+
   function matchReceipt(r, near = false) {
     const proposed = receiptFields(r);
     const category = choices("category", data.categories);
     const group = box("choices");
-    const create = field("Category", category);
-    create.hidden = category.disabled = true;
+    const account = choices("account", data.accounts);
+    account.required = false;
+    account.options[0].text = "Leave unassigned";
+    const create = box("choices", field("Category", category), field("Payment account (optional)", account));
+    create.hidden = account.disabled = category.disabled = true;
     const instructions = near
       ? "Receipt · " + fmt(r.paid_on) + " · " + money(r.cents) + ". " +
         (r.choices.length ? "Check each purchase within seven days before or after this date." :
@@ -281,7 +292,7 @@
     const status = h("small", { role: "status", className: "receipt-status" });
     const pages = box("receipt-suggestions");
     pages.hidden = true;
-    const edit = box("choices", r.source_ref ? small("From History · " + r.source_ref) : null, status, pages, proposed,
+    const edit = box("choices", r.source_ref ? small("From History · " + r.source_ref) : null, receiptHints(r), status, pages, proposed,
       changed, review);
     const content = box(r.extension ? "receipt-review with-original" : "receipt-review", receiptOriginal(r), edit);
     let dirty = false;
@@ -294,7 +305,7 @@
       if (search.disabled) throw new Error("Wait for the nearby purchases and check your selection.");
       return ["link", {
         ...version, near, kind: fields.choice === "create" ? "create" : "match",
-        ...(fields.choice === "create" ? { category: fields.category, reviewed_matches: r.choices.map(e => e.id) }
+        ...(fields.choice === "create" ? { category: fields.category, account: fields.account, reviewed_matches: r.choices.map(e => e.id) }
           : { expense_id: Number(fields.choice),
             expected_expense: near ? r.choices.find(e => e.id === Number(fields.choice)) : undefined })
       }, fields.choice === "create" ? "Expense created" : "Receipt linked"];
@@ -319,14 +330,14 @@
     const option = (value, title, hint) => {
       const radio = input("choice", value, { type: "radio" });
       radio.onchange = () => {
-        create.hidden = category.disabled = value !== "create";
+        create.hidden = account.disabled = category.disabled = value !== "create";
         submit.textContent = value === "create" ? "Create expense" : "Link expense";
         submit.disabled = false;
       };
       group.append(h("label", { className: "option" }, radio, caption(title, hint)));
     };
     for (const e of r.choices) {
-      option(String(e.id), payeeLabel(e) + " · #" + e.id, [near ? fmt(e.paid_on) : "", e.category, purchaseDetail(e)].filter(Boolean).join(" · "));
+      option(String(e.id), payeeLabel(e) + " · #" + e.id, [near ? fmt(e.paid_on) : "", e.category, funding(e), purchaseDetail(e)].filter(Boolean).join(" · "));
     }
     option("create", "Create a new expense", "Adds " + money(r.cents) + " to spending");
   }
@@ -343,7 +354,7 @@
         r.extension ? h("a", { href: "/api/receipts/file?id=" + r.id, download: "" },
           "Download " + r.extension.toUpperCase()) : null,
         linked ? caption(origins[r.link_origin] || "Link origin unknown",
-          payeeLabel(r) + " · " + r.category + " · #" + r.expense_id +
+          payeeLabel(r) + " · " + r.category + " · " + funding(r) + " · #" + r.expense_id +
           (r.paid_on !== r.expense_date ? " · Expense " + fmt(r.expense_date) : ""))
           : !r.complete ? badge("Missing details", "neutral")
           : badge(r.choices.length ? r.choices.length === 1 ? "Possible match" : r.choices.length + " matches" : "No match"),

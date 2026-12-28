@@ -282,6 +282,66 @@ class DocumentTests(LocalServer):
         self.post("receipts/link", id=1, kind="create", category="Other", revision=3)
         self.assertEqual(self.get("expenses?month=2024-01")["totals"], {"2024-01": 1900})
 
+    def test_receipt_suggestions_never_choose_a_local_account(self):
+        source = dict(id="receipt:shop", filename="paper.pdf", file=FILE, vendor="Workshop",
+                      date=DAY, status="pending", cents=1875, category="Paper", payment_account="Savings")
+        self.package(source)
+        original = self.get("history?ref=receipt:shop")["versions"][0]
+        self.post("history/receipt", version=original["version"])
+        self.post("receipts/correct", id=1, revision=1, vendor="Store", paid_on=DAY, amount="18.75")
+        self.package(source)
+        self.restore_receipts()
+        pending, = self.get("receipts")["receipts"]
+        self.assertEqual((pending["suggested_category"], pending["suggested_payment_account"]), ("Paper", "Savings"))
+        self.assertIsNone(pending["account"])
+        self.assertIsNone(pending["category"])
+        create = dict(id=1, revision=2, kind="create", category="Office supplies", reviewed_matches=[])
+        for invalid in ("unknown", "Office supplies", None, True):
+            self.post("receipts/link", 400, **create, account=invalid)
+        self.assertEqual(self.get("reports?start=2024-01-01&end=2024-01-31")["total"], 0)
+        self.post("receipts/link", **create, account="Checking")
+        self.package(source)
+        self.restore_receipts()
+        row, = self.get("receipts")["receipts"]
+        self.assertEqual((row["account"], row["category"], row["vendor"]), ("Checking", "Office supplies", "Store"))
+        self.assertEqual(self.get("history?ref=receipt:shop")["versions"], [original])
+        self.post("receipts/unlink", id=1, revision=row["revision"], expense_id=row["expense_id"])
+        receipt, = self.get("receipts")["receipts"]
+        option, = receipt["choices"]
+        self.assertEqual(option["account"], "Checking")
+        self.assertEqual(receipt["suggested_payment_account"], "Savings")
+        self.post("receipts/link", id=1, revision=receipt["revision"], kind="match",
+                  expense_id=option["id"], account="Savings")
+        self.assertEqual(self.get("receipts")["receipts"][0]["account"], "Checking")
+        report = self.get("reports?start=2024-01-01&end=2024-01-31")
+        self.assertEqual(report["total"], 1875)
+        self.assertEqual(len(report["expenses"]), 1)
+
+    def test_payment_account_can_stay_unknown_despite_an_exact_label(self):
+        self.package(dict(id="receipt:r", status="pending", date=DAY, filename="sample.pdf",
+                          vendor="Store", cents=900, category="Meals", payment_account="Checking"))
+        self.post("history/receipt", version=self.get("history?ref=receipt:r")["versions"][0]["version"])
+        self.post("receipts/link", id=1, revision=1, kind="create", category="Other", account="")
+        row, = self.get("receipts")["receipts"]
+        self.assertIsNone(row["account"])
+        self.assertEqual(row["category"], "Other")
+        self.assertEqual(len(self.get("books?start=2024-01-01&end=2024-01-31")["unassigned"]), 1)
+
+    def test_nearby_receipt_shows_bank_funding_and_rechecks_it_before_matching(self):
+        self.api("POST", expense(amount="28", paid_on=DAY, category="Office supplies"), status=201)
+        self.post("receipts/add", vendor="Shop", amount="28", paid_on="2024-01-12")
+        query = "receipts?near=1&id=1&revision=1"
+        before, = self.get(query)["choices"]
+        self.assertIsNone(before["account"])
+        self.post("bank/import", account="Savings", csv=f"date,description,amount\n{DAY},Shop,-28")
+        self.post("bank/decide", kind="match", id=1, target=before["id"])
+        updated, = self.get(query)["choices"]
+        self.assertEqual(updated["account"], "Savings")
+        link = dict(id=1, revision=1, kind="match", near=True, expense_id=updated["id"])
+        self.post("receipts/link", 400, **link, expected_expense=before)
+        self.post("receipts/link", **link, expected_expense=updated)
+        self.assertEqual(self.get("receipts")["receipts"][0]["account"], "Savings")
+
     def test_copy_pending_history_once_preserves_source(self):
         receipt = dict(id="receipt:1", status="pending", party="vendor:1", filename="scan.pdf",
                        cents=1900, file=FILE)

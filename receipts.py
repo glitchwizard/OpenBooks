@@ -7,6 +7,7 @@ import json
 
 from expenses import amount_in_cents, check_reviewed_matches, record, valid_category, validate_date, with_items
 import chart
+import ledger
 import receipt_reader
 from fields import TRANSACTION_DESCRIPTION_LIMIT, identifier, required_text
 
@@ -147,24 +148,48 @@ def correct(db, fields):
         raise ValueError("Refresh and check that this receipt is pending and has a file or proposed details.")
 
 
+# Use the same account as the journal, including a bank match made after purchase.
+FUNDING = """
+    LEFT JOIN bank_decisions d ON d.expense_id=e.id
+    LEFT JOIN bank_lines b ON b.decision_id=d.id
+    LEFT JOIN funding f ON f.expense=e.id
+"""
+AVAILABLE = """
+    SELECT e.id, e.payee, e.category, e.paid_on, e.cents, e.description,
+           coalesce(b.account, f.account) AS account
+    FROM expenses e
+""" + FUNDING + """
+    WHERE NOT EXISTS (SELECT 1 FROM receipts WHERE expense_id = e.id)
+"""
+
+
 def listing(db):
     rows = [dict(row) for row in db.execute("""
         SELECT r.id, r.vendor, r.cents, r.paid_on, r.extension, r.filename, r.expense_id,
-               r.revision, r.source_ref, r.link_origin, e.payee, e.category, e.paid_on AS expense_date
+               r.revision, r.source_ref, r.link_origin, e.payee, e.category, e.paid_on AS expense_date,
+               coalesce(b.account, f.account) AS account, s.payload AS original
         FROM receipts r LEFT JOIN expenses e ON r.expense_id = e.id
+        LEFT JOIN source_revisions s ON s.version=r.source_version AND s.ref=r.source_ref
+    """ + FUNDING + """
         ORDER BY r.paid_on DESC, r.id DESC
     """)]
     choices = {}
-    matches = db.execute("""
-        SELECT e.id, e.payee, e.category, e.paid_on, e.cents, e.description FROM expenses e
-        WHERE NOT EXISTS (SELECT 1 FROM receipts WHERE expense_id = e.id)
+    matches = db.execute(AVAILABLE + """
           AND EXISTS (SELECT 1 FROM receipts WHERE expense_id IS NULL
                       AND paid_on = e.paid_on AND cents = e.cents)
-        ORDER BY id
+        ORDER BY e.id
     """)
     for item in with_items(db, matches):
         choices.setdefault((item["paid_on"], item["cents"]), []).append(item)
     for row in rows:
+        original = row.pop("original")
+        if original:
+            # Only expose text labels from the version copied, never infer local codes.
+            source = json.loads(original)
+            for name in ("category", "payment_account"):
+                value = source.get(name)
+                if isinstance(value, str) and value.strip() and "\x00" not in value:
+                    row["suggested_" + name] = value
         if not row["expense_id"]:
             row["complete"] = bool(row["paid_on"] and row["cents"] and row["vendor"])
             row["choices"] = choices.get((row["paid_on"], row["cents"]), []) if row["complete"] else []
@@ -186,10 +211,8 @@ def pending(db, key, revision):
 
 
 def candidates(db, receipt, near):
-    return with_items(db, db.execute("""
-        SELECT e.id, e.payee, e.category, e.paid_on, e.cents, e.description FROM expenses e
-        WHERE e.cents = ? AND abs(julianday(e.paid_on) - julianday(?)) <= ?
-          AND NOT EXISTS (SELECT 1 FROM receipts WHERE expense_id = e.id)
+    return with_items(db, db.execute(AVAILABLE + """
+          AND e.cents = ? AND abs(julianday(e.paid_on) - julianday(?)) <= ?
         ORDER BY abs(julianday(e.paid_on) - julianday(?)), e.paid_on, e.id
     """, (receipt["cents"], receipt["paid_on"], 7 if near else 0, receipt["paid_on"])))
 
@@ -210,6 +233,8 @@ def link(db, fields):
         whole, part = divmod(receipt["cents"], 100)
         expense_id = record(db, {"payee": receipt["vendor"], "category": fields.get("category"),
                                  "paid_on": receipt["paid_on"], "amount": f"{whole}.{part:02}"})
+        if fields.get("account", "") != "":
+            ledger.assign(db, {"id": expense_id, "account": fields["account"]})
     else:
         raise ValueError("Choose a payment or create an expense.")
     db.execute("UPDATE receipts SET expense_id=?, link_origin=?, revision=revision+1 WHERE id=?",
