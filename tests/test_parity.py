@@ -64,6 +64,19 @@ class ParityTests(LocalServer):
                       enabled=True, auto=True)
         return self.post("rules/configure", status, **dict(fields, **changes))
 
+    def test_blank_credit_needs_review_even_with_a_matching_automatic_rule_or_transfer(self):
+        self.rule(field="bank_text")
+        self.rule(name="Move", priority=20, direction="out", pattern="sweep", kind="transfer", destination="Savings")
+        self.post("bank/import", account="Checking",
+                  csv="date,description,amount,id,bank_text\n2024-02-01,,18.75,r1,Interest credit")
+        self.upload("2024-02-02,Sweep,-20,t1")
+        self.upload("2024-02-02,,20,t2", "Savings")
+        lines = self.get("bank")["lines"]
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(all(not line["kind"] for line in lines))
+        self.assertIn("without a description", next(r for r in lines if r["bank_text"])["hold"])
+        self.assertFalse(self.get("books?start=2024-02-01&end=2024-02-29")["entries"])
+
     def test_automatic_rules_transfer_retry_lock_and_undo(self):
         self.rule()
         self.rule(name="Move", priority=20, direction="out", kind="transfer", destination="Savings",

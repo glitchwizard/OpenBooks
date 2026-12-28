@@ -133,7 +133,7 @@ def process(db, first):
             plans[key] = (rule, len(matching))
     # Evaluate all conflicts before posting anything in this batch.
     def conflict(row, choices):
-        return (row["similar"] or row.get("suggested") or not row["source_key"].startswith("id:")
+        return (not row["memo"] or row["similar"] or row.get("suggested") or not row["source_key"].startswith("id:")
                 or any(v for k, v in choices.items() if k != "transfer")
                 or db.execute("SELECT 1 FROM statements WHERE account=? AND ended_on>=?",
                               (row["account"], row["posted_on"])).fetchone())
@@ -149,7 +149,9 @@ def process(db, first):
         if key not in fresh and not any(x["id"] in fresh for x in pairs):
             continue
         payload = dict(id=key, kind=rule["kind"], account=rule["destination"], near=True)
-        if (count > 1 or conflict(row, choices) or (not transfer and pairs)
+        if not row["memo"]:
+            hold = "Review this credit without a description"
+        elif (count > 1 or conflict(row, choices) or (not transfer and pairs)
                 or rule["destination"] not in active or row["account"] not in active):
             hold = "Check overlapping rules, matches, dates and bank IDs"
         elif transfer and not pairs:

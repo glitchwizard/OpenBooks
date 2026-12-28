@@ -91,7 +91,7 @@ def parse_csv(content):
                 if not ref or len(ref) > 120 or ref in seen:
                     raise ValueError(f"Use a unique, nonempty id up to 120 characters on line {reader.line_num}.")
                 seen.add(ref)
-            if not 1 <= len(row["description"]) <= TRANSACTION_DESCRIPTION_LIMIT:
+            if len(row["description"]) > TRANSACTION_DESCRIPTION_LIMIT:
                 raise ValueError(f"Enter a description up to {TRANSACTION_DESCRIPTION_LIMIT} characters on line {reader.line_num}.")
             amount = row["amount"]
             try:
@@ -99,6 +99,8 @@ def parse_csv(content):
                 cents = amount_in_cents(amount[1:] if amount.startswith(("-", "+")) else amount)
             except ValueError as exc:
                 raise ValueError(f"Check the date or amount on line {reader.line_num}.") from exc
+            if not row["description"] and (not ref or amount.startswith("-")):
+                raise ValueError(f"A blank description requires a positive amount and a unique id on line {reader.line_num}.")
             raw = row.get("bank_text") or None
             if raw and len(raw) > 500:
                 raise ValueError(f"Use up to 500 characters of bank text on line {reader.line_num}.")
