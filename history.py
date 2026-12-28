@@ -427,6 +427,7 @@ def listing(db, query):
         return dict(receipt=receipt[0] if receipt else None, versions=versions, related=sorted(related[selected]), warnings=warnings.get(selected, []),
                     restored=work[0] if work else None)
     found, counts = [], Counter()
+    default_status = {"timesheet": "observed", "reconciliation": "summary"}
     needle = query.get("q", "").casefold()
     names = {k: v["name"] for k, v in records.items() if kind(k) in ("account", "customer", "vendor", "rule")}
     aliases = defaultdict(list)
@@ -446,9 +447,14 @@ def listing(db, query):
         if needle and needle not in json.dumps(row, ensure_ascii=False).casefold() and not any(
                 needle in alias.casefold() for r in refs[key] + [key] for alias in aliases.get(r, [])):
             continue
-        state = row.get("status", "observed" if kind(key) == "timesheet" else "other")
+        state = row.get("status", default_status.get(kind(key), "other"))
         counts[str(state)] += 1
         if query.get("status") and query["status"] != state:
+            continue
+        if kind(key) == "reconciliation":
+            found.append(dict(id=key, date=row["date"], label=names[row["account"]], status=state,
+                              reconciled_on=row["reconciled_on"], closing=row["closing"], changes=row.get("changes"),
+                              auto_adjustment=row.get("auto_adjustment"), attachments_listed=row.get("attachments_listed")))
             continue
         found.append(dict(id=key, date=row.get("date"), label=row.get("reference") or names.get(key)
                           or row.get("description") or row.get("filename") or row.get("action") or key,
