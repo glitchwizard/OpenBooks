@@ -335,6 +335,33 @@ def reports(records, start, end, projection=None):
                 allocations=allocations, boundaries=boundaries, adjustments=adjustments)
 
 
+def timesheet_report(records, report):
+    """Use one source sequence across every page, regardless of the record search."""
+    rows = [r for key, r in records.items() if kind(key) == "timesheet" and r["report"] == report]
+    require(rows, "Unknown timesheet report.")
+    items = []
+    expected = 1
+    running = 0
+    for record in sorted(rows, key=lambda r: r["row"]):
+        position = record["row"]
+        gap = None
+        if position != expected:
+            gap = str(expected) if position == expected + 1 else f"{expected}–{position - 1}"
+        minutes = record.get("minutes")
+        if gap or minutes is None:
+            running = None
+        elif running is not None:
+            running += minutes
+        party = records.get(record.get("customer"), {})
+        label = record.get("customer_label")
+        # Source positions may exceed JavaScript's integer precision.
+        items.append(dict(id=record["id"], row=str(position), date=record["date"],
+                          customer=party.get("name") or (label if isinstance(label, str) else ""),
+                          description=record.get("description") or "", minutes=minutes, running=running, gap=gap))
+        expected = position + 1
+    return dict(report=report, items=items, total_minutes=running)
+
+
 def listing(db, query):
     bills = query.get("view") == "bills"
     start = query.get("start", "1000-01-01")
@@ -346,6 +373,8 @@ def listing(db, query):
     problems = {}
     refs, warnings = validate(records, db, problems)
     require(not problems, "Stored history needs review. Compare against an independent source copy.")
+    if "timesheet" in query:
+        return timesheet_report(records, query["timesheet"])
     related = defaultdict(set)
     for key, targets in refs.items():
         for ref in targets:
@@ -392,7 +421,9 @@ def listing(db, query):
                           cents=row.get("cents") if type(row.get("cents")) is int else None))
     found.sort(key=lambda r: (r["date"] or "", r["id"]), reverse=True)
     offset = max(0, int(query.get("offset", 0)))
+    sheets = sorted({r["report"] for key, r in records.items() if kind(key) == "timesheet"})
     return dict(source=identity(db), types=TYPES, names=names, counts=dict(counts), total=len(found), warnings=warnings,
+                timesheets=sheets,
                 bill_count=sum(kind(k) == "bill" for k in records),
                 items=found[offset:offset + 100], report=reports(records, start, end)
                 if records and not bills else None)
