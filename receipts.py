@@ -123,9 +123,16 @@ def suggestion_source(db, fields):
     return row
 
 
-def suggestions(row):
-    values, message = receipt_reader.suggest(row["attachment"], row["extension"])
-    return {"suggestions": {k: v for k, v in values.items() if row[k] is None}, "message": message}
+def suggestions(row, page=1):
+    if type(page) is not int or not 1 <= page < 2**31 - 1 or (page != 1 and row["extension"] != "pdf"):
+        raise ValueError("Choose a valid receipt page.")
+    values, more, message = receipt_reader.suggest(row["attachment"], row["extension"], page)
+    available = {k: v for k, v in values.items() if row[k] is None}
+    if more or page > 1:
+        # Only the single-page response may prefill a blank field.
+        return {"suggestions": {}, "page": page, "more": more,
+                "page_suggestions": available, "message": message}
+    return {"suggestions": available, "message": message}
 
 
 def correct(db, fields):

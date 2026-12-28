@@ -173,7 +173,11 @@ When you add a file with missing details, **Review receipt** opens automatically
 
 For example, a stationery receipt shows a $30 subtotal, a $32 total and two different dates. Expect a suggestion of $32 and a blank date. Enter the purchase date and choose **Save corrections** to refresh possible matches. A separate confirmation is required to link or create an expense. Cancel to leave the original pending without saving suggestions.
 
-The reader looks for a merchant, a US purchase date with a four-digit year and a labeled dollar total on one page. Conflicting or missing values may need manual entry. OpenBooks sends the file to local tools only and discards their text. It keeps the original in the database. If a tool is missing, the file is unreadable or the result looks wrong, enter the details yourself.
+For a **multi-page PDF**, the fields stay blank until you choose suggestions or type. Use **Next** and **Previous** to review each page. Choose **Use** beside each detail that belongs to the purchase. The field shows its source page until you type a correction or save. To remove a selection, return to that page and choose **Undo**. If your browser doesn't follow the selected page in the preview, open the downloaded original alongside the form.
+
+For example, take the vendor and January 12 date from page 1 and the $32 total from page 2 only if both pages describe the same purchase. If page 2 shows a different purchase, leave its fields alone. One receipt can link to one expense. Saving keeps the entire original PDF. OpenBooks discards the page suggestions after review.
+
+The reader looks for a merchant, a US purchase date with a four-digit year and a labeled dollar total on each page. Conflicting or missing values may need manual entry. OpenBooks sends the file to local tools only and discards their text. It keeps the original in the database. If a tool is missing, the file is unreadable or the result looks wrong, enter the details yourself.
 
 - On macOS, the optional Swift helper uses PDFKit and Vision with Xcode or the Command Line Tools. The first read can take longer while Swift starts.
 - OpenBooks can also use Poppler’s `pdftotext` for text PDFs and Tesseract with English language data for images. Scanned PDFs on this path require both `pdftotext` and `pdftoppm` plus Tesseract. Make the tools available on the app’s `PATH`. OpenBooks installs nothing.

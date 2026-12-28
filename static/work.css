@@ -115,6 +115,23 @@ footer { flex-wrap: wrap; }
 .receipt-original iframe, .receipt-original img { display: block; width: 100%; border: 0; }
 .receipt-original iframe { height: min(48vh, 480px); }
 .receipt-original img { object-fit: contain; max-height: 48vh; }
+
+.receipt-suggestions {
+  display: grid; gap: 7px; min-width: 0; padding: 10px 12px 14px;
+  background: #f0f7f5; border: 1px solid #d7e8e2; border-radius: 12px;
+}
+.receipt-pages, .receipt-pick { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.receipt-pages strong { font-size: 14px; }
+.receipt-pages button.plain { min-height: 38px; }
+.receipt-pick {
+  width: 100%; height: auto; padding: 9px 12px; text-align: left; white-space: normal; overflow-wrap: anywhere;
+  border: 1px solid #d4e1dd; border-radius: 8px; background: white; font-size: 13px;
+}
+.receipt-pick > strong { flex: none; white-space: nowrap; }
+.receipt-pick .caption small { margin: 2px 0 0; color: inherit; font-size: 15px; }
+.receipt-pick .caption strong { color: var(--muted); font-weight: 500; }
+.receipt-pick > strong, .receipt-source { color: var(--green); }
+.receipt-pick:hover:enabled { background: #e1f4ec; border-color: var(--green); }
 .receipt-review [hidden], .receipt-status:empty { display: none; }
 .receipt-status { margin: 0; padding: 10px 12px; color: #18564d; background: #eaf6f1; border-radius: 9px; }
 @media (min-width: 850px) {

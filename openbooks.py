@@ -171,7 +171,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.row_factory = sqlite3.Row
                 receipt = receipts.suggestion_source(db, fields)
             # Recognition runs outside the database transaction and never writes details.
-            return self.send_data(200, receipts.suggestions(receipt))
+            return self.send_data(200, receipts.suggestions(receipt, fields.get("page", 1)))
         if self.command == "GET" and path in ("/receipts/file", "/receipts/preview"):
             key = identifier(int(query.get("id", "0")))
             with closing(sqlite3.connect(self.server.db_path)) as db:
