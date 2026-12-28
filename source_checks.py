@@ -73,7 +73,44 @@ def check_time(row, warning, *, observation=False):
         warning("Duration and hourly rate differ from the line amount after rounding.")
 
 
-def references(row, warning):
+def check_reconciliation_detail(row):
+    """Compare a report snapshot without assigning source rows to bank entries."""
+    report = row["detail"]
+    require(isinstance(report, dict), "Supply a reconciliation breakdown.")
+    end = row["date"]
+    validate_date(report.get("as_of"))
+    require(report["as_of"] >= end, "The register date precedes the statement ending date.")
+    groups = ("cleared_out", "cleared_in", "outstanding", "later_cleared", "later_uncleared")
+    for key in ("opening", "register", "later_register", *groups):
+        amount(report.get(key), True)
+    items = report.get("lines")
+    require(isinstance(items, list), "Supply the original reconciliation lines.")
+    totals = Counter()
+    for item in items:
+        require(isinstance(item, dict) and item.get("group") in groups, "Check the reconciliation line group.")
+        group = item["group"]
+        value = amount(item.get("cents"), True)
+        validate_date(item.get("date"))
+        required_text(item, "type", 100)
+        for field in ("reference", "payee"):
+            label = item.get(field, "")
+            require(isinstance(label, str) and "\x00" not in label, "Check the reconciliation line text.")
+        require((end < item["date"] <= report["as_of"] if group.startswith("later_") else item["date"] <= end),
+                "Check which side of the statement date the transaction belongs to.")
+        require((group != "cleared_out" or value <= 0) and (group != "cleared_in" or value >= 0),
+                "Check the direction of cleared payments and deposits.")
+        totals[group] += value
+    for group in groups:
+        require(totals[group] == report[group], "Check total for " + group.replace("_", " ") + " transactions.")
+    require(report["opening"] + totals["cleared_out"] + totals["cleared_in"] == row["closing"],
+            "Cleared activity does not explain the statement ending balance.")
+    require(row["closing"] + totals["outstanding"] == report["register"],
+            "Check the register balance at the statement date.")
+    require(report["register"] + totals["later_cleared"] + totals["later_uncleared"] == report["later_register"],
+            "Check the register balance after later activity.")
+
+
+def references(row, warning, *, incoming=True):
     """Return typed source links. Validate shape before checking relationships."""
     entity = kind(row.get("id"))
     refs = set()
@@ -316,7 +353,18 @@ def references(row, warning):
         require(row.get("status", "summary") == "summary"
                 and not {"cleared", "outstanding", "postings"}.intersection(row),
                 "Use a statement record for a verified close and its entries.")
-        warning("Summary only. Statement detail and file coverage remain unverified.")
+        if "detail" in row:
+            try:
+                check_reconciliation_detail(row)
+            except ValueError as exc:
+                # Older releases preserved arbitrary extra fields. Keep those books readable.
+                if incoming:
+                    raise
+                warning("Unverified report detail. " + str(exc))
+            else:
+                warning("Report arithmetic checked. Original bank references and statement files remain unverified.")
+        else:
+            warning("Summary only. Statement detail and file coverage remain unverified.")
     elif entity == "statement":
         link(row.get("account"), "account")
         validate_date(row.get("start"))

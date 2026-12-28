@@ -231,6 +231,55 @@ class HistoryTests(HistoryCase):
         self.assertFalse(self.post([dict(rows[5], code="Checking")])["ready"])
         self.assertFalse(self.post([dict(rows[1], code="Interest"), dict(rows[2], code="Interest")])["ready"])
 
+    def test_reconciliation_detail_checks_each_cutoff_and_restores_original_order(self):
+        report = dict(opening=10000, cleared_out=-2300, cleared_in=500, outstanding=-200, register=8000,
+                      later_cleared=100, later_uncleared=200, later_register=8300, as_of="2024-04-09",
+                      lines=[dict(group="cleared_out", date="2024-03-25", type="Expense", cents=-2300),
+                             dict(group="cleared_in", date="2024-03-27", type="Deposit", cents=500),
+                             dict(group="outstanding", date="2024-03-31", type="Expense", cents=-200),
+                             dict(group="later_cleared", date="2024-04-01", type="Deposit", cents=100),
+                             *[dict(group="later_uncleared", date="2024-04-09", type="Deposit",
+                                    reference="", payee="", cents=100) for _ in range(2)]])
+        row = dict(id="reconciliation:r", account="account:b", date="2024-03-31",
+                   reconciled_on="2024-04-05", closing=8200, detail=report)
+        records = [account("b", "bank"), row]
+        self.save(records)
+        self.assertEqual(self.save(records)["counts"], {"unchanged": 2})
+        for field in ("opening", "register", "later_register", "cleared_out", "cleared_in",
+                      "outstanding", "later_cleared", "later_uncleared"):
+            with self.subTest(field=field):
+                wrong = dict(report, **{field: report[field] + 1})
+                self.assertFalse(self.post([dict(row, detail=wrong)])["ready"])
+        for index, patch in [(2, dict(cents=-300)), (2, dict(date="2024-04-01")), (1, dict(group="unknown")),
+                             (3, dict(date="2024-03-31")), (4, dict(date="2024-04-10")), (4, dict(payee=1))]:
+            wrong = deepcopy(report)
+            wrong["lines"][index].update(patch)
+            self.assertFalse(self.post([dict(row, detail=wrong)])["ready"])
+        self.assertFalse(self.post([dict(row, closing=8201)])["ready"])
+        self.restore()
+        data = self.get("?ref=reconciliation:r")
+        self.assertTrue(data["versions"][0]["checked_detail"])
+        self.assertEqual(data["versions"][0]["record"], row)
+        self.assertIn("Report arithmetic checked", data["warnings"][0])
+        self.assertEqual(self.get("?type=statement")["total"], 0)
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM journal").fetchone())
+
+    def test_older_unchecked_detail_stays_readable_but_cannot_pass_a_new_preview(self):
+        import json
+        row = dict(id="reconciliation:r", account="account:b", date=DAY, reconciled_on=DAY, closing=500)
+        self.save([account("b", "bank"), row])
+        legacy = dict(row, detail="Original notes")
+        with closing(sqlite3.connect(self.server.db_path)) as db, db:
+            db.execute("UPDATE source_revisions SET payload=? WHERE ref=?", (json.dumps(legacy), row["id"]))
+        self.restore()
+        data = self.get("?ref=reconciliation:r")
+        self.assertFalse(data["versions"][0]["checked_detail"])
+        self.assertEqual(data["versions"][0]["record"], legacy)
+        self.assertIn("Unverified report detail", data["warnings"][0])
+        self.assertFalse(self.post([legacy])["ready"])
+        self.save([account("another", "bank")])
+
     def test_reconciliation_summaries_keep_both_dates_without_creating_closes(self):
         earlier = dict(id="reconciliation:a", account="account:card", date=DAY,
                        reconciled_on="2024-02-05", closing=-5000, changes=-100, attachments_listed=True)

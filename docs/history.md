@@ -182,6 +182,31 @@ Choose **History → Find records** and select **reconciliation**. Filter by acc
 
 Here the reported closing balance stays $50. The −$1 change is shown separately. The automatic adjustment is unknown. An attachment indicator cannot verify the file. A summary never posts a balance, clears entries or locks a period. Import the separate `statement` record when the required details are available.
 
+### Check a detailed reconciliation report
+
+If the original report includes both register balances and a complete breakdown, add a `detail` object to the same reconciliation. Keep every row in its original order, including repeated transactions. A missing reference can stay empty. Use zero only for known zero totals. If the details are incomplete, keep the summary alone.
+
+```json
+{
+  "id": "reconciliation:session43", "account": "account:bank",
+  "date": "2024-03-31", "reconciled_on": "2024-04-05", "closing": 8200,
+  "detail": {
+    "opening": 10000, "cleared_out": -2300, "cleared_in": 500,
+    "outstanding": -200, "register": 8000,
+    "later_cleared": 0, "later_uncleared": 300,
+    "as_of": "2024-04-09", "later_register": 8300,
+    "lines": [
+      {"group":"cleared_out","date":"2024-03-25","type":"Expense","payee":"Paper Shop","cents":-2300},
+      {"group":"cleared_in","date":"2024-03-27","type":"Deposit","reference":"","cents":500},
+      {"group":"outstanding","date":"2024-03-31","type":"Expense","cents":-200},
+      {"group":"later_uncleared","date":"2024-04-08","type":"Deposit","cents":300}
+    ]
+  }
+}
+```
+
+Preview checks each signed group against its lines. Cleared payments and deposits take the opening $100 to the statement closing balance of $82. The outstanding $2 purchase brings the register to $80 at closing. Later activity through April 9 brings it to $83. A later cleared item belongs to `later_cleared`. Open the record and expand **Original report lines** to inspect both cutoffs. The arithmetic cannot confirm that every original document or transaction ID is present.
+
 ## Correct a pending receipt
 
 A pending receipt can include the original text labels `payment_account` and `category`. When you copy the receipt from History, review shows these suggestions from the version you copied. They stay separate from local account codes.
