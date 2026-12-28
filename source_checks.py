@@ -73,6 +73,14 @@ def check_time(row, warning, *, observation=False):
         warning("Duration and hourly rate differ from the line amount after rounding.")
 
 
+def check_report_line(item):
+    validate_date(item.get("date"))
+    required_text(item, "type", 100)
+    for field in ("reference", "payee"):
+        label = item.get(field, "")
+        require(isinstance(label, str) and "\x00" not in label, "Check the reconciliation line text.")
+
+
 def check_reconciliation_detail(row):
     """Compare a report snapshot without assigning source rows to bank entries."""
     report = row["detail"]
@@ -90,11 +98,7 @@ def check_reconciliation_detail(row):
         require(isinstance(item, dict) and item.get("group") in groups, "Check the reconciliation line group.")
         group = item["group"]
         value = amount(item.get("cents"), True)
-        validate_date(item.get("date"))
-        required_text(item, "type", 100)
-        for field in ("reference", "payee"):
-            label = item.get(field, "")
-            require(isinstance(label, str) and "\x00" not in label, "Check the reconciliation line text.")
+        check_report_line(item)
         require((end < item["date"] <= report["as_of"] if group.startswith("later_") else item["date"] <= end),
                 "Check which side of the statement date the transaction belongs to.")
         require((group != "cleared_out" or value <= 0) and (group != "cleared_in" or value >= 0),
@@ -113,6 +117,19 @@ def check_reconciliation_detail(row):
             "Check the register balance at the statement date.")
     require(report["register"] + totals["later_cleared"] + totals["later_uncleared"] == report["later_register"],
             "Check the register balance after later activity.")
+    if "change_lines" in report:
+        # Changes describe this historical session. Never add them to either balance.
+        changes = report["change_lines"]
+        require(isinstance(changes, list) and "changes" in row, "Supply change rows and their session total.")
+        total = 0
+        for item in changes:
+            require(isinstance(item, dict), "Check the reconciliation change row.")
+            check_report_line(item)
+            required_text(item, "change", 100)
+            amount(item.get("original"), True)
+            amount(item.get("current"), True)
+            total += amount(item.get("amount_change"), True)
+        require(total == row["changes"], "The change rows do not add up to this reconciliation's changes.")
 
 
 def references(row, warning, *, incoming=True):
