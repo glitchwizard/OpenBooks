@@ -289,6 +289,46 @@ class HistoryTests(HistoryCase):
             del missing[field]
             self.assertFalse(self.post([dict(row, detail=missing)])["ready"])
 
+    def test_change_report_is_bound_to_one_session_and_preserves_order(self):
+        base = dict(opening=8200, cleared_out=0, cleared_in=0, register=8200,
+                    later_cleared=0, later_uncleared=0, later_register=8200, as_of=DAY, lines=[])
+        deleted = dict(date=DAY, type="Deposit", reference="", payee="", original=500, current=0,
+                       change="Deleted", amount_change=500)
+        edited = dict(deleted, type="Expense", reference="P-1", payee="Paper Shop", original=100,
+                      current=200, change="Edited", amount_change=-100)
+        row = dict(id="reconciliation:a", account="account:b", date=DAY, reconciled_on=DAY, closing=8200,
+                   detail=base, changes=0)
+        other = dict(row, id="reconciliation:b", changes=900, detail=dict(base, change_lines=[deleted, edited, deleted]))
+        records = [account("b", "bank"), row, other]
+        self.save(records)
+        self.assertEqual(self.save(records)["counts"], {"unchanged": 3})
+        self.restore()
+        for expected in (row, other):
+            saved, = self.get("?ref=" + expected["id"])["versions"]
+            self.assertTrue(saved["checked_detail"])
+            self.assertEqual(saved["record"], expected)
+        self.assertFalse(self.post([dict(row, detail=other["detail"])])["ready"])
+        self.assertTrue(self.post([dict(row, detail=dict(base, change_lines=[]))])["ready"])
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            for table in ("journal", "statements", "cleared", "bank_lines"):
+                self.assertIsNone(db.execute("SELECT 1 FROM " + table).fetchone())
+
+    def test_incomplete_or_conflicting_change_rows_fail_preview(self):
+        change = dict(date=DAY, type="Deposit", original=500, current=0, change="Deleted", amount_change=500)
+        report = dict(opening=8200, cleared_out=0, cleared_in=0, register=8200, later_cleared=0,
+                      later_uncleared=0, later_register=8200, as_of=DAY, lines=[], change_lines=[change])
+        row = dict(id="reconciliation:r", date=DAY, reconciled_on=DAY, closing=8200,
+                   account="account:b", detail=report)
+        self.save([account("b", "bank")])
+        self.assertFalse(self.post([row])["ready"])
+        row["changes"] = 500
+        self.assertTrue(self.post([row])["ready"])
+        for bad in (None, [], {}, [None], [dict(change, current=False)], [dict(change, original=None)],
+                    [dict(change, change="")], [dict(change, date="2024-02-30")], [dict(change, reference=42)],
+                    [dict(change, amount_change=450)]):
+            with self.subTest(bad=bad):
+                self.assertFalse(self.post([dict(row, detail=dict(report, change_lines=bad))])["ready"])
+
     def test_older_unchecked_detail_stays_readable_but_cannot_pass_a_new_preview(self):
         import json
         row = dict(id="reconciliation:r", account="account:b", date=DAY, reconciled_on=DAY, closing=500)

@@ -207,6 +207,21 @@ If the original report includes both register balances and a complete breakdown,
 
 Preview checks each signed group against its lines. Cleared payments and deposits take the opening $100 to the statement closing balance of $82. The outstanding $2 purchase brings the register to $80 at closing. Later activity through April 9 brings it to $83. A later cleared item belongs to `later_cleared`. Open the record and expand **Original report lines** to inspect both cutoffs. The arithmetic cannot confirm that every original document or transaction ID is present.
 
+### Compare a reconciliation change report
+
+When the source shows a separate change report, keep its rows under `detail.change_lines` and the signed session total in `changes` on the reconciliation. Preserve the displayed transaction dates, action text and signed amounts in cents. Leave an absent change report out. An empty list means a known empty report with a zero total.
+
+For example, a reconciliation with `"changes": 500` might include this field inside its detail object.
+
+```json
+{"change_lines": [
+  {"date":"2024-03-27","type":"Deposit","reference":"","payee":"",
+   "original":500,"current":0,"change":"Deleted","amount_change":500}
+]}
+```
+
+Open **Change report** in the record to compare the original and current amounts. Preview checks that the signed **Amount change** column adds up to the session total. These historical rows never update a transaction or change the register balances.
+
 ## Correct a pending receipt
 
 A pending receipt can include the original text labels `payment_account` and `category`. When you copy the receipt from History, review shows these suggestions from the version you copied. They stay separate from local account codes.

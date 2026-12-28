@@ -43,6 +43,15 @@
   const pretty = obj => element("pre", JSON.stringify(obj, null, 2), "source-values");
   const count = counts => Object.entries(counts).map(([k, v]) => v + " " + k).join(" · ");
 
+  function changeReport(lines) {
+    return detail("Change report · " + lines.length, lines.map((line, index) =>
+      block("source-line", strong((index + 1) + ". " + line.change + " · " + line.date),
+        small([line.type, line.reference, line.payee].filter(Boolean).join(" · ")),
+        row(small("Original amount"), strong(money(line.original))),
+        row(small("Current amount"), strong(money(line.current))),
+        row(small("Amount change"), strong(money(line.amount_change))))));
+  }
+
   function reconciliationDetail(report) {
     const groups = { cleared_out: "Cleared payments", cleared_in: "Cleared deposits", outstanding: "Outstanding",
       later_cleared: "Later cleared", later_uncleared: "Later uncleared" };
@@ -55,6 +64,7 @@
       balance("Register at statement end", report.register),
       balance(groups.later_cleared, report.later_cleared), balance(groups.later_uncleared, report.later_uncleared),
       balance("Register on " + report.as_of, report.later_register),
+      report.change_lines ? changeReport(report.change_lines) : null,
       detail("Original report lines · " + report.lines.length, report.lines.map((line, index) =>
         row(caption((index + 1) + ". " + groups[line.group] + " · " + line.date,
           [line.type, line.reference, line.payee].filter(Boolean).join(" · ")), strong(money(line.cents))))));
