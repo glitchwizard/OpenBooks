@@ -265,6 +265,30 @@ class HistoryTests(HistoryCase):
         with closing(sqlite3.connect(self.server.db_path)) as db:
             self.assertIsNone(db.execute("SELECT 1 FROM journal").fetchone())
 
+    def test_absent_outstanding_section_stays_absent_after_restore(self):
+        report = dict(opening=8200, cleared_out=0, cleared_in=0, register=8200, later_cleared=0,
+                      later_uncleared=0, later_register=8200, as_of=DAY, lines=[])
+        row = dict(id="reconciliation:a", account="account:b", date=DAY, reconciled_on=DAY,
+                   closing=8200, detail=report)
+        zero = dict(row, id="reconciliation:b", detail=dict(report, outstanding=0))
+        records = [account("b", "bank"), row, zero]
+        self.save(records)
+        self.assertEqual(self.save(records)["counts"], {"unchanged": 3})
+        self.restore()
+        for expected in (row, zero):
+            version, = self.get("?ref=" + expected["id"])["versions"]
+            self.assertTrue(version["checked_detail"])
+            self.assertEqual(version["record"], expected)
+        pair = [dict(group="outstanding", date=DAY, type="Expense", cents=c) for c in (-200, 200)]
+        for patch in (dict(lines=pair), dict(lines=pair[:1], register=8000, later_register=8000),
+                      dict(register=8100, later_register=8100), dict(outstanding=None)):
+            self.assertFalse(self.post([dict(row, detail=dict(report, **patch))])["ready"])
+        self.assertTrue(self.post([dict(row, detail=dict(report, outstanding=0, lines=pair))])["ready"])
+        for field in ("cleared_in", "cleared_out", "later_cleared", "later_uncleared"):
+            missing = report.copy()
+            del missing[field]
+            self.assertFalse(self.post([dict(row, detail=missing)])["ready"])
+
     def test_older_unchecked_detail_stays_readable_but_cannot_pass_a_new_preview(self):
         import json
         row = dict(id="reconciliation:r", account="account:b", date=DAY, reconciled_on=DAY, closing=500)

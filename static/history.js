@@ -49,7 +49,9 @@
     const balance = (title, value) => row(small(title), strong(money(value)));
     return block("choices", strong("Register comparison"),
       balance("Opening", report.opening), balance(groups.cleared_out, report.cleared_out),
-      balance(groups.cleared_in, report.cleared_in), balance(groups.outstanding, report.outstanding),
+      balance(groups.cleared_in, report.cleared_in),
+      Object.hasOwn(report, "outstanding") ? balance(groups.outstanding, report.outstanding)
+        : row(small(groups.outstanding), strong("Not shown on report")),
       balance("Register at statement end", report.register),
       balance(groups.later_cleared, report.later_cleared), balance(groups.later_uncleared, report.later_uncleared),
       balance("Register on " + report.as_of, report.later_register),

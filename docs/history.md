@@ -184,7 +184,7 @@ Here the reported closing balance stays $50. The −$1 change is shown separatel
 
 ### Check a detailed reconciliation report
 
-If the original report includes both register balances and a complete breakdown, add a `detail` object to the same reconciliation. Keep every row in its original order, including repeated transactions. A missing reference can stay empty. Use zero only for known zero totals. If the details are incomplete, keep the summary alone.
+If the original report includes both register balances and a complete breakdown, add a `detail` object to the same reconciliation. Keep every row in its original order, including repeated transactions. A missing reference can stay empty. Use zero only for known zero totals. When the report omits the outstanding section, omit `outstanding` only if there are no outstanding lines and the register at statement end equals the closing balance. History shows **Not shown on report** for that field. If any other totals or lines are missing, keep the summary alone.
 
 ```json
 {
