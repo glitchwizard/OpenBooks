@@ -241,6 +241,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = statements.reconcile_data(db, query.get("account", ACCOUNTS[0]))
             elif path == "/reports":
                 result = statements.spending(db, query.get("start"), query.get("end"))
+                result["has_history"] = history.identity(db) is not None
             else:
                 result = {"/receipts": receipts.listing, "/rules": receipts.rule_list,
                           "/invoices": billing.listing}[path](db)

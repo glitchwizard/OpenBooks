@@ -48,6 +48,9 @@ summary::-webkit-details-marker { display: none; }
 summary::before { content: ""; width: 7px; height: 7px; border: solid #697c7d; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
 details[open] summary::before { transform: rotate(45deg); }
 details .item { padding-left: 50px; }
+.spending-comparison, .spending-comparison details { border-top: 1px solid var(--line); }
+.spending-comparison summary::before { flex-shrink: 0; }
+.spending-comparison details summary { background: #f7faf9; }
 .track { width: 35%; height: 9px; border-radius: 10px; background: #eff3f5; }
 .fill { height: 100%; border-radius: inherit; }
 summary .price { min-width: 122px; text-align: right; }
@@ -156,7 +159,7 @@ footer { flex-wrap: wrap; }
 .sheet-pages :is(th, td):first-child { width: 12%; text-align: center; }
 .sheet-pages :is(th, td):nth-last-child(-n+2) { width: 19%; text-align: right; }
 .sheet-pages :is(th, td):last-child { padding-right: 25px; }
-.sheet-pages button.plain { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
+.spending-comparison button.plain, .sheet-pages button.plain { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 600px) {
   .timesheet .item { padding-inline: 14px; }
   .sheet-pages th, .sheet-pages td { padding: 10px 4px; font-size: 12px; }

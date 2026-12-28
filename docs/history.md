@@ -33,6 +33,14 @@ Start a fresh demo and save this example as `shop.json` outside your checkout. A
 
 Use **History → Cash reports** and choose the same dates as the independent cash report. The report includes all accounts. A provisional heading means that some links or classifications need review. Open **Review exclusions** for the source IDs. A period without warnings can still be incomplete. Verify source coverage separately.
 
+### Compare spending funded through equity
+
+Run **Reports** for the period, then choose **Compare spending in History**. You can also open **History → Cash reports → Compare spending** directly. Both sides use the same inclusive dates. History combines regular and other expenses. Working spending counts purchases less refunds.
+
+Expand an entry to see the category amounts and equity accounts. Select its reference to inspect the original and earlier versions. For example, an owner personally pays $7 for supplies and $18 for travel. If the entry credits $25 to owner equity, History shows $25 of expenses. With no working purchases, the $25 difference is fully explained and cash stays unchanged.
+
+The comparison includes only entries between expense and equity accounts with unambiguous debit and credit sides. Reversals reduce the equity total. Closing entries are excluded. Mixed funding and other differences need separate review. A zero remainder alone cannot establish complete coverage or rule out duplicate purchases.
+
 ### Invoices and collections
 
 Keep both original journal entries. On an invoice, `entry` identifies the `Invoice` journal record with the original debit to a receivable in the asset section and the credits to income. The entry's `party`, date and total must match the invoice. On a payment, `entry` identifies the original collection from that same customer. Each journal entry can be used once. Use original links only.

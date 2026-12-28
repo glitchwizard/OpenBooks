@@ -2,7 +2,14 @@
 
 (() => {
   const page = $("#content"), dialog = $("#editor");
-  const initial = () => location.hash === "#bills" ? { view: "bills", offset: 0 } : { end: localToday(), offset: 0 };
+  const initial = () => {
+    if (location.hash === "#bills") return { view: "bills", offset: 0 };
+    if (location.hash.startsWith("#spending?")) {
+      const dates = new URLSearchParams(location.hash.slice("#spending?".length));
+      return { start: dates.get("start"), end: dates.get("end"), offset: 0 };
+    }
+    return { end: localToday(), offset: 0 };
+  };
   let criteria = initial();
   let data;
   let revision = 0;
@@ -302,17 +309,38 @@
     return box;
   }
 
+  function spendingComparison(c) {
+    const lines = (parts, label) => parts.map(p => row(
+      caption(data.names[p.account], label + " · " + (p.cents > 0 ? "Debit" : "Credit")),
+      view(p.account), strong(money(Math.abs(p.cents)))));
+    const comparison = detail("Compare spending · " + money(c.difference) + " difference",
+      block("metrics", metric("History expenses", money(c.historical)),
+        metric("Working spending", money(c.working)), metric("History minus working", money(c.difference))),
+      row(caption("Funded through equity", "Expense debits less reversals"), strong(money(c.funded))),
+      c.entries.length ? c.entries.map(e => detail(
+        caption(e.description, e.date + " · " + e.id + " · " + money(e.cents)), row(view(e.id)),
+        lines(e.costs, "Expense"), lines(e.equity, "Equity"))) :
+        panel(small("No entries funded entirely through equity in these dates.")),
+      row(caption("Remaining difference", "After subtracting the equity entries"), strong(money(c.remaining))),
+      panel(small("This compares amounts across the same dates. Check coverage and overlapping purchases separately. " +
+        "Mixed funding stays in the remaining difference. Viewing this report never posts a payment.")));
+    comparison.className = "spending-comparison";
+    return comparison;
+  }
+
   function report(r) {
     const titles = { income: "Income", expense: "Expenses", operating: "Operating profit", other_income: "Other income",
       other_expense: "Other expenses", profit: "Net profit", assets: "Assets", liabilities: "Liabilities",
       equity: "Equity with results", debits: "Ending debits", credits: "Ending credits" };
     const review = Object.entries(r.review);
+    const comparison = spendingComparison(data.spending_comparison);
     const title = review.length ? "Provisional cash reports · " + review.length + " to review" : "Cash reports";
     const details = detail(title + " · " + (criteria.start || "First available") + " through " + (criteria.end || localToday()),
       row(small("All source accounts in the selected dates. Other search filters apply only to the list. Check coverage before relying on totals."),
         button("Export reports", () => exportReport(r))),
       review.length ? panel(element("p", "Some entries lack verified links. Cash totals may be incomplete.", "error"),
         detail("Review exclusions", review.map(([key, reason]) => row(view(key), small(reason))))) : null,
+      comparison,
       block("metrics", Object.entries(titles).map(([k, title]) => metric(title, money(r.totals[k] || 0)))),
       r.adjustments.length ? detail("Invoice income adjustments · " + r.adjustments.length, r.adjustments.map(a =>
         row(view(a.invoice), caption(a.id, a.date), view(a.unapplied), small("to"), view(a.income), strong(money(a.cents)),
@@ -335,6 +363,7 @@
           (a.cents < 0 ? "Credit received " + a.due : a.due ? "Due " + a.due : "Due date unknown") +
           " · " + a.group), view(a.id), strong(money(a.cents))))));
     details.className = "card";
+    if (location.hash.startsWith("#spending?")) details.open = comparison.open = true;
     return details;
   }
 

@@ -10,6 +10,7 @@ import billing
 import chart
 import history_cash
 import receipts
+import statements
 from expenses import validate_date
 from fields import required_text
 from source_checks import DOCUMENTS, TYPES, check_links, kind, references, require, timesheet_key
@@ -362,6 +363,41 @@ def timesheet_report(records, report):
     return dict(report=report, items=items, total_minutes=running)
 
 
+def spending_comparison(db, records, report, start, end):
+    """Explain the signed gap using only entries in this cash report."""
+    expense_sections = {"expense", "other_expense"}
+    # One original can appear under several categories, even twice under one.
+    refs = {ref for account in report["accounts"] if account["section"] in expense_sections
+            for ref in account["entries"] if kind(ref) == "entry"}
+    entries = []
+    for ref in sorted(refs, key=lambda key: (records[key]["date"], key)):
+        original = records[ref]
+        if "closes_on" in original:
+            continue
+        costs, equity = [], []
+        for line in original["postings"]:
+            section = records[line["account"]]["section"]
+            if section in expense_sections:
+                costs.append(line)
+            elif section == "equity":
+                equity.append(line)
+        # A bank leg or mixed allocation leaves the funding ambiguous.
+        if not costs or not equity or len(costs) + len(equity) != len(original["postings"]):
+            continue
+        sign = 1 if costs[0]["cents"] > 0 else -1
+        if any(p["cents"] * sign <= 0 for p in costs) or any(p["cents"] * sign >= 0 for p in equity):
+            continue
+        entries.append(dict(id=ref, date=original["date"], description=original["description"],
+                            costs=costs, equity=equity, cents=sum(p["cents"] for p in costs)))
+
+    historical = report["totals"]["expense"] + report["totals"]["other_expense"]
+    working = statements.spending_total(db, start, end)
+    difference = historical - working
+    funded = sum(item["cents"] for item in entries)
+    return dict(start=start, end=end, historical=historical, working=working, difference=difference,
+                funded=funded, remaining=difference - funded, entries=entries)
+
+
 def listing(db, query):
     bills = query.get("view") == "bills"
     start = query.get("start", "1000-01-01")
@@ -422,8 +458,9 @@ def listing(db, query):
     found.sort(key=lambda r: (r["date"] or "", r["id"]), reverse=True)
     offset = max(0, int(query.get("offset", 0)))
     sheets = sorted({r["report"] for key, r in records.items() if kind(key) == "timesheet"})
+    report = reports(records, start, end) if records and not bills else None
+    comparison = spending_comparison(db, records, report, start, end) if report else None
     return dict(source=identity(db), types=TYPES, names=names, counts=dict(counts), total=len(found), warnings=warnings,
                 timesheets=sheets,
                 bill_count=sum(kind(k) == "bill" for k in records),
-                items=found[offset:offset + 100], report=reports(records, start, end)
-                if records and not bills else None)
+                items=found[offset:offset + 100], report=report, spending_comparison=comparison)

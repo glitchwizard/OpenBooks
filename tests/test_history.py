@@ -65,6 +65,78 @@ class HistoryCase(LocalServer):
 
 
 class HistoryTests(HistoryCase):
+    def test_equity_spending_traces_split_without_posting_on_import_or_restore(self):
+        source = entry("owner-paid", "supplies", "capital", 2500, kind="Journal Entry")
+        source["postings"] = [dict(account="account:supplies", cents=700),
+                              dict(account="account:travel", cents=1800),
+                              dict(account="account:capital", cents=-2500)]
+        rows = [account("supplies", "expense"), account("travel", "other_expense"),
+                account("capital", "equity"), source]
+        period = "?start=2024-01-31&end=2024-01-31"
+        before = self.api("GET", path="/api/books" + period)
+        self.save(rows)
+        result = self.get(period)["spending_comparison"]
+        self.assertEqual((result["historical"], result["working"], result["difference"]), (2500, 0, 2500))
+        self.assertEqual((result["funded"], result["remaining"]), (2500, 0))
+        item, = result["entries"]
+        self.assertEqual((item["id"], item["date"], item["cents"]), (source["id"], DAY, 2500))
+        self.assertEqual(item["costs"] + item["equity"], source["postings"])
+        self.assertEqual(self.get("?ref=" + item["id"])["versions"][0]["record"], source)
+        self.assertEqual(self.save(rows[::-1])["counts"], {"unchanged": 4})
+        self.restore()
+        self.assertEqual(self.get(period + "&q=absent")["spending_comparison"], result)
+        self.assertEqual(self.api("GET", path="/api/books" + period), before)
+        self.assertEqual(self.api("GET", path="/api/reports" + period)["expenses"], [])
+
+    def test_spending_comparison_tracks_residual_refunds_reversals_and_period(self):
+        credit = entry("return", "capital", "supplies", 300, kind="Journal Entry")
+        mixed = entry("mixed", "supplies", "cash", 1000, kind="Journal Entry")
+        mixed["postings"][1]["cents"] = -400
+        mixed["postings"].append(dict(account="account:capital", cents=-600))
+        rows = [account("supplies", "expense"), account("capital", "equity"), account("cash", "bank"),
+                entry("prior", "supplies", "capital", 800, "2023-12-31"),
+                entry("later", "supplies", "capital", 900, "2024-02-01"),
+                entry("paid", "supplies", "capital", 2000, "2024-01-01"), credit, mixed]
+        self.save(rows)
+        query = "?start=2024-01-01&end=2024-01-31"
+        self.api("POST", dict(paid_on=DAY, amount="8", category="Meals", payee=""), status=201)
+        self.api("POST", dict(account="Checking", csv=f"date,description,amount\n{DAY},Return,1"),
+                 path="/api/bank/import")
+        self.api("POST", dict(kind="refund", id=1, account="Meals"), path="/api/bank/decide")
+        working = self.api("GET", path="/api/reports" + query)
+        self.assertEqual(working["total"], 700)
+        result = self.get(query)["spending_comparison"]
+        self.assertEqual(result["working"], working["total"])
+        self.assertEqual((result["historical"], result["difference"]), (2700, 2000))
+        self.assertEqual((result["funded"], result["remaining"]), (1700, 300))
+        self.assertEqual([(r["id"], r["cents"]) for r in result["entries"]],
+                         [("entry:paid", 2000), ("entry:return", -300)])
+        self.assertEqual(self.api("GET", path="/api/reports" + query), working)
+
+    def test_year_close_is_not_an_equity_reversal(self):
+        self.save([account("supplies", "expense"), account("owner", "equity"),
+                   account("retained", "equity", year_starts=["2025-01-01"]),
+                   entry("paid", "supplies", "owner", 700),
+                   entry("close", "retained", "supplies", 700, "2024-12-31",
+                         kind="Closing Entry", closes_on="2025-01-01")])
+        result = self.get("?start=2024-01-01&end=2025-01-01")["spending_comparison"]
+        self.assertEqual((result["funded"], result["remaining"]), (700, 0))
+        self.assertEqual([item["id"] for item in result["entries"]], ["entry:paid"])
+
+    def test_equity_comparison_uses_latest_entry_and_excludes_provisional_closes(self):
+        rows = [account("supplies", "expense"), account("owner", "equity"),
+                account("retained", "equity", year_starts=["2025-01-01"]),
+                entry("review", "supplies", "retained", 900, kind="Journal Entry"),
+                entry("paid", "supplies", "owner", 400)]
+        self.save(rows)
+        revised = entry("paid", "supplies", "owner", 700)
+        self.save([revised], changed=True)
+        result = self.get("?start=2024-01-01&end=2025-01-01")
+        self.assertIn("entry:review", result["report"]["review"])
+        comparison = result["spending_comparison"]
+        self.assertEqual((comparison["historical"], comparison["funded"]), (700, 700))
+        self.assertEqual([item["id"] for item in comparison["entries"]], [revised["id"]])
+
     def test_offsetting_originals_keep_gross_activity_and_both_lines(self):
         transfer = entry("zero", "cash", "card", 0, kind="Transfer")
         credit = entry("offset", "card", "card", 2100, kind="Credit Card Credit")

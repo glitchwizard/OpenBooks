@@ -614,6 +614,10 @@
   function reports() {
     $("#intro").textContent = "Trace paid expenses by category. Dates include both ends of the selected period.";
     actions.append(h("a", { href: "/books#Financials" }, "Financial statements →"));
+    if (data.has_history) {
+      const dates = new URLSearchParams({ start: data.start, end: data.end });
+      actions.append(h("a", { href: "/history#spending?" + dates }, "Compare spending in History →"));
+    }
     const from = dateField("From", "start", data.start);
     const to = dateField("Through", "end", data.end);
     const update = action("Run report", () => {
