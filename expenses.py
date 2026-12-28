@@ -52,7 +52,8 @@ def record(db, fields):
     paid_on = fields.get("paid_on")
     validate_date(paid_on)
     payee = fields.get("payee")
-    if not isinstance(payee, str) or not 1 <= len(payee.strip()) <= 100:
+    # An explicit empty string preserves an unknown name. Never infer it from a memo.
+    if not isinstance(payee, str) or (payee != "" and not 1 <= len(payee.strip()) <= 100):
         raise ValueError("Enter a payee of up to 100 characters.")
     description = fields.get("description", "")
     if not isinstance(description, str) or len(description) > 200:

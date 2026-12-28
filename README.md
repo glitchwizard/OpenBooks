@@ -99,7 +99,7 @@ OpenBooks is an early, single-user bookkeeping app for small businesses. The goa
 
 | You can | Current limits |
 | --- | --- |
-| Record a payee, payment date, amount, category and optional description | Each payment uses US dollars and one expense account. Start with 12 categories or add your own. |
+| Record a payment date, amount and category with an optional payee and description | Leave the payee blank in Expenses or Bank review if unknown. **Unknown payee** is a display label. The stored name stays blank. Each purchase uses US dollars and one expense account. |
 | Correct the category directly in the transaction list | Only the category is editable. Manual expenses cannot be deleted. |
 | Match imported rows and link transfers | One bank row per side. Search up to seven days from the posting date. Invoice and purchase matches need confirmation. A transfer rule can pair a unique counterpart. |
 | [Review and correct a receipt](docs/history.md#correct-a-pending-receipt) | Check local suggestions for the vendor, date and total against the original. Find expenses up to seven days either way. Confirm one purchase and keep both dates. |

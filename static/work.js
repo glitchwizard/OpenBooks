@@ -326,7 +326,7 @@
       group.append(h("label", { className: "option" }, radio, caption(title, hint)));
     };
     for (const e of r.choices) {
-      option(String(e.id), e.payee + " · #" + e.id, [near ? fmt(e.paid_on) : "", e.category, e.description].filter(Boolean).join(" · "));
+      option(String(e.id), payeeLabel(e) + " · #" + e.id, [near ? fmt(e.paid_on) : "", e.category, e.description].filter(Boolean).join(" · "));
     }
     option("create", "Create a new expense", "Adds " + money(r.cents) + " to spending");
   }
@@ -343,7 +343,7 @@
         r.extension ? h("a", { href: "/api/receipts/file?id=" + r.id, download: "" },
           "Download " + r.extension.toUpperCase()) : null,
         linked ? caption(origins[r.link_origin] || "Link origin unknown",
-          r.payee + " · " + r.category + " · #" + r.expense_id +
+          payeeLabel(r) + " · " + r.category + " · #" + r.expense_id +
           (r.paid_on !== r.expense_date ? " · Expense " + fmt(r.expense_date) : ""))
           : !r.complete ? badge("Missing details", "neutral")
           : badge(r.choices.length ? r.choices.length === 1 ? "Possible match" : r.choices.length + " matches" : "No match"),
@@ -630,7 +630,7 @@
       bar.style.width = Math.min(100, 100 * Math.abs(total) / (Math.abs(data.total) || 1)) + "%";
       bar.style.background = colors[category] || colors.Other;
       return h("details", {}, h("summary", {}, caption(data.labels[category], items.length === 1 ? "1 payment" : items.length + " payments"),
-        box("track", bar), price(total)), items.map(e => row(caption(e.payee, fmt(e.paid_on) +
+        box("track", bar), price(total)), items.map(e => row(caption(payeeLabel(e), fmt(e.paid_on) +
           (e.cents < 0 ? " · Bank #" : " · Expense #") + e.id + (e.description ? " · " + e.description : "")),
           small(data.labels[e.account] || "No funding account"), price(e.cents))));
     });
