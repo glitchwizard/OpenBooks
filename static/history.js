@@ -43,7 +43,22 @@
   const pretty = obj => element("pre", JSON.stringify(obj, null, 2), "source-values");
   const count = counts => Object.entries(counts).map(([k, v]) => v + " " + k).join(" · ");
 
-  function fields(record) {
+  function reconciliationDetail(report) {
+    const groups = { cleared_out: "Cleared payments", cleared_in: "Cleared deposits", outstanding: "Outstanding",
+      later_cleared: "Later cleared", later_uncleared: "Later uncleared" };
+    const balance = (title, value) => row(small(title), strong(money(value)));
+    return block("choices", strong("Register comparison"),
+      balance("Opening", report.opening), balance(groups.cleared_out, report.cleared_out),
+      balance(groups.cleared_in, report.cleared_in), balance(groups.outstanding, report.outstanding),
+      balance("Register at statement end", report.register),
+      balance(groups.later_cleared, report.later_cleared), balance(groups.later_uncleared, report.later_uncleared),
+      balance("Register on " + report.as_of, report.later_register),
+      detail("Original report lines · " + report.lines.length, report.lines.map((line, index) =>
+        row(caption((index + 1) + ". " + groups[line.group] + " · " + line.date,
+          [line.type, line.reference, line.payee].filter(Boolean).join(" · ")), strong(money(line.cents))))));
+  }
+
+  function fields(record, checkedDetail = false) {
     const moneyFields = new Set(["cents", "opening", "closing", "rate"]);
     if (record.id?.startsWith?.("reconciliation:")) {
       moneyFields.add("changes");
@@ -52,6 +67,10 @@
     const entries = [];
     for (const [k, v] of Object.entries(record)) {
       if (k === "id" || k === "sha256" || k === "format") continue;
+      if (k === "detail" && checkedDetail) {
+        entries.push(reconciliationDetail(v));
+        continue;
+      }
       const title = k[0].toUpperCase() + k.slice(1).replaceAll("_", " ");
       if (Array.isArray(v)) {
         entries.push(detail(title + " · " + v.length, v.map((part, i) => part && typeof part === "object"
@@ -69,11 +88,11 @@
 
   async function open(key) {
     const item = await request("/api/history?ref=" + encodeURIComponent(key));
-    const contents = item.versions.map(({ version, recorded, record }, index) => {
+    const contents = item.versions.map(({ version, recorded, record, checked_detail }, index) => {
       const file = record.sha256 ? Object.assign(element("a", "Download " + record.filename), {
         href: "/api/history/file?version=" + version, download: ""
       }) : null;
-      const part = detail((index ? "Earlier" : "Current") + " · saved " + recorded + " UTC", file, ...fields(record), detail("Original fields and checksums", pretty(record)));
+      const part = detail((index ? "Earlier" : "Current") + " · saved " + recorded + " UTC", file, ...fields(record, checked_detail), detail("Original fields and checksums", pretty(record)));
       part.open = index === 0;
       return part;
     });
@@ -378,7 +397,7 @@
     return row(caption(r.label + " · Ending " + r.date,
       ["Reconciled on " + r.reconciled_on, "Changes " + amount(r.changes),
         "Auto adjustment " + amount(r.auto_adjustment), files].join(" · ")),
-      small("Summary only"), strong(money(r.closing)), view(r.id));
+      small(r.has_detail ? "Report detail" : "Summary only"), strong(money(r.closing)), view(r.id));
   }
 
   async function load() {

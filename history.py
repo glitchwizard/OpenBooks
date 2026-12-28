@@ -13,7 +13,8 @@ import receipts
 import statements
 from expenses import validate_date
 from fields import required_text
-from source_checks import DOCUMENTS, TYPES, check_links, kind, references, require, timesheet_key
+from source_checks import (DOCUMENTS, TYPES, check_links, check_reconciliation_detail, kind,
+                           references, require, timesheet_key)
 
 LIMIT = 16 * 1024 * 1024
 
@@ -52,13 +53,13 @@ def prepare(row):
     return content
 
 
-def validate(records, db, problems):
+def validate(records, db, problems, incoming=()):
     refs, warnings = {}, defaultdict(list)
     for key, row in records.items():
         if key in problems:
             continue
         try:
-            refs[key] = references(row, warnings[key].append)
+            refs[key] = references(row, warnings[key].append, incoming=key in incoming)
         except ValueError as exc:
             problems[key] = str(exc)
     check_links(records, refs, chart.records(db), problems, warnings)
@@ -108,7 +109,7 @@ def plan(db, fields, compare=False, save=False, period=None):
         except ValueError as exc:
             problems[key] = str(exc)
     combined = changes if compare else {**before, **changes}
-    _, warnings = validate(combined, db, problems)
+    _, warnings = validate(combined, db, problems, changes)
     # An intervening open register entry cannot erase a past conversion.
     if not compare:
         for key, row in changes.items():
@@ -422,6 +423,15 @@ def listing(db, query):
         versions = [dict(version=v, record=json.loads(payload), recorded=recorded) for v, payload, recorded in
                     db.execute("""SELECT version,payload,recorded FROM source_revisions
                                   WHERE ref=? ORDER BY version DESC""", (selected,))]
+        if kind(selected) == "reconciliation":
+            for version in versions:
+                if "detail" in version["record"]:
+                    try:
+                        check_reconciliation_detail(version["record"])
+                    except ValueError:
+                        version["checked_detail"] = False
+                    else:
+                        version["checked_detail"] = True
         work = db.execute("SELECT local_id FROM restored_work WHERE ref=?", (selected,)).fetchone()
         receipt = db.execute("SELECT id FROM receipts WHERE source_ref=?", (selected,)).fetchone()
         return dict(receipt=receipt[0] if receipt else None, versions=versions, related=sorted(related[selected]), warnings=warnings.get(selected, []),
@@ -453,7 +463,7 @@ def listing(db, query):
             continue
         if kind(key) == "reconciliation":
             found.append(dict(id=key, date=row["date"], label=names[row["account"]], status=state,
-                              reconciled_on=row["reconciled_on"], closing=row["closing"], changes=row.get("changes"),
+                              has_detail="detail" in row, reconciled_on=row["reconciled_on"], closing=row["closing"], changes=row.get("changes"),
                               auto_adjustment=row.get("auto_adjustment"), attachments_listed=row.get("attachments_listed")))
             continue
         found.append(dict(id=key, date=row.get("date"), label=row.get("reference") or names.get(key)
