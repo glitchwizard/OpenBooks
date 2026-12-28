@@ -149,36 +149,102 @@
       h("a", { href: "/api/receipts/file?id=" + r.id, download: "" }, "Download " + r.extension.toUpperCase()));
   }
 
-  async function suggestReceipt(version, proposed, status, edited, markChanged) {
-    status.textContent = "Reading on this computer… You can type while you wait.";
-    let result;
-    try {
-      result = await request("/api/receipts/suggest", "POST", version);
-    } catch (error) {
-      status.textContent = error instanceof TypeError ? "Reader unavailable. Enter details manually." : error.message;
-      return;
+  function suggestReceipt(version, proposed, status, pages, markChanged) {
+    const inputs = [...proposed.querySelectorAll("input")];
+    const names = { vendor: "Vendor", amount: "Total", paid_on: "Payment date" };
+    const edited = new Set();
+    const sources = new Map();
+    const saving = () => proposed.closest("form").querySelector("footer button").disabled;
+    const preview = dialog.querySelector(".receipt-original iframe");
+    const values = ({ vendor, cents, paid_on }) => ({ vendor, amount: cents && decimal(cents), paid_on });
+    let current;
+
+    proposed.addEventListener("input", event => {
+      edited.add(event.target);
+      sources.delete(event.target);
+      event.target.parentNode.querySelector(".receipt-source")?.remove();
+      if (current) renderPage();
+    });
+
+    function renderPage() {
+      const { page, more, page_suggestions, message } = current;
+      const prev = action("Previous", () => read(page - 1), "plain");
+      const next = action("Next", () => read(page + 1), "plain");
+      prev.disabled = page === 1;
+      next.disabled = !more;
+      pages.replaceChildren(box("receipt-pages", prev, h("strong", { tabIndex: -1 }, "Page " + page), next));
+      const suggestions = values(page_suggestions);
+      for (const input of inputs) {
+        const value = suggestions[input.name];
+        if (!value) continue;
+        const selected = sources.get(input) === page;
+        const title = names[input.name];
+        const display = input.name === "amount" ? money(page_suggestions.cents)
+          : input.name === "paid_on" ? fmt(value) : value;
+        const label = edited.has(input) ? "Edited" : selected ? "Undo" : "Use";
+        const pick = action([caption(title, display), strong(label)], () => {
+          if (saving() || edited.has(input)) return;
+          input.value = selected ? "" : value;
+          input.parentNode.querySelector(".receipt-source")?.remove();
+          if (selected) sources.delete(input);
+          else {
+            sources.set(input, page);
+            input.after(h("small", { className: "receipt-source" }, "From page " + page));
+          }
+          markChanged(edited.size > 0 || sources.size > 0);
+          renderPage();
+          pages.querySelector('[data-field="' + input.name + '"]').focus();
+        }, "receipt-pick");
+        pick.dataset.field = input.name;
+        pick.setAttribute("aria-label", label + " " + title + " " + display + " from page " + page);
+        pick.disabled = edited.has(input);
+        pages.append(pick);
+      }
+      pages.append(small(message || (pages.childElementCount === 1
+        ? "No suggestions on this page. You can enter details below."
+        : "Choose only details for the same purchase. You can also type below.")));
     }
-    if (!dialog.open || !proposed.isConnected) return;
-    if (proposed.closest("form").querySelector("footer button").disabled) {
+
+    async function read(page) {
+      if (saving()) return;
+      const navigating = !!current;
+      status.textContent = "Reading page " + page + " on this computer… You can type while you wait.";
+      pages.hidden = true;
+      current = null;
+      if (preview && navigating) preview.src = "/api/receipts/preview?id=" + version.id + "#page=" + page;
+      let result;
+      try {
+        result = await request("/api/receipts/suggest", "POST", { ...version, page });
+      } catch (error) {
+        status.textContent = error instanceof TypeError ? "Reader unavailable. Enter details manually." : error.message;
+        return;
+      }
+      if (!dialog.open || !proposed.isConnected) return;
       status.textContent = "";
-      return;
+      if (saving()) return;
+      if (result.page) {
+        current = result;
+        renderPage();
+        pages.hidden = false;
+        if (navigating && !inputs.includes(document.activeElement)) pages.querySelector("strong").focus();
+        return;
+      }
+      const suggested = values(result.suggestions);
+      const filled = [], missing = [];
+      for (const input of inputs) {
+        if (edited.has(input) || input.value) continue;
+        if (suggested[input.name]) {
+          input.value = suggested[input.name];
+          filled.push(names[input.name]);
+        } else missing.push(names[input.name]);
+      }
+      status.textContent = result.message || [
+        filled.length ? "Suggested locally · " + filled.join(", ") + ". Check against the original." : "",
+        missing.length ? "Needs review · " + missing.join(", ") + "." : ""
+      ].filter(Boolean).join(" ");
+      if (filled.length) markChanged();
     }
-    const names = { vendor: "vendor", amount: "total", paid_on: "payment date" };
-    const { vendor, cents, paid_on } = result.suggestions;
-    const values = { vendor, amount: cents && decimal(cents), paid_on };
-    const filled = [], missing = [];
-    for (const input of proposed.querySelectorAll("input")) {
-      if (edited.has(input) || input.value) continue;
-      if (values[input.name]) {
-        input.value = values[input.name];
-        filled.push(names[input.name]);
-      } else missing.push(names[input.name]);
-    }
-    status.textContent = result.message || [
-      filled.length ? "Suggested locally · " + filled.join(", ") + ". Check against the original." : "",
-      missing.length ? "Needs review · " + missing.join(", ") + "." : ""
-    ].filter(Boolean).join(" ");
-    if (filled.length) markChanged();
+    read(1);
   }
 
   function matchReceipt(r, near = false) {
@@ -213,7 +279,9 @@
     const changed = note("Save your corrections to check for matches. This does not record a purchase.");
     changed.hidden = true;
     const status = h("small", { role: "status", className: "receipt-status" });
-    const edit = box("choices", r.source_ref ? small("From History · " + r.source_ref) : null, status, proposed,
+    const pages = box("receipt-suggestions");
+    pages.hidden = true;
+    const edit = box("choices", r.source_ref ? small("From History · " + r.source_ref) : null, status, pages, proposed,
       changed, review);
     const content = box(r.extension ? "receipt-review with-original" : "receipt-review", receiptOriginal(r), edit);
     let dirty = false;
@@ -232,22 +300,20 @@
       }, fields.choice === "create" ? "Expense created" : "Receipt linked"];
     });
     submit.disabled = true;
-    const edited = new Set();
-    const markChanged = () => {
-      dirty = review.hidden = true;
-      changed.hidden = false;
+    const markChanged = (hasChanges = true) => {
+      dirty = review.hidden = hasChanges;
+      changed.hidden = !dirty;
       group.replaceChildren();
       category.disabled = true;
-      submit.textContent = "Save corrections";
-      submit.disabled = false;
+      submit.textContent = dirty ? "Save corrections" : "Confirm";
+      submit.disabled = !dirty;
     };
-    proposed.oninput = event => {
-      edited.add(event.target);
+    proposed.oninput = () => {
       status.textContent = "";
       markChanged();
     };
     if (!r.complete) {
-      if (r.revision === 1 && r.extension) suggestReceipt(version, proposed, status, edited, markChanged);
+      if (r.revision === 1 && r.extension) suggestReceipt(version, proposed, status, pages, markChanged);
       return;
     }
     const option = (value, title, hint) => {

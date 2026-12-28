@@ -107,7 +107,7 @@ class DocumentTests(LocalServer):
         self.api("GET", path="/api/" + query, status=400)
         self.assertEqual(self.get("expenses?month=2024-02")["totals"], {"2024-02": 1900})
 
-    @patch("receipt_reader._read", return_value=b"Willow Stationery\n1/10/2024\n1/11/2024\nSubtotal $30\nTotal $32")
+    @patch("receipt_reader._read", return_value=(b"Willow Stationery\n1/10/2024\n1/11/2024\nSubtotal $30\nTotal $32", False))
     def test_private_suggestions_require_review_and_cannot_overwrite_corrections(self, read):
         self.api("POST", expense(payee="Willow Stationery", amount="32", paid_on=DAY), status=201)
         added = self.post("receipts/add", file=FILE, filename="stationery.pdf")
@@ -115,7 +115,7 @@ class DocumentTests(LocalServer):
         before = self.get("receipts")
         journal = self.get("books?start=2024-01-01&end=2024-01-31")
         preview = self.post("receipts/suggest", **version)
-        read.assert_called_once_with(PDF, "pdf")
+        read.assert_called_once_with(PDF, "pdf", 1)
         self.assertEqual(preview["suggestions"], {"vendor": "Willow Stationery", "cents": 3200})
         self.assertEqual(self.get("receipts"), before)
         self.post("receipts/link", 400, **version, kind="match", expense_id=1)
@@ -132,7 +132,7 @@ class DocumentTests(LocalServer):
         self.assertEqual(self.get("books?start=2024-01-01&end=2024-01-31"), journal)
         self.assertEqual(self.original("receipts/file?id=1"), PDF)
 
-    @patch("receipt_reader._read", return_value=b"Printed Name\nJan 11, 2024\nTotal $32.00")
+    @patch("receipt_reader._read", return_value=(b"Printed Name\nJan 11, 2024\nTotal $32.00", False))
     def test_history_suggestions_only_fill_blanks_and_check_file_integrity(self, read):
         self.package(dict(id="receipt:r", status="pending", vendor="Known payee",
                           filename="shop.pdf", file=FILE, cents=1900))
@@ -186,6 +186,64 @@ class DocumentTests(LocalServer):
             db.backup(copy)
         openbooks.initialize(target)
         self.server.db_path = target
+
+    @patch("receipt_reader._read")
+    def test_split_receipt_page_choices_are_explicit_and_survive_restore(self, read):
+        read.side_effect = [(b"Paper Gallery\nJanuary 12, 2024", True), (b"Total $32", False)]
+        self.post("receipts/add", file=FILE)
+        self.restore_receipts()
+        version = dict(id=1, revision=1)
+        before = self.get("receipts")
+        first = self.post("receipts/suggest", **version)
+        second = self.post("receipts/suggest", **version, page=2)
+        self.assertEqual(first, dict(suggestions={}, message="", page=1, more=True,
+                                     page_suggestions=dict(vendor="Paper Gallery", paid_on="2024-01-12")))
+        self.assertEqual(second, dict(suggestions={}, message="", page=2, more=False,
+                                      page_suggestions=dict(cents=3200)))
+        self.assertEqual(before, self.get("receipts"))
+        self.post("receipts/link", 400, **version, kind="create", category="Other")
+        self.post("receipts/correct", **version, vendor="Corrected", paid_on="2024-01-12", amount="32")
+        self.restore_receipts()
+        self.assertFalse(self.get("expenses?month=2024-01")["totals"])
+        self.post("receipts/suggest", 400, id=1, revision=2, page=2)
+        self.post("receipts/link", id=1, revision=2, kind="create", category="Other", reviewed_matches=[])
+        self.restore_receipts()
+        self.assertEqual(self.get("expenses?month=2024-01")["totals"], {"2024-01": 3200})
+        self.assertEqual(self.get("receipts")["receipts"][0]["vendor"], "Corrected")
+        self.assertEqual(self.original("receipts/file?id=1"), PDF)
+        self.assertEqual(read.call_count, 2)
+
+    @patch("receipt_reader._read")
+    def test_unrelated_purchases_do_not_combine_or_replace_supplied_details(self, read):
+        read.side_effect = [(b"Paper Gallery\n1/12/2024\nTotal $32", True),
+                            (b"Blue Studio\n1/13/2024\nTotal $45", False)]
+        self.api("POST", expense(payee="Studio", amount="45", paid_on="2024-01-13"), status=201)
+        self.post("receipts/add", file=FILE, vendor="Studio")
+        self.restore_receipts()
+        version = dict(id=1, revision=1)
+        for page, day, cents in [(1, "2024-01-12", 3200), (2, "2024-01-13", 4500)]:
+            result = self.post("receipts/suggest", **version, page=page)
+            self.assertEqual(result["suggestions"], {})
+            self.assertEqual(result["page_suggestions"], dict(paid_on=day, cents=cents))
+        self.post("receipts/correct", **version, vendor="Studio", paid_on="2024-01-13", amount="45")
+        self.restore_receipts()
+        row, = self.get("receipts")["receipts"]
+        self.assertIsNone(row["expense_id"])
+        self.assertEqual([e["id"] for e in row["choices"]], [1])
+        self.post("receipts/link", id=1, revision=2, kind="match", expense_id=1)
+        self.restore_receipts()
+        self.assertEqual(self.get("receipts")["receipts"][0]["expense_id"], 1)
+        self.assertEqual(self.get("expenses?month=2024-01")["totals"], {"2024-01": 4500})
+        self.assertEqual(self.original("receipts/file?id=1"), PDF)
+
+    @patch("receipt_reader._read")
+    def test_invalid_page_never_reaches_reader(self, read):
+        self.post("receipts/add", file=FILE)
+        self.post("receipts/add", file=base64.b64encode(b"\xff\xd8\xffphoto").decode())
+        for page in (0, -1, 2**31, True, "2", 1.2, None):
+            self.post("receipts/suggest", 400, id=1, revision=1, page=page)
+        self.post("receipts/suggest", 400, id=2, revision=1, page=2)
+        read.assert_not_called()
 
     def test_link_origin_survives_restore_and_follows_the_current_link(self):
         self.api("POST", expense(payee="Studio", amount="19", category="Other", paid_on=DAY), status=201)

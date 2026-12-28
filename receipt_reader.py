@@ -1,5 +1,6 @@
 """Conservative US receipt suggestions. No network calls or saved OCR text."""
 
+import json
 import re
 import shutil
 import subprocess
@@ -22,30 +23,36 @@ def _run(command, content, timeout=15):
     return result.stdout
 
 
-def _read(content, extension):
+def _read(content, extension, page):
+    """Read only the selected page. Look ahead one page to offer navigation."""
     pdf = extension == "pdf"
+    text, more = None, False
     if pdf and shutil.which("pdftotext"):
-        # Poppler ends every page with a form feed. Never combine separate receipts.
-        text = _run(["pdftotext", "-l", "2", "-layout", "-enc", "UTF-8", "-", "-"], content)
-        if text.count(b"\f") > 1:
-            return b""
+        raw = _run(["pdftotext", "-f", str(page), "-l", str(page + 1),
+                    "-layout", "-enc", "UTF-8", "-", "-"], content)
+        # Poppler terminates even blank pages with a form feed.
+        text, _, following = raw.partition(b"\f")
+        more = bool(following)
         if text.strip():
-            return text
+            return text, more
     if sys.platform == "darwin" and Path("/usr/bin/swift").is_file():
-        # Avoid invoking a developer tool stub on systems without a toolchain.
         try:
             if _run(["/usr/bin/xcode-select", "-p"], b"").strip():
                 helper = str(Path(__file__).with_suffix(".swift"))
-                return _run(["/usr/bin/swift", helper], content, timeout=45)
-        except (OSError, subprocess.CalledProcessError):
+                result = json.loads(_run(["/usr/bin/swift", helper, str(page)], content, timeout=45))
+                return result["text"].encode("utf-8"), more or result["more"]
+        except (OSError, subprocess.SubprocessError, ValueError):
             pass  # A Mac without developer tools may still have Tesseract.
-    if not shutil.which("tesseract"):
-        return None
-    if pdf:
-        if not shutil.which("pdftotext") or not shutil.which("pdftoppm"):
-            return None
-        content = _run(["pdftoppm", "-png", "-singlefile", "-scale-to", "2200", "-"], content)
-    return _run(["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "6"], content)
+    if not shutil.which("tesseract") or (pdf and (text is None or not shutil.which("pdftoppm"))):
+        return None, more
+    try:
+        if pdf:
+            content = _run(["pdftoppm", "-f", str(page), "-l", str(page), "-png",
+                            "-singlefile", "-scale-to", "2200", "-"], content)
+        return _run(["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "6"], content), more
+    except (OSError, subprocess.SubprocessError):
+        # A failed scan must not hide a readable next page.
+        return b"", more
 
 
 _MONTHS = "January February March April May June July August September October November December".split()
@@ -96,6 +103,9 @@ def parse(text):
                          else _day(match))
             except ValueError:
                 days.add(None)
+        # An explicitly inapplicable refund is not another purchase total.
+        if re.fullmatch(r"total refund\s*:?\s+n/a", line, re.I):
+            continue
         if total := _TOTAL.match(line):
             # Image readers may return the label and price on adjacent lines.
             value = total[1] or (lines[i + 1] if i + 1 < len(lines) else "")
@@ -110,17 +120,18 @@ def parse(text):
     return {key: next(iter(values)) for key, values in candidates.items() if len(values) == 1 and None not in values}
 
 
-def suggest(content, extension):
+def suggest(content, extension, page=1):
+    more = False
     if not _READERS.acquire(blocking=False):
-        return {}, "The local reader is busy. Enter the details or reopen this receipt later."
+        return {}, more, "The local reader is busy. Enter the details or reopen this receipt later."
     try:
-        raw = _read(content, extension)
+        raw, more = _read(content, extension, page)
         if raw is None:
-            return {}, "No local reader is available for this file. Enter the details manually."
+            return {}, more, "No local reader is available for this file. Enter the details manually."
         if raw.strip() and len(raw) <= _LIMIT:
-            return parse(raw.decode("utf-8")), ""
+            return parse(raw.decode("utf-8")), more, ""
     except (OSError, subprocess.SubprocessError, UnicodeError):
         pass
     finally:
         _READERS.release()
-    return {}, "Could not read this receipt locally. Enter the details manually."
+    return {}, more, "Could not read this receipt locally. Enter the details manually."
