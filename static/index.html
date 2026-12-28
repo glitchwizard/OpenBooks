@@ -116,6 +116,20 @@
       <label>Description <span class="optional">(optional)</span>
         <input name="description" maxlength="200" placeholder="What was this for?">
       </label>
+      <section aria-label="Purchase items">
+        <template id="item-template">
+          <div class="purchase-item">
+            <label>Item description<input maxlength="200" required></label>
+            <label>Amount ($)<input inputmode="decimal" placeholder="0.00" required></label>
+            <button type="button">Remove</button>
+          </div>
+        </template>
+        <div id="items"></div>
+        <div class="item-actions">
+          <button type="button" id="add-items">+ Add items</button>
+          <output id="items-total"></output>
+        </div>
+      </section>
       <p id="form-error" role="alert" hidden></p>
       <footer>
         <button type="button" class="secondary close">Cancel</button>

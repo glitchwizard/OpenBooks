@@ -6,6 +6,12 @@ const money = (cents) => usd.format(cents / 100);
 
 const payeeLabel = expense => expense.payee || "Unknown payee";
 
+const itemLabel = item => item.description + " · " + money(item.cents);
+function purchaseDetail(expense) {
+  const parts = [expense.description, ...(expense.items || []).map(itemLabel)];
+  return parts.filter(Boolean).join(" · ");
+}
+
 let noticeTimer;
 
 function element(tag, text, className) {
@@ -232,9 +238,44 @@ function renderRows(expenses, categories) {
     row.insertCell().textContent = payeeLabel(expense);
     row.insertCell().textContent = day;
     row.insertCell().append(categoryField(expense, categories));
-    row.insertCell().textContent = expense.description || "—";
+    const detail = row.insertCell();
+    detail.textContent = expense.description || (expense.items ? "" : "—");
+    for (const item of expense.items || []) detail.append(element("span", itemLabel(item), "item-detail"));
     row.insertCell().textContent = money(expense.cents);
   }
+}
+
+function dollars(value) {
+  const text = value.trim().replace(/^\./, "0.");
+  return /^[0-9]{1,3}(,[0-9]{3})+(\.[0-9]{1,2})?$/.test(text) ? text.replaceAll(",", "") : text;
+}
+
+function purchaseItems() {
+  return Array.from($("#items").children, row => {
+    const [description, amount] = row.querySelectorAll("input");
+    return { description: description.value, amount: dollars(amount.value) };
+  });
+}
+
+function updateItemTotal() {
+  const lines = purchaseItems();
+  const amounts = lines.map(({ amount }) => {
+    if (!/^\d{1,9}(\.\d{1,2})?$/.test(amount)) return 0;
+    const [whole, fraction = ""] = amount.split(".");
+    return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+  });
+  $("#items-total").textContent = lines.length ? "Items total " + money(amounts.reduce((a, b) => a + b, 0)) : "";
+}
+
+function refreshItems() {
+  updateItemTotal();
+  $("#add-items").textContent = $("#items").childElementCount ? "+ Add another item" : "+ Add items";
+  Array.from($("#items").children).forEach((row, index) => {
+    const [description, amount, remove] = row.querySelectorAll("input, button");
+    description.setAttribute("aria-label", "Item description " + (index + 1));
+    amount.setAttribute("aria-label", "Item amount " + (index + 1));
+    remove.setAttribute("aria-label", "Remove item " + (index + 1));
+  });
 }
 
 const picker = $("#picker");
@@ -271,8 +312,26 @@ if (form) {
   picker.onclick = event => { if (event.target === picker) picker.close(); };
 
   const entry = $("#entry");
+  const items = $("#items");
+  items.oninput = updateItemTotal;
+  $("#add-items").onclick = () => {
+    const count = items.childElementCount ? 1 : 2;
+    for (let i = 0; i < count; i++) {
+      const row = $("#item-template").content.firstElementChild.cloneNode(true);
+      row.querySelector("button").onclick = () => {
+        row.remove();
+        refreshItems();
+        $("#add-items").focus();
+      };
+      items.append(row);
+      if (i === 0) row.querySelector("input").focus();
+    }
+    refreshItems();
+  };
   $("#add").onclick = () => {
     form.reset();
+    items.replaceChildren();
+    refreshItems();
     $("#form-error").hidden = true;
     const today = localToday();
     form.elements.paid_on.value = month === today.slice(0, 7) ? today : month + "-01";
@@ -286,10 +345,8 @@ if (form) {
     event.preventDefault();
     if ($("#save").disabled) return;
     const fields = Object.fromEntries(new FormData(form));
-    fields.amount = fields.amount.trim().replace(/^\./, "0.");
-    if (/^[0-9]{1,3}(,[0-9]{3})+(\.[0-9]{1,2})?$/.test(fields.amount)) {
-      fields.amount = fields.amount.replaceAll(",", "");
-    }
+    fields.amount = dollars(fields.amount);
+    if (items.childElementCount) fields.items = purchaseItems();
     $("#save").disabled = true;
     $("#form-error").hidden = true;
     try {

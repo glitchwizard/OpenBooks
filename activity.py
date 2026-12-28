@@ -4,7 +4,7 @@ import json
 from contextlib import contextmanager
 
 # These are application-owned table names. Never copy attachments or raw imports into the log.
-TABLES = ("expenses", "bank_lines", "bank_decisions", "deposit_links", "receipts", "category_rules",
+TABLES = ("expenses", "expense_items", "bank_lines", "bank_decisions", "deposit_links", "receipts", "category_rules",
           "chart", "funding", "invoices", "terms", "time_entries", "payments", "payment_allocations", "earlier_payments", "invoice_income",
           "statements", "coverage", "cleared", "outstanding", "cutover")
 OMIT = {"attachment", "file_hash", "token", "source_key"}
