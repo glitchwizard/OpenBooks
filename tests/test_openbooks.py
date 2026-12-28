@@ -150,6 +150,57 @@ class BankReviewTests(LocalServer):
     def undo(self, key, status=200):
         return self.api("POST", {"decision_id": key}, path="/api/bank/undo", status=status)
 
+    def test_refund_payees_are_distinct_after_reimport_and_restore(self):
+        csv = ("date,description,amount,bank_text,id\n"
+               "2024-02-01,Return note,12,Bank A,a\n2024-02-01,Return note,12,Bank B,b")
+        self.upload(csv)
+        for value in (None, False, "  ", "x" * 101, "a\x00b"):
+            self.decide(1, "refund", account="Office supplies", payee=value, status=400)
+        self.assertTrue(all(row["decision_id"] is None for row in self.lines()))
+        self.decide(1, "refund", account="Office supplies", payee=" Paper House ")
+        self.decide(2, "refund", account="Office supplies")
+        self.assertEqual(self.upload(csv), {"added": 0, "skipped": 2})
+        report_path = "/api/reports?start=2024-02-01&end=2024-02-29"
+        report = self.api("GET", path=report_path)
+        self.assertEqual(report["total"], -2400)
+        self.assertEqual(report["categories_total"], {"Office supplies": -2400})
+        self.assertEqual(sorted((x["id"], x["payee"], x["description"], x["bank_text"], x["cents"])
+                                for x in report["expenses"]),
+                         [(1, "Paper House", "Return note", "Bank A", -1200), (2, "", "Return note", "Bank B", -1200)])
+        copy = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(copy)) as restored:
+            db.backup(restored)
+        openbooks.initialize(copy)
+        self.server.db_path = copy
+        self.assertEqual(self.api("GET", path=report_path), report)
+        first, second = self.lines()
+        self.assertEqual((first["payee"], second["payee"]), ("Paper House", ""))
+        self.undo(first["decision_id"])
+        self.assertEqual(self.api("GET", path=report_path)["total"], -1200)
+        self.decide(1, "refund", account="Office supplies", payee="")
+        self.assertEqual(self.api("GET", path=report_path)["total"], -2400)
+        self.assertEqual(self.lines()[0]["payee"], "")
+
+    def test_older_refund_retains_description_without_guessing_payee(self):
+        path = self.server.db_path.with_suffix(".old")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE bank_decisions (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          kind TEXT, expense_id INTEGER UNIQUE, target TEXT)""")
+            db.execute("INSERT INTO bank_decisions VALUES (7, 'refund', NULL, 'Meals')")
+            db.execute("""CREATE TABLE bank_lines (id INTEGER PRIMARY KEY, account TEXT, source_key TEXT,
+                          posted_on TEXT, memo TEXT, cents INTEGER, decision_id INTEGER, bank_text TEXT)""")
+            db.execute("""INSERT INTO bank_lines VALUES
+                          (4, 'Checking', 'id:r', '2024-02-03', 'Cafe return', 250, 7, 'Original note')""")
+        self.server.db_path = path
+        openbooks.initialize(path)
+        openbooks.initialize(path)
+        line, = self.lines()
+        self.assertEqual((line["decision_id"], line["payee"], line["memo"]), (7, "", "Cafe return"))
+        report = self.api("GET", path="/api/reports?start=2024-02-01&end=2024-02-29")
+        refund, = report["expenses"]
+        self.assertEqual((refund["payee"], refund["description"], refund["bank_text"], refund["cents"]),
+                         ("", "Cafe return", "Original note", -250))
+
     def test_bank_description_does_not_become_an_unknown_payee(self):
         self.upload("date,description,amount\n2024-02-29,Card reference 8,-28")
         self.decide(1, "create", category="Other", status=400)

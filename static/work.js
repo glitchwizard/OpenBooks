@@ -631,7 +631,8 @@
       bar.style.background = colors[category] || colors.Other;
       return h("details", {}, h("summary", {}, caption(data.labels[category], items.length === 1 ? "1 payment" : items.length + " payments"),
         box("track", bar), price(total)), items.map(e => row(caption(payeeLabel(e),
-          [fmt(e.paid_on), (e.cents < 0 ? "Bank #" : "Expense #") + e.id, purchaseDetail(e)].filter(Boolean).join(" · ")),
+          [fmt(e.paid_on), (e.cents < 0 ? "Refund · Bank #" : "Expense #") + e.id, purchaseDetail(e),
+            e.bank_text && "Bank text · " + e.bank_text].filter(Boolean).join(" · ")),
           small(data.labels[e.account] || "No funding account"), price(e.cents))));
     });
     page.replaceChildren(box("card filters", from, to, update),

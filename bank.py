@@ -10,7 +10,7 @@ from datetime import date
 
 import automation
 import billing
-from expenses import amount_in_cents, check_reviewed_matches, record, validate_date, with_items
+from expenses import amount_in_cents, check_reviewed_matches, record, validate_date, validated_payee, with_items
 import chart
 import opening
 from fields import TRANSACTION_DESCRIPTION_LIMIT, identifier
@@ -60,6 +60,9 @@ def initialize(db):
             db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='bank_decisions'", (sequence[0],))
     if "bank_text" not in {r[1] for r in db.execute("PRAGMA table_info(bank_lines)")}:
         db.execute("ALTER TABLE bank_lines ADD COLUMN bank_text TEXT")
+    if "refund_payee" not in {r[1] for r in db.execute("PRAGMA table_info(bank_decisions)")}:
+        # Earlier refunds have no recorded payee. Keep the imported bank row untouched.
+        db.execute("ALTER TABLE bank_decisions ADD COLUMN refund_payee TEXT NOT NULL DEFAULT ''")
     db.execute("CREATE INDEX IF NOT EXISTS bank_amount ON bank_lines(posted_on, cents)")
     db.execute("CREATE INDEX IF NOT EXISTS bank_review ON bank_lines(decision_id)")
 
@@ -142,7 +145,8 @@ def queue(db):
         SELECT l.id, l.account, l.posted_on, l.memo, l.bank_text, l.source_key, l.cents, l.decision_id,
                CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
                d.target, dep.id AS deposit_id, dep.payment_id, p.invoice_id, p.invoice_numbers,
-               e.payee, e.category, other.account AS paired_account,
+               CASE WHEN d.kind='refund' THEN d.refund_payee ELSE e.payee END AS payee,
+               e.category, other.account AS paired_account,
                coalesce(c.statement_id, oc.statement_id) AS locked
         FROM bank_lines l
         LEFT JOIN deposit_links dep ON dep.line_id = l.id
@@ -261,8 +265,10 @@ def decide(db, fields):
         })
     else:
         raise ValueError("Choose an available review action.")
-    decision = db.execute("INSERT INTO bank_decisions(kind, expense_id, target) VALUES (?,?,?)",
-                          (kind, expense_id, target_code))
+    refund_payee = validated_payee(fields.get("payee", "")) if kind == "refund" else ""
+    decision = db.execute("""
+        INSERT INTO bank_decisions(kind, expense_id, target, refund_payee) VALUES (?,?,?,?)
+    """, (kind, expense_id, target_code, refund_payee))
     db.executemany("UPDATE bank_lines SET decision_id = ? WHERE id = ?",
                    [(decision.lastrowid, key) for key in ids])
 
