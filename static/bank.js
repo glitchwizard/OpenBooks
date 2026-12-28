@@ -9,6 +9,10 @@ const dateLabel = day => new Date(day + "T12:00:00").toLocaleDateString("en-US",
   { month: "short", day: "numeric", year: "numeric" });
 const amountLabel = cents => (cents > 0 ? "+" : "") + money(cents);
 
+function bankDescription(row) {
+  return row.memo || "No description";
+}
+
 function suggestion(row) {
   if (row.kind === "refund") return "Refund · " + payeeLabel(row) + " · " + accounts.labels[row.target];
   if (row.target) return ({ carry: "Opening item", income: "Income", owner: "Owner" })[row.kind]
@@ -50,7 +54,7 @@ function render() {
     const icon = element("span", row.cents > 0 ? "↙" : "↗", row.cents > 0 ? "incoming" : "outgoing");
     icon.setAttribute("aria-hidden", "true");
     const title = element("div");
-    title.append(element("strong", row.memo), element("small", dateLabel(row.posted_on)));
+    title.append(element("strong", bankDescription(row)), element("small", dateLabel(row.posted_on)));
     if (row.bank_text) title.append(element("small", row.bank_text));
     if (row.automatic || row.proposal || row.kind) title.append(element("small", row.automatic
       ? "Automatic · " + row.automatic : row.kind ? "Manual" : "Suggested · " + row.proposal + (row.hold ? " · " + row.hold : "")));
@@ -61,7 +65,7 @@ function render() {
     else if (row.matches || row.transfers || row.suggested) detail.classList.add(row.transfers ? "transfer" : "match");
     const amount = element("strong", amountLabel(row.cents), "amount" + (row.cents > 0 ? " credit" : ""));
     const button = element("button", reviewed ? "Undo" : "Review", "secondary");
-    button.setAttribute("aria-label", button.textContent + " " + row.memo + " on " + row.posted_on + " in " + row.account);
+    button.setAttribute("aria-label", button.textContent + " " + bankDescription(row) + " on " + row.posted_on + " in " + row.account);
     button.onclick = () => reviewed ? showUndo(row) : showReview(row);
     if (row.locked) {
       button.textContent = "Cleared";
@@ -159,7 +163,7 @@ async function showReview(row, near = false) {
   active = row;
   $("#review-form").reset();
   errorText($("#review-form"), "");
-  const summary = element("div", row.memo);
+  const summary = element("div", bankDescription(row));
   summary.append(element("small", row.account + " · " + dateLabel(row.posted_on)));
   if (row.bank_text) summary.append(element("small", "Bank text · " + row.bank_text));
   $("#summary").replaceChildren(summary, element("strong", amountLabel(row.cents)));
@@ -195,7 +199,7 @@ async function showReview(row, near = false) {
     }
     for (const other of data.transfer) {
       choice("transfer", other.id, "Link transfer with " + accounts.labels[other.account],
-        dateLabel(other.posted_on) + " · Entry #" + other.id + " · " + other.memo + " · " + amountLabel(-row.cents) + " · No change to spending");
+        dateLabel(other.posted_on) + " · Entry #" + other.id + " · " + bankDescription(other) + " · " + amountLabel(-row.cents) + " · No change to spending");
     }
     for (const payment of data.payment || []) {
       const split = payment.invoice_numbers.includes(",");
@@ -232,7 +236,7 @@ function showUndo(row) {
     match: "The original expense stays in your records. The bank entry will return to review.",
     create: "This removes the expense created from this bank entry, including any category change. The bank entry will return to review.",
   };
-  $("#undo-text").textContent = row.memo + " · " + row.account + " · " + amountLabel(row.cents) + ". " + (explanation[row.kind] || "Reverse this decision and return the row to review.");
+  $("#undo-text").textContent = bankDescription(row) + " · " + row.account + " · " + amountLabel(row.cents) + ". " + (explanation[row.kind] || "Reverse this decision and return the row to review.");
   $("#confirm-undo").textContent = row.kind === "create" ? "Remove expense" : "Undo review";
   $("#undo").showModal();
 }

@@ -234,10 +234,32 @@ class BankReviewTests(LocalServer):
         self.upload(header + "x3,Taxi,-20,2024-02-01\nx1,Station,-30,2024-02-29", status=400)
         self.assertEqual(len(self.lines()), 3)
 
+    def test_blank_credit_needs_stable_id_and_keeps_bank_text_after_restore(self):
+        self.upload("date,description,amount\n2024-02-29,,18.75", status=400)
+        data = "date,description,amount,id,bank_text\n2024-02-29,,18.75,c1,Raw credit"
+        self.assertEqual(self.upload(data), {"added": 1, "skipped": 0})
+        row, = self.lines()
+        self.assertEqual((row["memo"], row["bank_text"], row["kind"]), ("", "Raw credit", None))
+        self.assertEqual(self.upload(data), {"added": 0, "skipped": 1})
+        self.upload(data.replace("Raw credit", "Different text"), status=400)
+        self.decide(row["id"], "income", account="Interest")
+        target = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(target)) as copy:
+            db.backup(copy)
+        self.server.db_path = target
+        openbooks.initialize(target)
+        self.assertEqual(self.upload(data)["skipped"], 1)
+        saved, = self.lines()
+        self.assertEqual((saved["memo"], saved["bank_text"], saved["kind"]), ("", "Raw credit", "income"))
+        entries = self.api("GET", path="/api/books?start=2024-02-01&end=2024-02-29")["entries"]
+        self.assertEqual(sorted((e["account"], e["cents"]) for e in entries), [("Checking", 1875), ("Interest", -1875)])
+        self.assertTrue(all(e["memo"] == e["bank_description"] == "" for e in entries))
+
     def test_invalid_import_never_partially_saves(self):
         start = "date,description,amount,id\n2024-02-28,Desk,-123,x\n"
         for bad in ["2024-02-30,Coffee,-1,y", "2024-02-29,Coffee,1.234,y",
-                    "2024-02-29,Other,1,x", "2024-02-29,Coffee,-2,", "2024-02-29,,1,y",
+                    "2024-02-29,Other,1,x", "2024-02-29,Coffee,-2,", "2024-02-29,,-1,y", "2024-02-29,,1,x",
+                    "2024-02-29,,1.234,y", "2024-02-29,,1,",
                     "2024-02-29,A,0,y", '2024-02-29,"unfinished,1,y', "2024-02-29,Too,few"]:
             with self.subTest(bad=bad):
                 self.upload(start + bad, status=400)
