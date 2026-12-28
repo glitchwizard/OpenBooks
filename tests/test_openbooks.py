@@ -270,6 +270,55 @@ class BankReviewTests(LocalServer):
         self.assertCountEqual([r["income_description"] for r in history if r["source"] == source],
                               ["", "", None, None, None, None])
 
+    def test_income_and_card_names_survive_repeat_restore_and_undo(self):
+        chart = {"csv": "code,name,type,parent,active\ncard1,Studio card,card,,yes"}
+        plan = self.api("POST", chart, path="/api/books/preview")
+        self.api("POST", dict(chart, token=plan["token"]), path="/api/books/chart")
+        header = "date,description,amount,id,bank_text\n"
+        checking = header + "2024-02-29,Deposit,18.75,d,Raw 54\n2024-02-28,Pay card,-32,c,Raw 55"
+        card = header + "2024-02-28,Received,32,r,Raw 56"
+        self.upload(checking)
+        self.upload(card, "card1")
+        deposit, payment, receipt = self.lines()
+        for bad in (None, 0, "  ", "a\x00b", "x" * 101):
+            self.decide(deposit["id"], "income", account="Interest", payee=bad, status=400)
+            self.decide(payment["id"], "transfer", receipt["id"], payee=bad, status=400)
+        self.decide(deposit["id"], "income", account="Interest", description="Rental", payee="Delta Stage")
+        self.decide(receipt["id"], "transfer", payment["id"], payee="Example Card")
+        self.restore_bank_copy()
+        self.assertEqual(self.upload(checking)["skipped"], 2)
+        self.assertEqual(self.upload(card, "card1")["skipped"], 1)
+        saved, outgoing, incoming = self.lines()
+        self.assertEqual(outgoing["decision_id"], incoming["decision_id"])
+        self.assertEqual([(r["payee"], r["memo"], r["bank_text"]) for r in self.lines()],
+                         [("Delta Stage", "Deposit", "Raw 54"), ("Example Card", "Pay card", "Raw 55"),
+                          ("Example Card", "Received", "Raw 56")])
+        self.assertEqual(saved["income_description"], "Rental")
+        path = "/api/books?start=2024-02-01&end=2024-02-29"
+        entries = self.api("GET", path=path)["entries"]
+        self.assertCountEqual([r["recorded_name"] for r in entries], ["Delta Stage"] * 2 + ["Example Card"] * 4)
+        self.assertCountEqual([(r["account"], r["cents"]) for r in entries],
+                              [("Checking", 1875), ("Interest", -1875), ("Checking", -3200), ("card1", 3200),
+                               ("Transfers in transit", 3200), ("Transfers in transit", -3200)])
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            for table in ("expenses", "invoices", "payments", "deposit_links"):
+                self.assertIsNone(db.execute("SELECT 1 FROM " + table).fetchone())
+        self.undo(incoming["decision_id"])
+        self.assertTrue(all(r["decision_id"] is None for r in self.lines()[1:]))
+        self.decide(payment["id"], "transfer", receipt["id"])
+        self.assertEqual([r["payee"] for r in self.lines()], ["Delta Stage", "", ""])
+        self.assertFalse(any(r["recorded_name"] == "Example Card" for r in self.api("GET", path=path)["entries"]))
+
+    def test_transfer_between_banks_cannot_take_a_card_name(self):
+        header = "date,description,amount,id\n"
+        self.upload(header + "2024-02-28,Move,-32,a")
+        self.upload(header + "2024-02-28,Receive,32,b", "Savings")
+        self.assertFalse(self.options(1)["transfer"][0]["card_repayment"])
+        self.decide(1, "transfer", 2, payee="Example Card", status=400)
+        self.assertTrue(all(r["decision_id"] is None for r in self.lines()))
+        self.decide(1, "transfer", 2)
+        self.assertTrue(all(not r["payee"] for r in self.lines()))
+
     def test_blank_credit_needs_stable_id_and_keeps_bank_text_after_restore(self):
         self.upload("date,description,amount\n2024-02-29,,18.75", status=400)
         data = "date,description,amount,id,bank_text\n2024-02-29,,18.75,c1,Raw credit"
@@ -282,6 +331,7 @@ class BankReviewTests(LocalServer):
         self.restore_bank_copy()
         self.assertEqual(self.upload(data)["skipped"], 1)
         saved, = self.lines()
+        self.assertEqual(saved["payee"], "")
         self.assertEqual((saved["memo"], saved["bank_text"], saved["kind"]), ("", "Raw credit", "income"))
         entries = self.api("GET", path="/api/books?start=2024-02-01&end=2024-02-29")["entries"]
         self.assertEqual(sorted((e["account"], e["cents"]) for e in entries), [("Checking", 1875), ("Interest", -1875)])

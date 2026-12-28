@@ -66,6 +66,8 @@ def initialize(db):
         db.execute("ALTER TABLE bank_decisions ADD COLUMN refund_payee TEXT NOT NULL DEFAULT ''")
     if "income_description" not in columns:
         db.execute("ALTER TABLE bank_decisions ADD COLUMN income_description TEXT NOT NULL DEFAULT ''")
+    if "recorded_name" not in columns:
+        db.execute("ALTER TABLE bank_decisions ADD COLUMN recorded_name TEXT NOT NULL DEFAULT ''")
     db.execute("CREATE INDEX IF NOT EXISTS bank_amount ON bank_lines(posted_on, cents)")
     db.execute("CREATE INDEX IF NOT EXISTS bank_review ON bank_lines(decision_id)")
 
@@ -150,7 +152,8 @@ def queue(db):
         SELECT l.id, l.account, l.posted_on, l.memo, l.bank_text, l.source_key, l.cents, l.decision_id,
                CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
                d.target, d.income_description, dep.id AS deposit_id, dep.payment_id, p.invoice_id, p.invoice_numbers,
-               CASE WHEN d.kind='refund' THEN d.refund_payee ELSE e.payee END AS payee,
+               CASE WHEN d.kind='refund' THEN d.refund_payee
+                    WHEN d.kind IN ('income','transfer') THEN d.recorded_name ELSE e.payee END AS payee,
                e.category, other.account AS paired_account,
                coalesce(c.statement_id, oc.statement_id) AS locked
         FROM bank_lines l
@@ -216,6 +219,12 @@ def candidates(db, key, near=False):
         AND NOT EXISTS (SELECT 1 FROM deposit_links WHERE line_id = bank_lines.id) ORDER BY id
     """, (*values, line["account"]))
     result = {"match": with_items(db, expenses), "transfer": [dict(row) for row in transfers]}
+    if result["transfer"]:
+        # A repayment moves money out of a bank account and onto a card.
+        kinds = dict(db.execute("SELECT code, kind FROM chart"))
+        for other in result["transfer"]:
+            pair = (kinds[line["account"]], kinds[other["account"]])
+            other["card_repayment"] = pair == (("bank", "card") if line["cents"] < 0 else ("card", "bank"))
     for group, field in (("match", "paid_on"), ("transfer", "posted_on")):
         result[group].sort(key=lambda r: r[field] != day)
     carry = [r for r in opening.available(db) if r["account"] == line["account"] and r["cents"] == line["cents"]]
@@ -236,6 +245,7 @@ def decide(db, fields):
     ids = [line["id"]]
     expense_id = target_code = None
     income_description = ""
+    recorded_name = ""
     near = fields.get("near") is True
     if kind == "carry":
         target_code = fields.get("ref")
@@ -248,6 +258,7 @@ def decide(db, fields):
     elif kind in ("income", "refund") and line["cents"] > 0:
         if kind == "income":
             chart.check(db, line["account"], "bank")
+            recorded_name = validated_payee(fields.get("payee", ""))
             income_description = fields.get("description", "")
             if (not isinstance(income_description, str) or "\x00" in income_description
                     or len(income_description) > TRANSACTION_DESCRIPTION_LIMIT):
@@ -255,7 +266,9 @@ def decide(db, fields):
         target_code = chart.check(db, fields.get("account"), "income" if kind == "income" else "expense")
     elif kind in ("match", "transfer", "payment"):
         target = identifier(fields.get("target"))
-        if not any(item["id"] == target for item in candidates(db, line["id"], near).get(kind, [])):
+        options = candidates(db, line["id"], near).get(kind, [])
+        chosen = next((item for item in options if item["id"] == target), None)
+        if chosen is None:
             raise ValueError("That match is unavailable. Refresh and check the date, amount and account.")
         if kind == "payment":
             db.execute("UPDATE arrivals SET blocked='Previously reviewed' WHERE line=?", (line["id"],))
@@ -264,6 +277,10 @@ def decide(db, fields):
         if kind == "match":
             expense_id = target
         else:
+            if chosen["card_repayment"]:
+                recorded_name = validated_payee(fields.get("payee", ""))
+            elif fields.get("payee"):
+                raise ValueError("Only a card repayment can have a recorded transfer name.")
             ids.append(target)
     elif kind == "create" and line["cents"] < 0:
         matches = candidates(db, line["id"], near)["match"]
@@ -277,8 +294,9 @@ def decide(db, fields):
         raise ValueError("Choose an available review action.")
     refund_payee = validated_payee(fields.get("payee", "")) if kind == "refund" else ""
     decision = db.execute("""
-        INSERT INTO bank_decisions(kind, expense_id, target, refund_payee, income_description) VALUES (?,?,?,?,?)
-    """, (kind, expense_id, target_code, refund_payee, income_description))
+        INSERT INTO bank_decisions(kind, expense_id, target, refund_payee, income_description, recorded_name)
+        VALUES (?,?,?,?,?,?)
+    """, (kind, expense_id, target_code, refund_payee, income_description, recorded_name))
     db.executemany("UPDATE bank_lines SET decision_id = ? WHERE id = ?",
                    [(decision.lastrowid, key) for key in ids])
 

@@ -132,7 +132,8 @@
   function entryLabel(r) {
     const memo = r.memo || (r.source.startsWith("Expense ") ? "Unknown payee" : "");
     const label = memo ? r.source + " · " + memo : r.source;
-    return r.income_description ? label + " · Income line · " + r.income_description : label;
+    return [label, r.recorded_name && "Recorded name · " + r.recorded_name,
+      r.income_description && "Income line · " + r.income_description].filter(Boolean).join(" · ");
   }
 
   function journal() {
@@ -233,10 +234,10 @@
       ["Trial balance", "Account", "Type", "Opening", "Debits", "Credits", "Ending"],
       ...activity.map(r => [r.code, data.labels[r.code], r.kind, r.opening / 100, r.debit / 100, r.credit / 100, r.ending / 100]),
       ["Journal", "Date", "Source", "Memo", "Account", "Debit", "Credit",
-        "Expense description", "Bank description", "Original bank text", "Income line description"],
+        "Expense description", "Bank description", "Original bank text", "Income line description", "Recorded name"],
       ...data.entries.map(r => [r.id, r.day, r.source, r.memo, r.account,
         Math.max(r.cents, 0) / 100, Math.max(-r.cents, 0) / 100,
-        r.description || "", r.bank_description || "", r.bank_text || "", r.income_description || ""])
+        r.description || "", r.bank_description || "", r.bank_text || "", r.income_description || "", r.recorded_name || ""])
     ]));
     const position = r => accountDetail(r, r.ending * (["bank", "asset"].includes(r.kind) ? 1 : -1), r.kind);
     const compare = area("account,balance\nChecking,860.00\ncard1,-60.00\nOwner equity,-800.00", 3);
