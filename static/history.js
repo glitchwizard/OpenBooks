@@ -209,15 +209,97 @@
       ["Section", "Total cents"], ...Object.entries(report.totals),
       ["Customer", "Net receivable cents"], ...Object.entries(report.balances),
       ["Invoice or payment", "Customer", "Due or received", "Aging", "Cents"], ...report.aging.map(r => [r.id, r.customer, r.due || "", r.group, r.cents])];
+    downloadCSV(rows, "OpenBooks-history.csv");
+  }
+
+  function downloadCSV(rows, filename) {
     const csv = rows.map(r => r.map(v => {
       const prefix = typeof v === "string" && /^\s*[=+@-]/.test(v) ? "'" : "";
       return '"' + prefix + String(v).replaceAll('"', '""') + '"';
     }).join(",")).join("\r\n");
     const link = element("a");
-    link.download = "OpenBooks-history.csv";
+    link.download = filename;
     link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  function duration(minutes) {
+    return Math.floor(minutes / 60) + ":" + String(minutes % 60).padStart(2, "0");
+  }
+
+  function timesheetNote(item) {
+    const missing = item.gap ? "Missing " + (item.gap.includes("–") ? "rows " : "row ") + item.gap : "";
+    return [missing, item.minutes == null ? "Missing duration" : ""].filter(Boolean).join(" · ");
+  }
+
+  function exportTimesheet(sheet) {
+    const rows = [["Report", "Source row", "Reference", "Date", "Customer", "Description",
+      "Minutes", "Running minutes", "Check"]];
+    for (const item of sheet.items) {
+      rows.push([sheet.report, item.row, item.id, item.date, item.customer, item.description,
+        item.minutes ?? "", item.running ?? "", timesheetNote(item)]);
+    }
+    rows.push([sheet.report, "", "", "", "", "Report total", sheet.total_minutes ?? "", "",
+      sheet.total_minutes == null ? "Incomplete" : ""]);
+    downloadCSV(rows, "OpenBooks-timesheet.csv");
+  }
+
+  function timesheetPages(sheet) {
+    const pages = block("sheet-pages");
+    const size = 100;
+    const show = offset => {
+      const items = sheet.items.slice(offset, offset + size);
+      const range = "Entries " + (offset + 1) + "–" + (offset + items.length) + " of " + sheet.items.length;
+      const body = items.map(item => {
+        const ref = button(item.row, () => open(item.id), "plain");
+        ref.setAttribute("aria-label", "Open source row " + item.row);
+        const note = timesheetNote(item);
+        return el("tr", "", el("td", "", ref),
+          el("td", "", strong(item.date), small([item.customer, item.description].filter(Boolean).join(" · ")),
+            note ? element("small", note, "error") : null),
+          element("td", item.minutes == null ? "Unknown" : duration(item.minutes)),
+          element("td", item.running == null ? "—" : duration(item.running)));
+      });
+      const table = el("table", "", el("thead", "", el("tr", "",
+        ["Row", "Activity", "Duration", "Running total"].map(x => element("th", x)))), el("tbody", "", body));
+      table.setAttribute("aria-label", sheet.report + " in original row order");
+      const status = small(range);
+      status.setAttribute("role", "status");
+      pages.replaceChildren(row(status, offset ? button("Previous", () => show(offset - size)) : null,
+        offset + size < sheet.items.length ? button("Next", () => show(offset + size)) : null), table);
+    };
+    show(0);
+    return pages;
+  }
+
+  function timesheets() {
+    const picker = el("select", "", new Option("Choose a report", ""),
+      data.timesheets.map(name => new Option(name, name)));
+    const result = block("sheet-result");
+    let version = 0;
+    picker.onchange = async () => {
+      const current = ++version;
+      const name = picker.value;
+      result.replaceChildren();
+      if (!name) return;
+      result.append(panel(small("Loading report…")));
+      try {
+        const sheet = await request("/api/history?timesheet=" + encodeURIComponent(name));
+        if (version !== current) return;
+        const incomplete = sheet.total_minutes == null;
+        const total = caption(incomplete ? "Incomplete report" : "Report total · " + duration(sheet.total_minutes),
+          incomplete ? "Running totals stop at the first missing row or duration." : "Hours and minutes · All imported rows");
+        result.replaceChildren(row(total, button("Export timesheet", () => exportTimesheet(sheet))),
+          timesheetPages(sheet));
+      } catch (err) {
+        if (version === current) result.replaceChildren(panel(element("p", err.message, "error")));
+      }
+    };
+    const box = detail("Timesheet report", panel(label("Source report", picker),
+      small("Includes all dates in one imported report. Record filters do not apply. Select a row number to inspect the original.")), result);
+    box.className = "card timesheet";
+    return box;
   }
 
   function report(r) {
@@ -277,7 +359,10 @@
       const move = delta => { criteria.offset += delta; return load(); };
       page.replaceChildren(importer());
       if (data.source) {
-        if (!bills) page.append(filters(), report(data.report));
+        if (!bills) {
+          page.append(filters(), report(data.report));
+          if (data.timesheets.length) page.append(timesheets());
+        }
         page.append(card((bills ? "For review · " : "Source records · ") + data.total,
           items.length ? items : panel(bills ? "No pending bills in this history. Import a package containing bill records."
             : "No records matched. Check dates and source coverage."),

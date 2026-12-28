@@ -288,6 +288,56 @@ class HistoryTests(HistoryCase):
         self.assertEqual(self.post([dict(first, report="Other")])["counts"], {"new": 1})
         self.assertEqual(self.post([dict(first, minutes=45)])["items"][0]["fields"], ["minutes"])
 
+    def test_timesheet_report_orders_the_whole_source_and_isolates_other_reports(self):
+        base = dict(type="timesheet", report="Drawing", date=DAY, description="Studio work")
+        rows = [dict(base, row=i, minutes=35 if i <= 2 else 5) for i in range(1, 103)]
+        rows[9].update(id="timesheet:original", date="2024-01-01", customer_label="Studio")
+        rows.append(dict(base, report="Drawing 2", row=1, minutes=60))
+        self.save(rows[::-1])
+        self.assertEqual(self.get("?q=unrelated")["timesheets"], ["Drawing", "Drawing 2"])
+        self.assertEqual(self.get("?timesheet=Drawing+2")["total_minutes"], 60)
+        before = self.get("?timesheet=Drawing")
+        self.assertEqual(before["total_minutes"], 570)
+        items = before["items"]
+        self.assertEqual([r["row"] for r in items], [str(i) for i in range(1, 103)])
+        self.assertEqual([r["running"] for r in items], [35] + list(range(70, 571, 5)))
+        self.assertEqual([r["minutes"] for r in items], [35, 35] + [5] * 100)
+        self.assertEqual((items[9]["id"], items[9]["customer"]), ("timesheet:original", "Studio"))
+        self.assertFalse(any(r["gap"] for r in items))
+        self.restore()
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": 103})
+        self.assertEqual(self.get("?timesheet=Drawing"), before)
+        self.assertEqual(self.get("?type=time")["total"], 0)
+        self.assertEqual(self.get("?type=invoice")["total"], 0)
+        self.assertEqual(self.get()["report"], history.reports({}, "1000-01-01", DAY))
+        self.api("GET", path="/api/history?timesheet=Draw", status=400)
+
+    def test_timesheet_totals_stop_at_unknown_duration_or_missing_position(self):
+        base = dict(type="timesheet", report="Week", date=DAY)
+        self.save([dict(base, row=1, minutes=0), dict(base, row=2), dict(base, row=5, minutes=15)])
+        report = self.get("?timesheet=Week")
+        self.assertIsNone(report["total_minutes"])
+        self.assertEqual([r["running"] for r in report["items"]], [0, None, None])
+        self.assertEqual([r["minutes"] for r in report["items"]], [0, None, 15])
+        self.assertEqual(report["items"][2]["gap"], "3–4")
+        self.save([dict(base, row=2, minutes=1440), dict(base, row=3, minutes=5)], changed=True)
+        partial = self.get("?timesheet=Week")
+        self.assertEqual([r["running"] for r in partial["items"]], [0, 1440, 1445, None])
+        self.assertEqual(partial["items"][-1]["gap"], "4")
+        self.assertIsNone(partial["total_minutes"])
+        self.save([dict(base, row=4, minutes=10)])
+        self.restore()
+        self.assertEqual(self.get("?timesheet=Week")["total_minutes"], 1470)
+
+    def test_timesheet_leading_gap_keeps_large_source_positions_exact(self):
+        self.save([dict(type="timesheet", report="Later", row=2**63 - 1, date=DAY, minutes=15)])
+        report = self.get("?timesheet=Later")
+        item, = report["items"]
+        self.assertEqual(item["row"], "9223372036854775807")
+        self.assertEqual(item["gap"], "1–9223372036854775806")
+        self.assertIsNone(item["running"])
+        self.assertIsNone(report["total_minutes"])
+
     def test_timesheet_charge_requires_a_documented_reference(self):
         party = dict(id="customer:c", name="Studio")
         charge = dict(id="time:t", date=DAY, customer=party["id"], description="Drawing",

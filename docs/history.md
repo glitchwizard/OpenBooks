@@ -141,6 +141,14 @@ Keep a fixed report reference and the original row numbers even if the report is
 
 The two rows above remain separate on reimport. Filter History by `timesheet` to inspect them. Neither creates a customer or any billable work. Leave a missing customer or charge unresolved. When an independent source establishes a link, supply the original `charge` such as `time:42` and a `charge_evidence` reference to that source. Check the evidence yourself. OpenBooks validates the date, any known customer and minutes, and one use of that charge per report. Matching descriptions alone cannot identify a charge.
 
+### Check a timesheet report
+
+Open **History → Timesheet report** and choose a **Source report**. This view uses every imported row in that report, in numeric source order. It ignores the search filters and shows durations and running totals in hours and minutes. Select a row number to inspect its original fields. **Export timesheet** downloads all pages of the selected report with durations and totals in whole minutes. The cash export stays separate.
+
+A missing position, including a first row numbered above 1, or an unknown duration stops the running total. Later durations remain visible. The report shows **Incomplete report** and the export leaves the affected totals blank. A recorded zero counts as zero. Compare the last row number to the original report. An omitted final page can leave no gap in the imported sequence.
+
+### Preserve time charges
+
 Use the original time ID, even when the date and description repeat. Enter `0` only for an explicit zero. Omit unavailable values or use `null`. For example, `{"id":"time:42","customer":"customer:7","date":"2024-01-31","status":"open","cents":0}` preserves a zero total with unknown minutes and rate. Open, incomplete or zero-value time stays in History for review. Verify the details independently before accepting a corrected revision with the same ID.
 
 History flags two unusual originals for review. A `Transfer` can have exactly two explicit zero amounts on distinct accounts. A `Credit Card Credit` can debit and credit the same card for equal nonzero amounts. Inspect both lines in the entry. The trial balance retains the card's gross activity, with no net change. Neither record creates a transaction or a bank match. Leave missing amounts unresolved instead of supplying zeros.

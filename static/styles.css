@@ -345,14 +345,14 @@ footer { justify-content: flex-end; gap: 12px; margin-top: 6px; }
   #legend li:not(.no-data)::before { width: 7px; height: 7px; }
   .split { gap: 5%; }
   h2 { font-size: 16px; }
-  table, tbody { display: block; }
-  thead { position: absolute; clip-path: inset(50%); height: 1px; overflow: hidden; }
-  tbody tr { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; border-top: 1px solid var(--line); padding: 15px 16px; }
-  tbody tr td:nth-child(n) { display: block; width: auto; border: 0; padding: 0; }
-  td:nth-child(2) { font-size: 12px; align-self: center; }
-  td:nth-child(3) { grid-column: 2; grid-row: 2; text-align: right; max-width: 140px; }
-  td:nth-child(4) { grid-column: 1/-1; font-size: 12px; }
-  td:last-child { grid-column: 2; grid-row: 1; }
+  .transactions table, .transactions tbody { display: block; }
+  .transactions thead { position: absolute; clip-path: inset(50%); height: 1px; overflow: hidden; }
+  .transactions tbody tr { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; border-top: 1px solid var(--line); padding: 15px 16px; }
+  .transactions tbody tr td:nth-child(n) { display: block; width: auto; border: 0; padding: 0; }
+  .transactions td:nth-child(2) { font-size: 12px; align-self: center; }
+  .transactions td:nth-child(3) { grid-column: 2; grid-row: 2; text-align: right; max-width: 140px; }
+  .transactions td:nth-child(4) { grid-column: 1/-1; font-size: 12px; }
+  .transactions td:last-child { grid-column: 2; grid-row: 1; }
   .chip { font-size: 11px; padding: 3px 7px; }
   form { padding: 20px; gap: 15px; }
   input, form select { font-size: 16px; }

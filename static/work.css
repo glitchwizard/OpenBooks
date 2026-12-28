@@ -122,3 +122,29 @@ footer { flex-wrap: wrap; }
   .receipt-review.with-original { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 26px; }
   .receipt-original { position: sticky; top: 0; }
 }
+
+.timesheet select {
+  display: block; width: 100%; height: 44px; padding: 0 10px; margin: 8px 0;
+  border: 1px solid #cfd9dc; border-radius: 8px; background: white; font-size: 16px;
+}
+.timesheet .item { padding-block: 12px; padding-left: 25px; }
+.sheet-pages { border-radius: 0 0 16px 16px; overflow: hidden; }
+.sheet-pages th:nth-child(2) { width: auto; }
+.timesheet .error { color: #a62a36; }
+.sheet-pages th, .sheet-pages td {
+  text-align: left; padding: 12px 10px; border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.sheet-pages th { background: #f4f8f7; color: #465e5c; font-size: 13px; }
+.sheet-pages :is(th, td):first-child { width: 12%; text-align: center; }
+.sheet-pages :is(th, td):nth-last-child(-n+2) { width: 19%; text-align: right; }
+.sheet-pages :is(th, td):last-child { padding-right: 25px; }
+.sheet-pages button.plain { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .timesheet .item { padding-inline: 14px; }
+  .sheet-pages th, .sheet-pages td { padding: 10px 4px; font-size: 12px; }
+  .sheet-pages :is(th, td):first-child { width: 48px; padding-inline: 1px; }
+  .sheet-pages button.plain { font-size: 12px; padding-inline: 2px; }
+  .sheet-pages :is(th, td):nth-last-child(-n+2) { width: 22%; }
+  .sheet-pages :is(th, td):last-child { padding-right: 7px; }
+}
