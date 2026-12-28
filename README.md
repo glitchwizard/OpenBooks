@@ -111,6 +111,7 @@ OpenBooks is an early, single-user bookkeeping app for small businesses. The goa
 | Trace local changes | Activity begins when tracking is installed. Manual identifies an action in this single-user app. It cannot identify the person at the keyboard. |
 | Reconcile a statement | Verify the dates, row count and gross totals independently. Only the latest statement in each account can be reopened. Its earlier report stays available. |
 | Keep several items in one category | In **Add expense**, enter the purchase total and choose **Add items**. Give each item a description and a positive amount. The amounts must add up to the total. The spending report shows each item, including repeats, under one payment. Match the full purchase once in Bank review and once in Receipts. |
+| Record a purchase refund | In **Bank review**, select **Record a refund**, choose the original expense category and enter the payee if known. Reports shows the payee, description and original bank text separately. Earlier refunds keep a blank payee. |
 | Compare months and trace spending by category | Expenses shows gross purchases. Reports subtracts recorded refunds. Neither counts transfers or customer payments. |
 | [Invoice time and record full or partial payments](docs/walkthrough.md#3-bill-two-hours-once) | You can split one payment across open invoices for the same customer. Match its full deposit once. |
 | Bring forward open invoices and view aging | Enter prior payments and due dates separately. Review missing due dates and disputes. |

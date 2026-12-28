@@ -10,7 +10,8 @@ const dateLabel = day => new Date(day + "T12:00:00").toLocaleDateString("en-US",
 const amountLabel = cents => (cents > 0 ? "+" : "") + money(cents);
 
 function suggestion(row) {
-  if (row.target) return ({ carry: "Opening item", income: "Income", refund: "Refund", owner: "Owner" })[row.kind]
+  if (row.kind === "refund") return "Refund · " + payeeLabel(row) + " · " + accounts.labels[row.target];
+  if (row.target) return ({ carry: "Opening item", income: "Income", owner: "Owner" })[row.kind]
     + " · " + (row.kind === "carry" ? row.target : accounts.labels[row.target]);
   if (row.kind === "payment") return row.invoice_numbers.includes(",")
     ? "Payment #" + row.payment_id + " · Invoices " + row.invoice_numbers : "Invoice #" + row.invoice_id + " · Deposit";
@@ -136,8 +137,8 @@ function choice(kind, id, title, hint) {
     $("#destination").hidden = $("#posting").disabled = !destinations;
     if (destinations) $("#posting").replaceChildren(new Option("Choose account…", ""),
       ...destinations.map(code => new Option(accounts.labels[code], code)));
-    $("#create-fields").hidden = kind !== "create";
-    $("#payee").disabled = $("#category").disabled = kind !== "create";
+    $("#create-fields").hidden = $("#payee").disabled = kind !== "create" && kind !== "refund";
+    $("#category-field").hidden = $("#category").disabled = kind !== "create";
     $("#apply").textContent = { match: "Match expense", transfer: "Link transfer", create: "Create expense",
       payment: "Match deposit", carry: "Clear item", owner: "Confirm equity", income: "Record income", refund: "Record refund" }[kind];
     $("#apply").disabled = false;
@@ -289,8 +290,8 @@ $("#review-form").onsubmit = event => {
   const option = $("#choices input:checked");
   if (!option) return;
   const body = { id: active.id, kind: option.value, near: active.near };
-  if (option.value === "create") {
-    body.payee = $("#payee").value;
+  if (body.kind === "create" || body.kind === "refund") body.payee = $("#payee").value;
+  if (body.kind === "create") {
     body.category = $("#category").value;
     body.reviewed_matches = active.reviewedMatches;
   } else if (body.kind === "carry") body.ref = option.dataset.id;

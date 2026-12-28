@@ -82,13 +82,18 @@ def with_items(db, rows):
     return purchases
 
 
+def validated_payee(value):
+    # An explicit empty string preserves an unknown name. Never infer it from a memo.
+    if (not isinstance(value, str) or "\x00" in value
+            or (value != "" and not 1 <= len(value.strip()) <= 100)):
+        raise ValueError("Enter a payee of up to 100 characters.")
+    return value.strip()
+
+
 def record(db, fields):
     paid_on = fields.get("paid_on")
     validate_date(paid_on)
-    payee = fields.get("payee")
-    # An explicit empty string preserves an unknown name. Never infer it from a memo.
-    if not isinstance(payee, str) or (payee != "" and not 1 <= len(payee.strip()) <= 100):
-        raise ValueError("Enter a payee of up to 100 characters.")
+    payee = validated_payee(fields.get("payee"))
     description = fields.get("description", "")
     if not isinstance(description, str) or "\x00" in description or len(description) > TRANSACTION_DESCRIPTION_LIMIT:
         raise ValueError(f"Use up to {TRANSACTION_DESCRIPTION_LIMIT} characters for the description.")
@@ -102,7 +107,7 @@ def record(db, fields):
                        coalesce((SELECT max(id) FROM retired_expense_ids), 0)),
                ?, ?, ?, ?, ?
         """,
-        (paid_on, payee.strip(), category, description.strip(), cents),
+        (paid_on, payee, category, description.strip(), cents),
     )
     key = cursor.lastrowid
     if lines:

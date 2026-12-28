@@ -142,8 +142,8 @@ def spending(db, start, end):
         WHERE e.paid_on BETWEEN ? AND ? ORDER BY e.paid_on DESC, e.id DESC
     """, (start, end)))
     rows.extend(dict(r) for r in db.execute("""
-        SELECT b.id, b.account, b.posted_on AS paid_on, b.memo AS payee, d.target AS category,
-               'Refund' AS description, -b.cents AS cents FROM bank_lines b
+        SELECT b.id, b.account, b.posted_on AS paid_on, d.refund_payee AS payee, d.target AS category,
+               b.memo AS description, b.bank_text, -b.cents AS cents FROM bank_lines b
         JOIN bank_decisions d ON d.id=b.decision_id WHERE d.kind='refund' AND b.posted_on BETWEEN ? AND ?
     """, (start, end)))
     rows.sort(key=lambda r: r["paid_on"], reverse=True)
