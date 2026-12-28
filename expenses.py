@@ -3,7 +3,7 @@
 import re
 from datetime import date
 
-from fields import selection
+from fields import TRANSACTION_DESCRIPTION_LIMIT, selection
 
 CATEGORIES = (
     "Advertising", "Equipment", "Insurance", "Meals", "Office supplies",
@@ -59,8 +59,9 @@ def purchase_items(fields, total):
         if not isinstance(item, dict) or item.keys() != {"description", "amount"}:
             raise ValueError("Each item needs just a description and an amount.")
         description = item["description"]
-        if not isinstance(description, str) or not description.strip() or len(description) > 200:
-            raise ValueError("Enter an item description of up to 200 characters.")
+        if (not isinstance(description, str) or not description.strip() or "\x00" in description
+                or len(description) > TRANSACTION_DESCRIPTION_LIMIT):
+            raise ValueError(f"Enter an item description of up to {TRANSACTION_DESCRIPTION_LIMIT} characters.")
         lines.append((description, amount_in_cents(item["amount"])))
     if sum(cents for _, cents in lines) != total:
         raise ValueError("Item amounts must add up to the purchase amount.")
@@ -89,8 +90,8 @@ def record(db, fields):
     if not isinstance(payee, str) or (payee != "" and not 1 <= len(payee.strip()) <= 100):
         raise ValueError("Enter a payee of up to 100 characters.")
     description = fields.get("description", "")
-    if not isinstance(description, str) or len(description) > 200:
-        raise ValueError("Use up to 200 characters for the description.")
+    if not isinstance(description, str) or "\x00" in description or len(description) > TRANSACTION_DESCRIPTION_LIMIT:
+        raise ValueError(f"Use up to {TRANSACTION_DESCRIPTION_LIMIT} characters for the description.")
     category = valid_category(fields.get("category"), db)
     cents = amount_in_cents(fields.get("amount"))
     lines = purchase_items(fields, cents)

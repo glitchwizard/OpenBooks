@@ -46,7 +46,7 @@ class ExpenseTests(unittest.TestCase):
     def test_invalid_fields(self):
         for change in [
             {"payee": "   "}, {"payee": "a" * 101}, {"category": "unknown"},
-            {"description": "x" * 201}, {"description": None},
+            {"description": "x" * 2001}, {"description": None},
             {"paid_on": "2023-02-29"}, {"paid_on": "2024-2-20"}, {"paid_on": "2024-01-01T14:00"},
         ]:
             with self.subTest(change=change), self.assertRaises(ValueError):

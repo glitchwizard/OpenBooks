@@ -83,10 +83,59 @@ class DocumentTests(LocalServer):
         for items in (None, [], "bad", [None], [item, dict(item, amount="17.01")],
                       [item, dict(item, amount="17", category="Rent")],
                       [dict(item, description=" ", amount="28")], [dict(item, amount="0")],
-                      [dict(item, amount="28.001")], [dict(item, description="x" * 201, amount="28")]):
+                      [dict(item, amount="28.001")], [dict(item, description="x" * 2001, amount="28")]):
             self.api("POST", expense(amount="28", paid_on=DAY, items=items), status=400)
         self.assertFalse(self.get("expenses?month=2024-01")["totals"])
         self.assertFalse(self.get("activity?entity=expense_items")["events"])
+
+    def test_long_descriptions_survive_review_matching_export_and_restore(self):
+        prefix = "Workshop " * 28
+        river, hill = prefix + "River", prefix + "Hill"
+        csv = (f"date,description,amount,bank_text\n{DAY},{river},-28,Original A\n"
+               f"{DAY},{hill},-28,Original B")
+        self.post("rules/save", account="Checking", memo=river, category="Meals")
+        self.assertEqual(self.post("bank/import", account="Checking", csv=csv)["added"], 2)
+        self.assertEqual(self.post("bank/import", account="Checking", csv=csv)["skipped"], 2)
+        lines = {r["memo"]: r for r in self.get("bank")["lines"]}
+        self.assertEqual(lines[river]["suggested"], "Meals")
+        self.assertIsNone(lines[hill]["suggested"])
+        self.api("POST", expense(amount="28", paid_on=DAY, description=river + " invoice"), status=201)
+        candidate, = self.get("bank?id=" + str(lines[river]["id"]))["match"]
+        self.assertEqual(candidate["description"], river + " invoice")
+        self.post("bank/decide", id=lines[river]["id"], kind="match", target=candidate["id"])
+        self.post("bank/decide", id=lines[hill]["id"], kind="create", category="Meals", payee="")
+        self.restore_receipts()
+        self.assertEqual({(r["memo"], r["bank_text"]) for r in self.get("bank")["lines"]},
+                         {(river, "Original A"), (hill, "Original B")})
+        report = self.get("reports?start=2024-01-01&end=2024-01-31")
+        self.assertEqual(report["total"], 5600)
+        self.assertEqual([r["description"] for r in report["expenses"]], [hill, river + " invoice"])
+        entries = self.get("books?start=2024-01-01&end=2024-01-31")["entries"]
+        active = [(r["description"], r["bank_description"], r["bank_text"]) for r in entries if r["description"]]
+        self.assertCountEqual(active, [(hill, hill, "Original B"), (river + " invoice", river, "Original A")] * 2)
+        # The initial unassigned purchase and its reversal have two postings each.
+        inactive = [r for r in entries if not r["description"]]
+        self.assertEqual(len(inactive), 4)
+        self.assertTrue(all(r["bank_text"] is None and r["bank_description"] is None for r in inactive))
+
+    def test_description_limit_rejects_entire_import_without_truncation(self):
+        limit = "é" * 2000
+        over = limit + "x"
+        csv = f"date,description,amount,bank_text\n{DAY},{limit},-28,{'b' * 500}"
+        rejected = self.post("bank/import", 400, account="Checking", csv=csv + f"\n{DAY},{over},-28,")
+        self.assertIn("2000 characters on line 3", rejected["error"])
+        self.assertFalse(self.get("bank")["lines"])
+        self.assertIn("500 characters", self.post("bank/import", 400, account="Checking", csv=csv + "b")["error"])
+        self.post("rules/preview", account="Checking", direction="out", description=limit)
+        self.post("rules/preview", 400, account="Checking", direction="out", description=over)
+        self.post("bank/import", account="Checking", csv=csv)
+        self.assertEqual(self.get("bank")["lines"][0]["memo"], limit)
+        invalid = self.api("POST", expense(description=over), status=400)
+        self.assertIn("2000 characters", invalid["error"])
+        self.api("POST", expense(description=limit, paid_on=DAY, items=[dict(description=limit, amount="12.50")]),
+                 status=201)
+        saved, = self.get("expenses?month=2024-01")["expenses"]
+        self.assertEqual((saved["description"], saved["items"][0]["description"]), (limit, limit))
 
     def test_unknown_payees_remain_distinct_after_link_and_restore(self):
         for invalid in (None, "   ", "x" * 101, False):

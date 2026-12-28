@@ -359,7 +359,7 @@
   function ruleForm(old = {}) {
     editor(old.id ? "Edit rule" : "New rule", [
       field("Account", choices("account", data.accounts, old.account)),
-      field("Exact bank description", input("memo", old.memo, { maxLength: 200 })),
+      field("Exact bank description", input("memo", old.memo)),
       field("Suggested category", choices("category", data.categories, old.category)),
       note("Only outgoing transactions in this account qualify. Capitalization and spaces at the ends are ignored.")
     ], "Save rule", fields => ["save", { ...fields, id: old.id }, "Rule saved"]);
@@ -398,7 +398,7 @@
     const run = h("button", { className: "secondary" }, "Test without posting");
     form.append(field("Account", choices("sampleAccount", data.accounts, data.accounts[0])),
       field("Direction", choices("sampleDirection", ["in", "out"], "in")),
-      field("Description", input("description", "", { maxLength: 200 })),
+      field("Description", input("description")),
       field("Bank text (optional)", input("bank_text", "", { required: false, maxLength: 500 })), run);
     let version = 0;
     form.oninput = () => { version++; result.replaceChildren(); };

@@ -231,8 +231,11 @@
       [end, f.assets / 100, f.liabilities / 100, f.equity / 100, f.prior / 100, f.earnings / 100],
       ["Trial balance", "Account", "Type", "Opening", "Debits", "Credits", "Ending"],
       ...activity.map(r => [r.code, data.labels[r.code], r.kind, r.opening / 100, r.debit / 100, r.credit / 100, r.ending / 100]),
-      ["Journal", "Date", "Source", "Memo", "Account", "Debit", "Credit"],
-      ...data.entries.map(r => [r.id, r.day, r.source, r.memo, r.account, Math.max(r.cents, 0) / 100, Math.max(-r.cents, 0) / 100])
+      ["Journal", "Date", "Source", "Memo", "Account", "Debit", "Credit",
+        "Expense description", "Bank description", "Original bank text"],
+      ...data.entries.map(r => [r.id, r.day, r.source, r.memo, r.account,
+        Math.max(r.cents, 0) / 100, Math.max(-r.cents, 0) / 100,
+        r.description || "", r.bank_description || "", r.bank_text || ""])
     ]));
     const position = r => accountDetail(r, r.ending * (["bank", "asset"].includes(r.kind) ? 1 : -1), r.kind);
     const compare = area("account,balance\nChecking,860.00\ncard1,-60.00\nOwner equity,-800.00", 3);

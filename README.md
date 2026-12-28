@@ -75,6 +75,8 @@ date,description,amount,id
 2026-05-02,"Paper, ink and pens",-19.95,example-2
 ```
 
+- Expense descriptions, item descriptions and bank transaction descriptions accept up to 2,000 characters each. Longer descriptions produce an error. Original bank text has a separate 500-character limit.
+- In **Books → Financials → Export reports**, the journal includes separate columns for the expense description, bank description and original bank text on current entries. Reversed entries retain their posted memo without later matching details.
 - Use the column names above. The `id` and `bank_text` columns are optional. Keep original bank text distinct from the displayed description. Dates use `YYYY-MM-DD`. Money out is negative and money in is positive. Use plain dollar amounts with at most two decimal places. Files must be UTF-8, up to 1,000 transactions and 256 KB.
 - Use a stable, unique bank transaction ID when available. OpenBooks skips known IDs for the same account. Conflicting details or a malformed row stop the entire import.
 - Without IDs, reimporting the same batch in a different order still adds nothing. Different batches can overlap. OpenBooks keeps repeated rows for review because two identical purchases can be real. Check flagged rows before creating expenses.

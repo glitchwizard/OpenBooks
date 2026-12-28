@@ -8,7 +8,7 @@ import json
 from expenses import amount_in_cents, check_reviewed_matches, record, valid_category, validate_date, with_items
 import chart
 import receipt_reader
-from fields import identifier, required_text
+from fields import TRANSACTION_DESCRIPTION_LIMIT, identifier, required_text
 
 MAX_BYTES = 5 * 1024 * 1024
 FORMATS = {b"%PDF-": "pdf", b"\xff\xd8\xff": "jpg", b"\x89PNG\r\n\x1a\n": "png"}
@@ -231,7 +231,7 @@ def rule_list(db):
 
 def save_rule(db, fields):
     account = chart.check(db, fields.get("account"), "bank", "card")
-    memo = required_text(fields, "memo", 200)
+    memo = required_text(fields, "memo", TRANSACTION_DESCRIPTION_LIMIT)
     category = valid_category(fields.get("category"), db)
     if "id" in fields:
         remove_rule(db, fields)

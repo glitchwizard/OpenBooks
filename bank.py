@@ -13,7 +13,7 @@ import billing
 from expenses import amount_in_cents, check_reviewed_matches, record, validate_date, with_items
 import chart
 import opening
-from fields import identifier
+from fields import TRANSACTION_DESCRIPTION_LIMIT, identifier
 
 MAX_FILE = 256 * 1024
 MAX_ROWS = 1000
@@ -88,8 +88,8 @@ def parse_csv(content):
                 if not ref or len(ref) > 120 or ref in seen:
                     raise ValueError(f"Use a unique, nonempty id up to 120 characters on line {reader.line_num}.")
                 seen.add(ref)
-            if not 1 <= len(row["description"]) <= 200:
-                raise ValueError(f"Enter a description up to 200 characters on line {reader.line_num}.")
+            if not 1 <= len(row["description"]) <= TRANSACTION_DESCRIPTION_LIMIT:
+                raise ValueError(f"Enter a description up to {TRANSACTION_DESCRIPTION_LIMIT} characters on line {reader.line_num}.")
             amount = row["amount"]
             try:
                 validate_date(row["date"])

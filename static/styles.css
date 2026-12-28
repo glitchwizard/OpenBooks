@@ -12,7 +12,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body, h1, h2, h3, ul, p { margin: 0; }
-button, select, input { color: inherit; font: inherit; }
+button, select, input, textarea { color: inherit; font: inherit; }
 button, select { cursor: pointer; }
 button {
   background: transparent;
@@ -256,7 +256,7 @@ form { padding: 24px 28px 28px; display: grid; gap: 18px; }
 .form-heading h2 { font-size: 23px; letter-spacing: -.7px; }
 .form-heading .icon { margin-right: -7px; }
 label { display: block; font-weight: 550; font-size: 14px; min-width: 0; }
-input, form select {
+#entry textarea, input, form select {
   display: block;
   width: 100%;
   background: white;
@@ -269,7 +269,8 @@ input, form select {
   padding: 0 11px;
   min-width: 0;
 }
-input::placeholder, .optional, select:invalid { color: #748187; font-weight: 400; }
+#entry textarea { height: auto; resize: vertical; padding-block: 10px; line-height: 1.4; }
+input::placeholder, #entry textarea::placeholder, .optional, select:invalid { color: #748187; font-weight: 400; }
 .optional { font-size: 13px; }
 .currency { display: block; position: relative; }
 .currency span { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: #58686f; }
@@ -372,7 +373,7 @@ footer { justify-content: flex-end; gap: 12px; margin-top: 6px; }
   .transactions td:last-child { grid-column: 2; grid-row: 1; }
   .chip { font-size: 11px; padding: 3px 7px; }
   form { padding: 20px; gap: 15px; }
-  input, form select { font-size: 16px; }
+  #entry textarea, input, form select { font-size: 16px; }
   .pair { grid-template-columns: 1fr 1.33fr; gap: 10px; }
 }
 @media (max-width: 389px) {

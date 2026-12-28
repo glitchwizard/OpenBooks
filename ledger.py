@@ -145,7 +145,19 @@ def history(db, start, end):
     if start > end:
         raise ValueError("Use a start date on or before the end date.")
     return [dict(r) for r in db.execute("""
-        SELECT j.*,p.account,p.cents FROM journal j JOIN postings p ON p.entry=j.id
+        -- Attach current source text only to active entries. A later match must
+        -- never relabel a reversed journal entry or change a posted memo.
+        WITH originals(source, description, bank_description, bank_text) AS (
+            SELECT 'Expense ' || e.id, e.description, b.memo, b.bank_text
+            FROM expenses e LEFT JOIN bank_decisions d ON d.expense_id=e.id
+            LEFT JOIN bank_lines b ON b.decision_id=d.id
+            UNION ALL
+            SELECT 'Bank ' || id, NULL, memo, bank_text FROM bank_lines
+        )
+        SELECT j.*,p.account,p.cents,o.description,o.bank_description,o.bank_text
+        FROM journal j JOIN postings p ON p.entry=j.id
+        LEFT JOIN current_events c ON c.entry=j.id
+        LEFT JOIN originals o ON o.source=c.source
         WHERE j.day BETWEEN ? AND ? ORDER BY j.day DESC,j.id DESC,p.cents DESC
     """, (start, end))]
 

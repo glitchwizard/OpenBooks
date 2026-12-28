@@ -160,6 +160,7 @@ async function showReview(row, near = false) {
   errorText($("#review-form"), "");
   const summary = element("div", row.memo);
   summary.append(element("small", row.account + " · " + dateLabel(row.posted_on)));
+  if (row.bank_text) summary.append(element("small", "Bank text · " + row.bank_text));
   $("#summary").replaceChildren(summary, element("strong", amountLabel(row.cents)));
   $("#choices").replaceChildren();
   $("#warning").hidden = $("#create-fields").hidden = $("#apply").disabled = true;
