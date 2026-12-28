@@ -129,6 +129,15 @@ def reopen(db, fields):
     db.execute("DELETE FROM statements WHERE id=?", (key,))
 
 
+def spending_total(db, start, end):
+    """Read the working total for History without loading payees or item details."""
+    return db.execute("""
+        SELECT coalesce((SELECT sum(cents) FROM expenses WHERE paid_on BETWEEN :start AND :end), 0)
+             - coalesce((SELECT sum(b.cents) FROM bank_lines b JOIN bank_decisions d ON d.id=b.decision_id
+                         WHERE d.kind='refund' AND b.posted_on BETWEEN :start AND :end), 0)
+    """, {"start": start, "end": end}).fetchone()[0]
+
+
 def spending(db, start, end):
     validate_date(start)
     validate_date(end)
