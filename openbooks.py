@@ -152,7 +152,7 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path.removeprefix("/api")
         query = {key: values[0] for key, values in parse_qs(url.query).items()}
         if self.command == "POST" and path == "/rules/preview":
-            fields = self.read_fields()
+            fields = self.read_fields(128 * 1024)
             with closing(sqlite3.connect(self.server.db_path)) as db:
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA query_only=ON")

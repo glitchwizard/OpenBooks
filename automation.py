@@ -5,7 +5,7 @@ from collections import Counter
 
 import activity
 import chart
-from fields import identifier, required_text
+from fields import TRANSACTION_DESCRIPTION_LIMIT, identifier, required_text
 
 
 def initialize(db):
@@ -221,7 +221,8 @@ def preview(db, fields):
     if direction not in ("in", "out"):
         raise ValueError("Select money in or money out.")
     line = dict(account=account, cents=1 if direction == "in" else -1,
-                memo=required_text(fields, "description", 200), bank_text=fields.get("bank_text", ""))
+                memo=required_text(fields, "description", TRANSACTION_DESCRIPTION_LIMIT),
+                bank_text=fields.get("bank_text", ""))
     if not isinstance(line["bank_text"], str) or len(line["bank_text"]) > 500:
         raise ValueError("Use up to 500 characters of original bank text.")
     line["bank_text"] = line["bank_text"].strip()

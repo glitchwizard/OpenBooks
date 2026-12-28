@@ -2,6 +2,7 @@
 
 ACCOUNTS = ("Checking", "Savings")
 TIME_DESCRIPTION_LIMIT = 200
+TRANSACTION_DESCRIPTION_LIMIT = 2000
 
 
 def identifier(value):

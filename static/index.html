@@ -114,12 +114,12 @@
         <select name="category" required><option value="" disabled selected>Select a category</option></select>
       </label>
       <label>Description <span class="optional">(optional)</span>
-        <input name="description" maxlength="200" placeholder="What was this for?">
+        <textarea name="description" rows="2" placeholder="What was this for? Up to 2,000 characters."></textarea>
       </label>
       <section aria-label="Purchase items">
         <template id="item-template">
           <div class="purchase-item">
-            <label>Item description<input maxlength="200" required></label>
+            <label>Item description<input required></label>
             <label>Amount ($)<input inputmode="decimal" placeholder="0.00" required></label>
             <button type="button">Remove</button>
           </div>
