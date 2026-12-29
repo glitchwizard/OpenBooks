@@ -286,7 +286,9 @@ If a purchase already has a document, **Review** shows **Add to** with the expen
 
 If the two documents cover separate purchases, choose the correct expense or **Create a new expense**. An equal amount alone cannot identify a purchase. **Unlink** returns only the selected document to review. The other links, expense and funding stay in place.
 
-In **Receipts → Linked**, each receipt shows **Matched existing expense** or **Created expense from receipt**. Earlier links without a recorded action show **Link origin unknown**. **Unlink** returns the receipt to review and keeps the expense. If you match it again, the label describes the new link. Activity retains the earlier recorded change.
+For a return already recorded with **Record a refund** in Bank review, use the existing card credit. In **Receipts → Review**, look for **Card refund** for the same amount. Use **Search nearby dates** if the credit posted up to seven days earlier or later. A purchase for the same amount can appear alongside it. Check the direction, card, payee, dates and any documents already linked before choosing **Link refund**. Each document keeps its own date and original. Linking leaves the credit, balance and spending unchanged. Use **Unlink** on each document before undoing the refund.
+
+In **Receipts → Linked**, a refund shows **Linked card refund**. A purchase shows **Matched existing expense** or **Created expense from receipt**. Earlier links without a recorded action show **Link origin unknown**. **Unlink** returns the receipt to review and keeps the expense. If you match it again, the label describes the new link. Activity retains the earlier recorded change.
 
 Start with **Receipts → Add receipt**. Attach a PDF, JPEG or PNG up to 5 MB or enter the details you have. Leave uncertain values blank. For a pending receipt already in **History**, open its record and choose **Copy for receipt review**. This copies the available document and proposed fields once. Changes in Receipts leave the source version intact.
 
@@ -296,7 +298,7 @@ For example, a stationery receipt shows a $30 subtotal, a $32 total and two diff
 
 For a **multi-page PDF**, the fields stay blank until you choose suggestions or type. Use **Next** and **Previous** to review each page. Choose **Use** beside each detail that belongs to the purchase. The field shows its source page until you type a correction or save. To remove a selection, return to that page and choose **Undo**. If your browser doesn't follow the selected page in the preview, open the downloaded original alongside the form.
 
-For example, take the vendor and January 12 date from page 1 and the $32 total from page 2 only if both pages describe the same purchase. If page 2 shows a different purchase, leave its fields alone. One receipt can link to one expense. Saving keeps the entire original PDF. OpenBooks discards the page suggestions after review.
+For example, take the vendor and January 12 date from page 1 and the $32 total from page 2 only if both pages describe the same purchase. If page 2 shows a different purchase, leave its fields alone. One receipt can link to one purchase or card refund. Saving keeps the entire original PDF. OpenBooks discards the page suggestions after review.
 
 The reader looks for a merchant, a US purchase date with a four-digit year and a labeled dollar total on each page. Conflicting or missing values may need manual entry. OpenBooks sends the file to local tools only and discards their text. It keeps the original in the database. If a tool is missing, the file is unreadable or the result looks wrong, enter the details yourself.
 
