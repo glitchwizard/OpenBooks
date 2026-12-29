@@ -1318,14 +1318,71 @@ class HistoryTests(HistoryCase):
         del linked["thumbnail_ref"]
         self.assertEqual(len(self.post([register])["warnings"][register["id"]]), 1)
 
+    def test_opened_attachment_previews_survive_restore_without_assigning_a_purchase(self):
+        row = dict(uploaded=DAY, file_type="PDF", name="Cafe", size="15 KB", preview_ref="cedar")
+        register = dict(id="attachment_list:cafe", date=DAY, rows=[row, dict(row, preview_ref="pine"), row])
+        cash = account("cash", "bank")
+        self.save([cash])
+        before = self.get()["report"]
+        self.save([register])
+        self.restore()
+        self.assertEqual(self.save([register])["counts"], {"unchanged": 1})
+        self.assertEqual(self.get()["report"], before)
+        detail = self.get("?ref=" + register["id"])
+        self.assertEqual(detail["related"], [])
+        self.assertEqual(detail["versions"][0]["record"], register)
+        self.assertIn("unverified", detail["warnings"][0])
+        self.assertEqual(self.get("?type=attachment_list&q=cedar")["total"], 1)
+        for entity in ("attachment", "receipt", "entry"):
+            self.assertEqual(self.get("?type=" + entity)["total"], 0)
+        for change in ("replace", "omit", "swap"):
+            other = deepcopy(register)
+            a, b, _ = other["rows"]
+            if change == "replace":
+                b["preview_ref"] = "cedar"
+            elif change == "omit":
+                del b["preview_ref"]
+            else:
+                a["preview_ref"], b["preview_ref"] = b["preview_ref"], a["preview_ref"]
+            check = self.post([cash, other], "compare")
+            self.assertEqual(check["counts"], {"unchanged": 1, "changed": 1})
+            item = next(item for item in check["items"] if item["id"] == register["id"])
+            self.assertEqual(item["fields"], ["rows"])
+            self.assertFalse(check["differences"])
+
+    def test_opened_preview_and_thumbnail_are_checked_separately(self):
+        register = self.attachment_references()
+        linked = register["rows"][1]
+        linked["preview_ref"] = "oak"
+        original = deepcopy(register)
+        self.assertEqual(len(self.save([register])["warnings"][register["id"]]), 1)
+        del linked["transaction"]["document_refs"]
+        self.assertEqual(len(self.post([register])["warnings"][register["id"]]), 1)
+        for docs, missing in [([], {"thumbnail", "preview"}), (["Oak", "leaf"], {"preview"}),
+                              (["oak"], {"thumbnail"}), (["oak", "leaf"], set())]:
+            linked["transaction"]["document_refs"] = docs
+            warnings = self.post([register])["warnings"][register["id"]]
+            for field in ("thumbnail", "preview"):
+                message = f"Attachment row 2. The {field} reference differs from the observed documents."
+                self.assertEqual(message in warnings, field in missing)
+        del linked["thumbnail_ref"]
+        linked["transaction"]["document_refs"] = ["leaf"]
+        self.save([register], changed=True)
+        self.restore()
+        detail = self.get("?ref=" + register["id"])
+        self.assertIn("preview reference differs", " ".join(detail["warnings"]))
+        self.assertEqual([v["record"] for v in detail["versions"]], [register, original])
+        self.assertEqual(detail["related"], ["entry:elm"])
+
     def test_attachment_reference_fields_reject_urls_and_unrelated_data(self):
         register = self.attachment_references()
         for value in ("", " a", "https://example.org/download?key=abc", "abc?key=abc", "a/b",
                       "a#b", "attachment:elm", "a" * 181, 5, None, {}, []):
             with self.subTest(value=value):
-                wrong = deepcopy(register)
-                wrong["rows"][0]["thumbnail_ref"] = value
-                self.assertFalse(self.post([wrong])["ready"])
+                for field in ("thumbnail_ref", "preview_ref"):
+                    wrong = deepcopy(register)
+                    wrong["rows"][0][field] = value
+                    self.assertFalse(self.post([wrong])["ready"])
                 wrong = deepcopy(register)
                 wrong["rows"][1]["transaction"]["document_refs"] = [value]
                 self.assertFalse(self.post([wrong])["ready"])

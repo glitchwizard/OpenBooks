@@ -172,6 +172,7 @@
           small([r.uploaded, r.file_type, r.size].join(" · ")),
           small(r.link_label ? "Displayed link · " + r.link_label : "No link label shown"),
           r.thumbnail_ref ? small("Thumbnail reference · " + r.thumbnail_ref) : null,
+          r.preview_ref ? small("Preview reference · " + r.preview_ref) : null,
           ...transactionDocuments(r), observedTransaction(r))));
       };
       pages.push(group);

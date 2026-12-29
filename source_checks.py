@@ -304,7 +304,7 @@ def check_attachment_list(record, link, warning):
         try:
             require(isinstance(row, dict), "Expected attachment details.")
             require(not set(row) - {"uploaded", "file_type", "size", "name", "link_label", "transaction",
-                                    "thumbnail_ref"},
+                                    "thumbnail_ref", "preview_ref"},
                     "Use only the displayed attachment details.")
             try:
                 validate_date(row.get("uploaded"))
@@ -315,11 +315,13 @@ def check_attachment_list(record, link, warning):
             for field in ("name", "link_label"):
                 if field in row:
                     required_text(row, field, 255)
-            if "thumbnail_ref" in row:
-                check_document_reference(row["thumbnail_ref"])
             documents = check_observation(row, link)
-            if "thumbnail_ref" in row and documents is not None and row["thumbnail_ref"] not in documents:
-                warning(f"Attachment row {position}. The thumbnail reference differs from the observed documents.")
+            for source in ("thumbnail", "preview"):
+                field = source + "_ref"
+                if field in row:
+                    check_document_reference(row[field])
+                    if documents is not None and row[field] not in documents:
+                        warning(f"Attachment row {position}. The {source} reference differs from the observed documents.")
         except ValueError as exc:
             raise ValueError(f"Attachment row {position}. {exc}") from exc
 
