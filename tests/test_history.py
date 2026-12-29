@@ -2031,12 +2031,95 @@ class HistoryTests(HistoryCase):
         self.assertEqual(compared["counts"], {"unchanged": 5})
         self.assertEqual(compared["warnings"], notes)
         self.assertFalse(compared["agrees"])
+        def first_receipt():
+            group, = self.get("?start=2024-02-02&end=2024-02-02")["received_payments"]
+            return [(item["id"], item["cents"]) for item in group["items"]]
+
+        self.assertEqual(first_receipt(), [("invoice:Yellow", 2700), ("payment:early", 2700)])
         rows[3]["allocations"], rows[4]["allocations"] = rows[4]["allocations"], rows[3]["allocations"]
         fixed = self.save(rows, changed=True)
         self.assertEqual(fixed["counts"], {"changed": 2, "unchanged": 3})
+        self.assertEqual(first_receipt(), [("invoice:Blue", 2700), ("payment:early", 2700)])
         self.assertFalse(self.get("?ref=invoice:Blue")["warnings"])
         self.assertFalse(self.get("?ref=invoice:Yellow")["warnings"])
         self.assertEqual(self.save(rows)["counts"], {"unchanged": 5})
+
+    def test_received_payments_select_whole_documents_by_receipt_date_even_for_advances(self):
+        rows = [dict(id="customer:a", name="Pine"),
+                invoice("A", "a", 4000, status="paid", received_order=2),
+                invoice("B", "a", 5000, status="paid", received_order=3),
+                invoice("C", "a", 3000),
+                payment("split", "a", "A", 6000, day="2024-01-20", received_order=1, allocations=[
+                    dict(invoice="invoice:A", cents=4000, applied_on=DAY),
+                    dict(invoice="invoice:B", cents=2000, applied_on=DAY)]),
+                payment("last", "a", "B", 3000, day="2024-02-05", received_order=4)]
+        self.save(rows)
+
+        def selected(start, end):
+            result = self.get(f"?start={start}&end={end}&q=unrelated&type=customer&offset=100")
+            self.assertFalse(result["items"])
+            return [(item["id"], item["cents"]) for group in result["received_payments"] for item in group["items"]]
+
+        first = [("payment:split", 6000), ("invoice:A", 4000), ("invoice:B", 5000)]
+        final = ("payment:last", 3000)
+        before = self.get()["report"]
+        for restored in (False, True):
+            if restored:
+                self.restore()
+                self.assertEqual(self.save(rows[::-1])["counts"], {"unchanged": len(rows)})
+            self.assertEqual(selected("2024-01-20", "2024-01-20"), first)
+            self.assertEqual(selected(DAY, DAY), [])  # Both applications occurred on this day.
+            self.assertEqual(selected("2024-02-05", "2024-02-05"), [first[-1], final])
+            self.assertEqual(selected("2024-01-20", "2024-02-05"), first + [final])
+            self.assertEqual(self.get()["report"], before)
+        rows[1]["received_order"], rows[2]["received_order"] = 3, 2
+        preview = self.post(rows, "compare")
+        self.assertEqual(preview["counts"], {"changed": 2, "unchanged": 4})
+        self.assertEqual([item["fields"] for item in preview["items"] if item["state"] == "changed"],
+                         [["received_order"], ["received_order"]])
+        self.assertEqual(selected("2024-01-20", "2024-01-20"), first)
+
+    def test_received_groups_use_explicit_parent_links_and_preserve_original_payment_fields(self):
+        journal = entry("in", "Bank", "Due", 1700, kind="Payment", party="customer:b",
+                        transaction_list={"Num": "004", "Memo": ""})
+        rows = [account("Bank", "bank"), account("Due", "asset"),
+                dict(id="customer:a", name="Pine"), dict(id="customer:other", name="Pine"),
+                dict(id="customer:b", name="Pine:Elm", received_parent="customer:a"),
+                invoice("A", "b", 1700, status="paid"), journal, payment("one", "b", "A", 1700, entry="entry:in"),
+                invoice("B", "other", 900, status="paid"), payment("two", "other", "B", 900)]
+        self.save(rows)
+        parent, other = self.get()["received_payments"]
+        self.assertEqual((parent["customer"], parent["items"]), ("customer:a", []))
+        child, = parent["children"]
+        self.assertEqual((child["customer"], child["name"]), ("customer:b", "Elm"))
+        self.assertEqual(child["items"][0]["number"], "A")
+        self.assertIsNone(child["items"][0]["memo"])
+        self.assertEqual(child["items"][1], dict(id="payment:one", date=DAY, kind="Payment",
+                                                number="004", memo="", cents=1700))
+        self.assertEqual(other["customer"], "customer:other")
+        self.assertEqual(self.get("?ref=customer:a")["related"], ["customer:b"])
+        self.assertFalse(self.post([dict(rows[2], received_parent="customer:b")])["ready"])
+
+    def test_received_report_rejects_ambiguous_positions_and_invalid_groups_but_reads_old_extras(self):
+        import json
+        customer = dict(id="customer:a", name="Pine")
+        sale = invoice("A", "a", 900, status="paid")
+        pay = payment("one", "a", "A", 900)
+        self.save([customer, sale, pay])
+        for value in [0, -2, True, "1", []]:
+            self.assertFalse(self.post([dict(sale, received_order=value)])["ready"])
+        for value in ["customer:a", "customer:unknown", "invoice:A", {}]:
+            self.assertFalse(self.post([dict(customer, received_parent=value)])["ready"])
+        duplicate = [dict(item, received_order=1) for item in (sale, pay)]
+        self.assertFalse(self.post(duplicate)["ready"])
+        legacy = [dict(customer, received_parent=[]), *duplicate]
+        with closing(sqlite3.connect(self.server.db_path)) as db, db:
+            for row in legacy:
+                db.execute("UPDATE source_revisions SET payload=? WHERE ref=?", (json.dumps(row), row["id"]))
+        self.restore()
+        group, = self.get()["received_payments"]
+        self.assertEqual([item["id"] for item in group["items"]], ["invoice:A", "payment:one"])
+        self.assertIn("Repeated received payments report position.", self.get("?ref=invoice:A")["warnings"])
 
     def test_payment_details_check_each_portion_on_receipt_date_with_optional_reference(self):
         early = dict(date="2024-01-15", cents=400, payment="payment:early")

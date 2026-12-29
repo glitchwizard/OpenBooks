@@ -561,6 +561,31 @@
     return group;
   }
 
+  function receivedPayments(groups) {
+    const section = detail("Invoices and received payments");
+    section.className = "received";
+    const heading = group => {
+      const subgroups = group.children?.length || 0;
+      const count = group.items.length + subgroups;
+      return row(caption(group.name, count + (count === 1 ? " row" : " rows") +
+        (subgroups ? " including subgroup headings" : "")), view(group.customer));
+    };
+    const lines = group => group.items.map(item => row(
+      caption(item.date + " · " + item.kind, item.number == null ? "Number unknown" : item.number || "No number"),
+      small(item.memo == null ? "Memo unknown" : item.memo || "No memo"), view(item.id), strong(money(item.cents))));
+    section.ontoggle = () => {
+      if (!section.open || section.childElementCount > 1) return;
+      section.append(panel(small("Payments received in these dates and their linked invoices, even outside the period. " +
+        "Each document shows its full amount once. See Payment allocations for the portions applied.")));
+      if (!groups.length) section.append(small("No saved payments received in these dates."));
+      for (const group of groups) {
+        section.append(panel(heading(group), lines(group),
+          group.children.map(child => panel(heading(child), lines(child)))));
+      }
+    };
+    return section;
+  }
+
   function depositDetail({ groups, review }) {
     if (!groups.length && !review.length) return null;
     const count = groups.reduce((n, group) => n + group.items.length, 0);
@@ -610,6 +635,7 @@
       r.boundaries.length ? detail("Retained earnings · year openings", r.boundaries.map(b =>
         row(caption(b.date, "Signed carry"), view(b.account), b.entry ? view(b.entry) : small("Calculated"),
           strong(money(b.cents))))) : null,
+      receivedPayments(data.received_payments),
       depositDetail(data.deposit_detail),
       detail("Account activity · debit positive", r.accounts.map(accountActivity)),
       detail("Customer aging · " + r.aging.length,
