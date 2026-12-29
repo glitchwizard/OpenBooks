@@ -29,6 +29,14 @@ Start a fresh demo and save this example as `shop.json` outside your checkout. A
 3. Choose **Clear**, reopen the import panel and preview the same file. Expect five unchanged rows. The expense is still $19 in History. The demo's own Expenses total never changed.
 4. In a separate copy, change the name of the vendor and keep its ID. Preview shows the change. Saving requires a second acknowledgment. Earlier versions stay available. Searching the old name still finds the purchase.
 
+## Check which side cleared
+
+In **History → Find records**, select **entry** and a bank or card account. Search once to see status counts. Enter `cleared`, `uncleared`, `reconciled` or `mixed` in **Status** to narrow the list. For example, a $12 transfer can be reconciled in Savings while Checking still shows it as uncleared. Text search includes both sides.
+
+For entries without an explicit status, History checks the original `source_lines` in posting order. Each selected line needs the unique full `Account Name`, the matching `Transaction date` in `MM/DD/YYYY`, and a two-decimal `Debit` or `Credit` with the other column empty. A zero transfer needs an explicit `0.00` on one side of the line. The `Cleared` value must be `Cleared`, `Uncleared` or `Reconciled`. Different states on the same account appear as `mixed` once per entry. Missing or ambiguous evidence stays under `other`.
+
+The account filter changes the list only. Open the original entry to inspect each line. Verify settlement against the bank statement separately.
+
 ## Cash reports from a journal
 
 Use **History → Cash reports** and choose the same dates as the independent cash report. The report includes all accounts. A provisional heading means that some links or classifications need review. Open **Review exclusions** for the source IDs. A period without warnings can still be incomplete. Verify source coverage separately.

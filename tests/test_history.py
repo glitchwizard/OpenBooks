@@ -65,6 +65,60 @@ class HistoryCase(LocalServer):
 
 
 class HistoryTests(HistoryCase):
+    def test_account_filter_keeps_the_two_sides_of_a_transfer_separate(self):
+        transfer = entry("move", "Savings", "Checking", 120000, kind="Transfer", source_lines=[
+            {"Transaction date": "01/31/2024", "Account Name": "Savings", "Debit": "1,200.00",
+             "Credit": "", "Cleared": "Reconciled"},
+            {"Transaction date": "01/31/2024", "Account Name": "Checking", "Debit": "",
+             "Credit": "1200.00", "Cleared": "Uncleared"}])
+        self.save([account("Savings", "bank"), account("Checking", "bank"), transfer])
+        original = self.get("?type=entry")
+        self.assertEqual(original["counts"], {"other": 1})
+        for restored in (False, True):
+            if restored:
+                self.restore()
+            for name, status in (("Savings", "reconciled"), ("Checking", "uncleared")):
+                query = "?type=entry&account=account:" + name
+                result = self.get(query + "&status=" + status.capitalize())
+                self.assertEqual(result["counts"], {status: 1})
+                self.assertEqual([(r["id"], r["status"]) for r in result["items"]], [("entry:move", status)])
+                self.assertEqual(self.get(query + "&status=cleared")["total"], 0)
+                self.assertEqual(result["report"], original["report"])
+            self.assertEqual(self.get("?ref=entry:move")["versions"][0]["record"], transfer)
+
+    def test_zero_transfer_needs_explicit_zero_on_one_side_of_each_selected_line(self):
+        lines = [{"Transaction date": "01/31/2024", "Account Name": name,
+                  "Debit": "0.00", "Credit": "", "Cleared": status}
+                 for name, status in [("A", "Reconciled"), ("B", "Uncleared")]]
+        zero = entry("zero", "A", "B", 0, kind="Transfer", source_lines=lines)
+        blank = dict(zero, id="entry:blank", source_lines=[dict(lines[0], Debit=""), lines[1]])
+        self.save([account("A", "bank"), account("B", "bank"), zero, blank])
+        self.assertEqual(self.get("?type=entry&account=account:A")["counts"], {"reconciled": 1, "other": 1})
+        self.assertEqual(self.get("?type=entry&account=account:B")["counts"], {"uncleared": 2})
+
+    def test_card_status_requires_consistent_source_evidence(self):
+        debit = {"Transaction date": "01/31/2024", "Account Name": "Card",
+                 "Debit": "12.00", "Credit": "", "Cleared": "Cleared"}
+        credit = dict(debit, Debit="", Credit="12.00", Cleared="Uncleared")
+
+        def pair(key, lines, **extra):
+            return entry(key, "Card", "Card", 1200, kind="Credit Card Credit", source_lines=lines, **extra)
+
+        self.save([account("Card", "card"), pair("conflict", [debit, credit]),
+                   pair("same", [debit, dict(credit, Cleared="Cleared")]),
+                   pair("explicit", [debit, credit], status="review"),
+                   pair("short", [debit]), pair("missing", [None, credit]),
+                   pair("wrong", [dict(debit, Debit="12.01"), credit]),
+                   pair("stale", [dict(debit, **{"Transaction date": "02/01/2024"}), credit]),
+                   pair("swapped", [credit, debit]), pair("unknown", [debit, dict(credit, Cleared="")]),
+                   pair("name", [debit, dict(credit, **{"Account Name": "Other"})])])
+        query = "?type=entry&account=account:Card"
+        self.assertEqual(self.get(query)["counts"], {"cleared": 1, "mixed": 1, "review": 1, "other": 7})
+        self.assertEqual([r["id"] for r in self.get(query + "&status=cleared")["items"]], ["entry:same"])
+        self.assertEqual(self.get(query + "&status=mixed")["items"][0]["id"], "entry:conflict")
+        self.save([account("second", "card", name="Card")])
+        self.assertEqual(self.get(query)["counts"], {"review": 1, "other": 9})
+
     def test_equity_spending_traces_split_without_posting_on_import_or_restore(self):
         source = entry("owner-paid", "supplies", "capital", 2500, kind="Journal Entry")
         source["postings"] = [dict(account="account:supplies", cents=700),
