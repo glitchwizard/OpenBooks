@@ -163,7 +163,7 @@ def queue(db):
                CASE WHEN d.kind='refund' THEN d.refund_payee
                     WHEN d.kind IN ('income','transfer') THEN d.recorded_name ELSE e.payee END AS payee,
                d.category_rule_id, d.rule_account, d.rule_memo, d.rule_category,
-               e.category, other.account AS paired_account,
+               d.expense_id, e.category, other.account AS paired_account,
                coalesce(c.statement_id, oc.statement_id) AS locked
         FROM bank_lines l
         LEFT JOIN deposit_links dep ON dep.line_id = l.id

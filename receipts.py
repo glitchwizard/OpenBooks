@@ -228,6 +228,10 @@ def listing(db):
                r.revision, r.source_ref, r.link_origin, r.refund_id, e.description,
                coalesce(e.payee, rd.refund_payee) AS payee, coalesce(e.category, rd.target) AS category,
                e.paid_on AS expense_date, e.cents AS expense_cents, rb.posted_on AS refund_date,
+               CASE WHEN b.id IS NOT NULL THEN json_object(
+                   'id', b.id, 'kind', d.kind, 'posted_on', b.posted_on,
+                   'cents', b.cents, 'memo', b.memo, 'bank_text', b.bank_text
+               ) END AS bank_entry,
                coalesce(b.account, f.account, rb.account) AS account, s.payload AS original
         FROM receipts r LEFT JOIN expenses e ON r.expense_id = e.id
         LEFT JOIN bank_decisions rd ON rd.id=r.refund_id
@@ -248,6 +252,8 @@ def listing(db):
     for item in refund_choices(db):
         refunds.setdefault((item["paid_on"], item["cents"]), []).append(item)
     for row in rows:
+        if row["bank_entry"] is not None:
+            row["bank_entry"] = json.loads(row["bank_entry"])
         original = row.pop("original")
         if original:
             # Only expose text labels from the version copied, never infer local codes.

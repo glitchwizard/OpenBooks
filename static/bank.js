@@ -13,6 +13,10 @@ function bankDescription(row) {
   return row.memo || "No description";
 }
 
+function purchaseReference(row) {
+  return row.expense_id ? "Bank #" + row.id + " · Expense #" + row.expense_id : "";
+}
+
 function suggestion(row) {
   if (row.kind === "refund") return "Refund · " + payeeLabel(row) + " · " + accounts.labels[row.target];
   if (row.target) return ({ carry: "Opening item", income: "Income", owner: "Owner" })[row.kind]
@@ -56,6 +60,8 @@ function render() {
     const title = element("div");
     title.append(element("strong", bankDescription(row)), element("small", dateLabel(row.posted_on)));
     if (row.bank_text) title.append(element("small", row.bank_text));
+    const reference = purchaseReference(row);
+    if (reference) title.append(element("small", reference));
     if (row.payee && (row.kind === "income" || row.kind === "transfer")) {
       title.append(element("small", "Recorded name · " + row.payee));
     }
@@ -73,7 +79,8 @@ function render() {
     else if (row.matches || row.transfers || row.suggested) detail.classList.add(row.transfers ? "transfer" : "match");
     const amount = element("strong", amountLabel(row.cents), "amount" + (row.cents > 0 ? " credit" : ""));
     const button = element("button", reviewed ? "Undo" : "Review", "secondary");
-    button.setAttribute("aria-label", button.textContent + " " + bankDescription(row) + " on " + row.posted_on + " in " + row.account);
+    const action = button.textContent + " " + bankDescription(row) + " on " + row.posted_on + " in " + row.account;
+    button.setAttribute("aria-label", reference ? action + " · " + reference : action);
     button.onclick = () => reviewed ? showUndo(row) : showReview(row);
     if (row.locked) {
       button.textContent = "Cleared";
@@ -251,7 +258,9 @@ function showUndo(row) {
     match: "The original expense stays in your records. The bank entry will return to review.",
     create: "This removes the expense created from this bank entry, including any category change. The bank entry will return to review.",
   };
-  $("#undo-text").textContent = bankDescription(row) + " · " + row.account + " · " + amountLabel(row.cents) + ". " + (explanation[row.kind] || "Reverse this decision and return the row to review.");
+  const details = [bankDescription(row), row.account, amountLabel(row.cents), purchaseReference(row)];
+  $("#undo-text").textContent = details.filter(Boolean).join(" · ") + ". " +
+    (explanation[row.kind] || "Reverse this decision and return the row to review.");
   $("#confirm-undo").textContent = row.kind === "create" ? "Remove expense" : "Undo review";
   $("#undo").showModal();
 }
