@@ -929,7 +929,7 @@ class HistoryTests(HistoryCase):
         self.assertEqual([w["cents"] for w in self.api("GET", path="/api/invoices")["unbilled"]], [6000])
         self.assertFalse(self.post([dict(rows[4], invoice="invoice:A", status="billed")])["ready"])
 
-    def test_invoice_collection_deposit_and_activity_chain(self):
+    def collection_history(self):
         rows = [account("cash", "bank"), account("work", "income"), account("clearing", "asset"),
                 dict(id="customer:a", name="Studio"),
                 invoice("A", "a", 4000, status="deposited", delivery="unknown", terms="Net 8"),
@@ -941,6 +941,45 @@ class HistoryTests(HistoryCase):
                      entry="entry:settle", cents=4000),
                 dict(id="activity:1", links=["deposit:d"], date="2024-02-01", time="2024-02-01T11:30:00Z",
                      actor="System", action="recorded deposit", changes={"status": "cleared"})]
+        return rows
+
+    def test_payment_history_compares_positions_against_independent_count(self):
+        rows = self.collection_history()
+        receipt = next(row for row in rows if row["id"] == "payment:p")
+        receipt["audit_event_count"] = 3
+        event = dict(actor="Example", action="Edited", date=DAY, time=DAY + "T12:00:00Z")
+        rows.append(dict(event, id="activity:other", links=["payment:p"]))
+        events = [dict(event, id="activity:" + k, source_order=i, audit_payment="payment:p")
+                  for i, k in enumerate(("z", "m", "a"), 1)]
+        rows.extend(events[:2])
+        note = "Payment history expects 3 events and has 2. Check all original pages."
+        self.assertEqual(self.save(rows)["warnings"], {"payment:p": [note]})
+        self.assertFalse(self.post(rows, "compare")["agrees"])
+        self.restore()
+        self.assertEqual(self.get("?ref=payment:p")["warnings"], [note])
+        self.assertIn("payment:p", self.get("?ref=activity:z")["related"])
+
+        for position in (2, 4, None):
+            last = dict(events[-1], source_order=position)
+            if position is None:
+                del last["source_order"]
+            self.assertIn("positions", self.post([last])["warnings"]["payment:p"][0])
+        for count in (-1, True, "3", 1.5):
+            plan = self.post([dict(receipt, audit_event_count=count)])
+            self.assertIn("whole number", plan["warnings"]["payment:p"][0])
+        for count in (2, None):
+            self.assertFalse(self.post([dict(receipt, audit_event_count=count)])["warnings"])
+        self.assertIn("payment:p", self.post([dict(receipt, audit_event_count=0)])["warnings"])
+        for patch in (dict(audit_payment="invoice:A"), dict(audit_payment="payment:missing"),
+                      dict(links=["payment:other"]), dict(status="unavailable")):
+            self.assertFalse(self.post([dict(events[-1], **patch)])["ready"])
+        self.assertFalse(self.save(events[2:])["warnings"])
+        complete = rows + events[2:]
+        self.assertEqual(self.save(complete)["counts"], {"unchanged": len(complete)})
+        self.assertTrue(self.post(complete, "compare")["agrees"])
+
+    def test_invoice_collection_deposit_and_activity_chain(self):
+        rows = self.collection_history()
         self.save(rows)
         self.assertTrue(self.post(rows, "compare")["agrees"])
         self.assertIn("payment:p", self.get("?ref=invoice:A")["related"])

@@ -1,6 +1,6 @@
 """Validation for the non-posting history library. Identities are never inferred from labels."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 
 from expenses import validate_date
@@ -411,7 +411,7 @@ def references(row, warning, *, incoming=True):
     elif entity == "activity" and row.get("status") == "unavailable" and "action" not in row:
         validate_date(row.get("start"))
         require(row["start"] <= row["date"], "Check missing activity dates.")
-        require(not any(k in row for k in ("actor", "time", "changes", "sent_invoice")),
+        require(not any(k in row for k in ("actor", "time", "changes", "sent_invoice", "audit_payment")),
                 "An unavailable period is separate from an event.")
         if "reason" in row:
             required_text(row, "reason", 500)
@@ -432,6 +432,10 @@ def references(row, warning, *, incoming=True):
             sent = link(row["sent_invoice"], "invoice")
             require(row.get("status") != "unavailable" and all(k == sent or kind(k) != "invoice" for k in refs),
                     "Identify one invoice for a recorded send.")
+        if "audit_payment" in row:
+            payment = link(row["audit_payment"], "payment")
+            require(row.get("status") != "unavailable" and all(k == payment or kind(k) != "payment" for k in refs),
+                    "Identify one payment for an audit event.")
         if not refs:
             warning("Event references unknown.")
     return sorted(refs)
@@ -448,11 +452,24 @@ def check_activity_count(activity, field, actual, label, linked_label, warnings)
                         "Check the original invoice activity.")
 
 
+def check_payment_history(expected, positions, warnings):
+    """Only compare positions within one independently counted source history."""
+    if expected is None:
+        return
+    if type(expected) is not int or expected < 0:
+        warnings.append("Check the payment history count. Use a nonnegative whole number.")
+    elif len(positions) != expected:
+        warnings.append(f"Payment history expects {expected} events and has {len(positions)}. Check all original pages.")
+    elif any(type(p) is not int or not 1 <= p <= expected for p in positions) or len(set(positions)) != expected:
+        warnings.append(f"Check payment history positions. Include each source row from 1 to {expected} once.")
+
+
 def check_links(records, refs, chart, problems, warnings):
     used, mapped, effective, cleared, settled = {}, {}, {}, {}, {}
     positions, charges = {}, {}
     paid, deposited, payments = Counter(), Counter(), Counter()
     invoice_payments, invoice_sends = Counter(), Counter()
+    payment_positions = defaultdict(list)
     for key, row in records.items():
         if key in problems:
             continue
@@ -534,8 +551,11 @@ def check_links(records, refs, chart, problems, warnings):
                                     f'({delta:+d} cents difference). Review both originals.')
                             warnings[key].append(note)
                             warnings[item["time"]].append(note)
-            elif entity == "activity" and "sent_invoice" in row:
-                invoice_sends[row["sent_invoice"]] += 1
+            elif entity == "activity":
+                if "sent_invoice" in row:
+                    invoice_sends[row["sent_invoice"]] += 1
+                if "audit_payment" in row:
+                    payment_positions[row["audit_payment"]].append(row.get("source_order"))
             elif entity == "payment":
                 for p in row["allocations"]:
                     invoice = records[p["invoice"]]
@@ -580,6 +600,8 @@ def check_links(records, refs, chart, problems, warnings):
             continue
         if kind(key) == "time" and "invoice" in row and key not in used:
             problems[key] = "Unlinked · missing billed invoice line."
+        if kind(key) == "payment" and "audit_event_count" in row:
+            check_payment_history(row["audit_event_count"], payment_positions[key], warnings[key])
         if kind(key) == "invoice":
             activity = row.get("invoice_activity")
             check_activity_count(activity, "payment_events", invoice_payments[key], "payment", "payments", warnings[key])
