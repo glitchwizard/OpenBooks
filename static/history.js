@@ -84,6 +84,31 @@
           [line.type, line.reference, line.payee].filter(Boolean).join(" · ")), strong(money(line.cents))))));
   }
 
+  function observedTransaction(r) {
+    return r.transaction ? row(small("Observed " + r.transaction.date + " · " + money(r.transaction.cents)),
+      view(r.transaction.entry)) : null;
+  }
+
+  function reviewedReceipts(visits) {
+    const count = visits.reduce((total, visit) => total + visit.rows.length, 0);
+    return panel(small("Page visits · " + visits.length + " · Row appearances · " + count),
+      ...visits.map((visit, index) => {
+        const group = detail("Visit " + (index + 1) + " · " + visit.first + "–" + visit.last +
+          " of " + visit.total + " · " + visit.rows.length + " visible");
+        group.ontoggle = () => {
+          if (!group.open || group.childElementCount > 1) return;
+          if (!visit.rows.length) group.append(small("No rows visible on this visit."));
+          visit.rows.forEach((r, i) => group.append(block("source-line",
+            strong((visit.first + i) + " · " + r.date + " · " + money(r.cents)),
+            r.description ? small(r.description) : null,
+            r.amount_text ? small("Displayed amount · " + r.amount_text) : null,
+            small(r.link_label ? "Displayed link · " + r.link_label : "No link label shown"),
+            observedTransaction(r))));
+        };
+        return group;
+      }));
+  }
+
   function attachmentList(list) {
     const unnamed = list.filter(r => !r.name).length;
     const unlinked = list.filter(r => !r.link_label).length;
@@ -98,8 +123,7 @@
           strong((start + i + 1) + " · " + (r.name || "Name unavailable")),
           small([r.uploaded, r.file_type, r.size].join(" · ")),
           small(r.link_label ? "Displayed link · " + r.link_label : "No link label shown"),
-          r.transaction ? row(small("Observed " + r.transaction.date + " · " + money(r.transaction.cents)),
-            view(r.transaction.entry)) : null)));
+          observedTransaction(r))));
       };
       pages.push(group);
     }
@@ -140,9 +164,14 @@
       const file = record.sha256 ? Object.assign(element("a", "Download " + record.filename), {
         href: "/api/history/file?version=" + version, download: ""
       }) : null;
-      const values = key.startsWith("attachment_list:")
-        ? [small("Captured " + record.date), attachmentList(record.rows)]
-        : fields(record, checked_detail, account_section);
+      let values;
+      if (key.startsWith("attachment_list:")) {
+        values = [small("Captured " + record.date), attachmentList(record.rows)];
+      } else if (key.startsWith("reviewed_receipts:")) {
+        values = [small("Captured " + record.date), reviewedReceipts(record.visits)];
+      } else {
+        values = fields(record, checked_detail, account_section);
+      }
       const part = detail((index ? "Earlier" : "Current") + " · saved " + recorded + " UTC", file,
         ...values, detail("Original fields and checksums", pretty(record)));
       part.open = index === 0;
