@@ -453,6 +453,90 @@ class HistoryTests(HistoryCase):
             for table in ("journal", "statements", "cleared", "bank_lines"):
                 self.assertIsNone(db.execute("SELECT 1 FROM " + table).fetchone())
 
+    def change_example(self):
+        fields = dict(date=DAY, type="Expense", reference="", payee="Elm")
+        line = dict(fields, group="cleared_out", cents=-2500)
+        deletion = dict(fields, change="Deleted", original=2500, current=0, amount_change=2500)
+        move = dict(deletion, change="Moved", current=2500, payee="Oak")
+        report = dict(opening=10000, cleared_out=-5000, cleared_in=0, register=5000,
+                      cleared_counts={"cleared_out": 2, "cleared_in": 0},
+                      lines=[line, dict(line, payee="Oak")], change_lines=[deletion, move])
+        return dict(id="reconciliation:report", date=DAY, account="account:b", reconciled_on=DAY,
+                    closing=5000, changes=5000, detail=report)
+
+    def test_reused_cleared_line_warns_across_actions_and_survives_restore(self):
+        self.save([account("b", "bank")])
+        original = self.get()["report"]
+        row = self.change_example()
+        self.assertEqual(len(self.post([row])["warnings"][row["id"]]), 1)
+        row["detail"]["change_lines"][1]["payee"] = "Elm"
+        other = dict(self.change_example(), id="reconciliation:other")
+        info = self.save([row, other])
+        warnings = info["warnings"][row["id"]]
+        self.assertIn("only 1 cleared", " ".join(warnings[1:]))
+        self.assertIn("1, 2", " ".join(warnings[1:]))
+        self.assertEqual(len(info["warnings"][other["id"]]), 1)
+        self.restore()
+        self.assertEqual(self.save([other, row])["counts"], {"unchanged": 2})
+        self.assertEqual(self.get()["report"], original)
+        saved = self.get("?ref=" + row["id"])
+        self.assertEqual(saved["versions"][0]["record"], row)
+        self.assertEqual(saved["warnings"], warnings)
+        checked = self.post([account("b", "bank"), row, other], "compare")
+        self.assertEqual(checked["warnings"][row["id"]], warnings)
+        self.assertFalse(checked["differences"])
+
+    def test_identical_cleared_lines_leave_individual_matches_open(self):
+        row = self.change_example()
+        row["detail"]["lines"][1]["payee"] = "Elm"
+        changes = row["detail"]["change_lines"]
+        changes[1] = changes[0].copy()
+        info = self.save([account("b", "card"), row])
+        warnings = info["warnings"][row["id"]]
+        self.assertIn("multiple cleared", " ".join(warnings[1:]))
+        self.assertNotIn("only", " ".join(warnings[1:]))
+        self.assertEqual(self.get("?ref=" + row["id"])["related"], ["account:b"])
+        changes.pop()
+        row["changes"] = 2500
+        self.assertIn("multiple cleared", " ".join(self.post([row])["warnings"][row["id"]]))
+
+    def test_change_comparison_uses_original_fields_and_only_cleared_rows(self):
+        self.save([account("b", "bank")])
+        for patch in (dict(date="2024-01-30"), dict(type="Transfer"), dict(payee=""),
+                      dict(reference="Elm", payee=""), dict(original=2400), dict(amount_change=-2500)):
+            with self.subTest(patch=patch):
+                row = self.change_example()
+                first, second = row["detail"]["change_lines"]
+                first.update(patch)
+                row["changes"] = first["amount_change"] + second["amount_change"]
+                info = self.post([row])
+                self.assertTrue(info["ready"])
+                self.assertIn("no cleared", " ".join(info["warnings"][row["id"]]))
+        row = self.change_example()
+        detail = row["detail"]
+        first = detail["lines"][0]
+        detail["lines"].append(dict(first, group="outstanding"))
+        detail.update(outstanding=-2500, register=2500)
+        del first["reference"]
+        self.assertIn("no cleared", " ".join(self.post([row])["warnings"][row["id"]]))
+        detail["change_lines"][0]["change"] = "Edited"
+        self.assertEqual(len(self.post([row])["warnings"][row["id"]]), 1)
+
+    def test_opposite_changes_can_net_to_zero_on_a_card(self):
+        row = self.change_example()
+        detail = row["detail"]
+        detail["lines"][1].update(group="cleared_in", cents=2500)
+        detail.update(cleared_in=2500, cleared_out=-2500, register=10000,
+                      cleared_counts={"cleared_in": 1, "cleared_out": 1})
+        detail["change_lines"][1]["amount_change"] = -2500
+        row.update(changes=0, closing=10000)
+        self.save([account("b", "card")])
+        self.assertEqual(len(self.post([row])["warnings"][row["id"]]), 1)
+        detail["change_lines"].reverse()
+        for item in detail["change_lines"]:
+            item["amount_change"] *= -1
+        self.assertIn("no cleared", " ".join(self.post([row])["warnings"][row["id"]]))
+
     def test_incomplete_or_conflicting_change_rows_fail_preview(self):
         change = dict(date=DAY, type="Deposit", original=500, current=0, change="Deleted", amount_change=500)
         report = dict(opening=8200, cleared_out=0, cleared_in=0, register=8200, later_cleared=0,
