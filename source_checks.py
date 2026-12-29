@@ -6,8 +6,9 @@ from datetime import datetime
 from expenses import validate_date
 from fields import TIME_DESCRIPTION_LIMIT, required_text
 
-TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "bill", "attachment", "attachment_list", "rule",
-         "time", "timesheet", "invoice", "payment", "deposit", "statement", "reconciliation", "activity")
+TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "bill", "attachment", "attachment_list",
+         "reviewed_receipts", "rule", "time", "timesheet", "invoice", "payment", "deposit", "statement",
+         "reconciliation", "activity")
 SECTIONS = ("bank", "card", "income", "expense", "other_income", "other_expense", "asset", "liability", "equity")
 DOCUMENTS = ("receipt", "bill", "attachment")
 
@@ -142,6 +143,66 @@ def check_reconciliation_detail(row):
         require(total == row["changes"], "The change rows do not add up to this reconciliation's changes.")
 
 
+def check_observation(row, link):
+    if "transaction" not in row:
+        return
+    observed = row["transaction"]
+    require("link_label" in row and isinstance(observed, dict)
+            and set(observed) == {"entry", "date", "cents"},
+            "Include the displayed link and the observed transaction reference, date and amount.")
+    link(observed["entry"], "entry")
+    validate_date(observed["date"])
+    amount(observed["cents"])
+
+
+def check_reviewed_receipts(record, link, warning):
+    """Keep even contradictory page labels. A displayed position cannot identify a document."""
+    require(set(record) == {"id", "date", "visits"} and isinstance(record["visits"], list)
+            and record["visits"], "Supply the dated Reviewed list with its page visits in order.")
+    totals, positions = set(), set()
+    appearances = inconsistent = 0
+    for number, visit in enumerate(record["visits"], 1):
+        require(isinstance(visit, dict) and set(visit) == {"first", "last", "total", "rows"}
+                and isinstance(visit["rows"], list), f"Visit {number}. Include the page range, total and visible rows.")
+        first, last, total = visit["first"], visit["last"], visit["total"]
+        rows = visit["rows"]
+        require(all(type(n) is int and 0 <= n < 2**53 for n in (first, last, total))
+                and (first > 0 or not rows), f"Visit {number}. Check the displayed row numbers.")
+        totals.add(total)
+        if rows:
+            if first + len(rows) - 1 != last or last > total:
+                inconsistent += 1
+        elif total or last or first > 1:
+            inconsistent += 1
+        for index, row in enumerate(rows, 1):
+            try:
+                require(isinstance(row, dict) and not set(row) - {
+                    "date", "cents", "description", "amount_text", "link_label", "transaction"
+                }, "Supply only the visible receipt fields and optional transaction.")
+                validate_date(row.get("date"))
+                amount(row.get("cents"))
+                for name in ("description", "amount_text", "link_label"):
+                    if name in row:
+                        required_text(row, name, 500)
+                check_observation(row, link)
+            except ValueError as exc:
+                raise ValueError(f"Visit {number}, row {index}. {exc}") from exc
+            positions.add(first + index - 1)
+            appearances += 1
+
+    warning("Reviewed list only. Receipt identities, original files and coverage remain unverified.")
+    if len(totals) > 1:
+        warning("Displayed totals differ across visits.")
+    if inconsistent:
+        warning(f"Visits with empty or inconsistent page ranges · {inconsistent}")
+    if appearances > len(positions):
+        warning(f"Repeated positions · {appearances - len(positions)} additional appearances.")
+    largest = max(totals)
+    missing = largest - sum(position <= largest for position in positions)
+    if missing:
+        warning(f"Positions unseen within the largest displayed total · {missing}")
+
+
 def check_attachment_list(record, link):
     """One ordered observation of the register. Displayed rows have no inferred file identity."""
     require(set(record) == {"id", "date", "rows"}, "Keep files and references separate from the list.")
@@ -161,14 +222,7 @@ def check_attachment_list(record, link):
             for field in ("name", "link_label"):
                 if field in row:
                     required_text(row, field, 255)
-            if "transaction" in row:
-                observed = row["transaction"]
-                require("link_label" in row and isinstance(observed, dict)
-                        and set(observed) == {"entry", "date", "cents"},
-                        "Include the displayed link and the observed transaction reference, date and amount.")
-                link(observed["entry"], "entry")
-                validate_date(observed["date"])
-                amount(observed["cents"])
+            check_observation(row, link)
         except ValueError as exc:
             raise ValueError(f"Attachment row {position}. {exc}") from exc
 
@@ -201,6 +255,8 @@ def references(row, warning, *, incoming=True):
     many("links")
     require(not any(kind(ref) == "attachment_list" for ref in refs),
             "Use the original document reference for an attachment link.")
+    require(not any(kind(ref) == "reviewed_receipts" for ref in refs),
+            "Use an identified receipt for a document link.")
     require(not any(kind(ref) == "timesheet" for ref in refs),
             "Record a verified charge on the timesheet row instead of a general link.")
     undated = entity in ("receipt", "bill") and row.get("status") == "pending" and "date" not in row
@@ -264,6 +320,8 @@ def references(row, warning, *, incoming=True):
                 or type(row.get("priority")) is not int or type(row.get("auto")) is not bool
                 or type(row.get("enabled")) is not bool or not row.get("pattern") or "conditions" in row):
             warning("Unsupported rule. Preserved for review only.")
+    elif entity == "reviewed_receipts":
+        check_reviewed_receipts(row, link, warning)
     elif entity == "attachment_list":
         check_attachment_list(row, link)
         warning("Attachment list only. Original file identities, contents and receipt coverage remain unverified.")
@@ -562,18 +620,25 @@ def check_links(records, refs, chart, problems, warnings):
             elif entity == "entry" and len({p["account"] for p in row["postings"]}) == 1:
                 require(records[row["postings"][0]["account"]]["section"] == "card",
                         "Offsetting lines require the original card account.")
-            elif entity == "attachment_list":
-                for position, item in enumerate(row["rows"], 1):
+            elif entity in ("attachment_list", "reviewed_receipts"):
+                if entity == "attachment_list":
+                    items = ((f"Attachment row {i}", r) for i, r in enumerate(row["rows"], 1))
+                else:
+                    items = ((f"Visit {n}, row {i}", r) for n, visit in enumerate(row["visits"], 1)
+                             for i, r in enumerate(visit["rows"], 1))
+                for label, item in items:
                     if "transaction" not in item:
                         continue
                     observed = item["transaction"]
                     purchase = records[observed["entry"]]
                     require(purchase["kind"].strip().casefold() in ("purchase", "expense", "credit card credit"),
-                            f"Attachment row {position}. Link a purchase or credit card credit.")
+                            f"{label}. Link a purchase or credit card credit.")
                     if observed["date"] != purchase["date"]:
-                        warnings[key].append(f"Attachment row {position}. Check the linked transaction date.")
+                        warnings[key].append(f"{label}. Check the linked transaction date.")
                     if not receipt_amount_matches(purchase, records, observed["cents"]):
-                        warnings[key].append(f"Attachment row {position}. Check the linked transaction amount.")
+                        warnings[key].append(f"{label}. Check the linked transaction amount.")
+                    if entity == "reviewed_receipts" and observed["cents"] != item["cents"]:
+                        warnings[key].append(f"{label}. Receipt and transaction amounts differ.")
             elif entity == "bank":
                 require(records[row["account"]]["section"] in ("bank", "card"), "Check bank account.")
                 if "entry" in row:

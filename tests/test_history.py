@@ -660,6 +660,73 @@ class HistoryTests(HistoryCase):
             with self.subTest(ref=invalid["id"]):
                 self.assertFalse(self.post([invalid])["ready"])
 
+    def test_reviewed_visits_keep_blank_pages_repeats_and_only_observed_links(self):
+        source = [account("bank", "bank"), account("cost", "expense"), entry("a", "cost", "bank", 1800)]
+        row = dict(date="2024-01-30", cents=1800, link_label="Expense")
+        linked = dict(row, description="Lunch", amount_text="$18.00", transaction=dict(
+            entry="entry:a", date=DAY, cents=1800))
+        first = dict(first=1, last=2, total=4, rows=[row, row])
+        blank = dict(first=3, last=2, total=2, rows=[])
+        again = dict(first=2, last=3, total=4, rows=[linked, row])
+        record = dict(id="reviewed_receipts:sample", date=DAY, visits=[first, blank, again])
+        self.save(source + [record])
+        self.restore()
+        listing = self.get("?type=reviewed_receipts&q=Lunch")
+        self.assertEqual(listing["counts"], {"observed": 1})
+        self.assertEqual(listing["report"]["totals"]["expense"], 1800)
+        self.assertEqual(self.get("?type=receipt")["total"], 0)
+        detail = self.get("?ref=reviewed_receipts:sample")
+        self.assertEqual(detail["versions"][0]["record"], record)
+        self.assertEqual(detail["related"], ["entry:a"])
+        self.assertIn(record["id"], self.get("?ref=entry:a")["related"])
+        warnings = " ".join(detail["warnings"])
+        for text in ("unverified", "totals differ", "inconsistent page ranges · 1",
+                     "Repeated positions · 1", "largest displayed total · 1"):
+            self.assertIn(text, warnings)
+        self.assertFalse(self.post(source + [record], "compare")["agrees"])
+        for visits in ([first, again], [again, blank, first], [first, blank, dict(again, rows=[row, row])],
+                       [dict(first, rows=[row]), blank, again], [first, dict(blank, total=4), again]):
+            result = self.post(source + [dict(record, visits=visits)], "compare")
+            self.assertEqual(result["counts"], {"unchanged": 3, "changed": 1})
+            self.assertFalse(result["differences"])
+            self.assertEqual(next(i for i in result["items"] if i["state"] == "changed")["fields"], ["visits"])
+        revised = dict(record, visits=[first])
+        self.save([revised], changed=True)
+        self.restore()
+        detail = self.get("?ref=reviewed_receipts:sample")
+        self.assertEqual([v["record"] for v in detail["versions"]], [revised, record])
+        self.assertEqual(detail["related"], [])
+
+    def test_reviewed_page_totals_cannot_prove_coverage_or_hide_different_amounts(self):
+        self.save([account("bank", "bank"), account("cost", "expense"), entry("a", "cost", "bank", 1900)])
+        row = dict(date=DAY, cents=1800, link_label="Expense", transaction=dict(entry="entry:a", date=DAY, cents=1900))
+        visit = dict(first=1, last=1, total=1, rows=[row])
+        record = dict(id="reviewed_receipts:sample", date=DAY, visits=[visit])
+        warnings = self.save([record])["warnings"][record["id"]]
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("unverified", warnings[0])
+        self.assertIn("Receipt and transaction amounts differ", warnings[1])
+        outside = dict(visit, first=20, last=20, total=1)
+        result = self.post([dict(record, visits=[outside])])
+        self.assertTrue(any("largest displayed total · 1" in w for w in result["warnings"][record["id"]]))
+
+    def test_reviewed_visits_reject_malformed_rows_and_invented_document_links(self):
+        row = dict(date=DAY, cents=1800, link_label="Expense")
+        visit = dict(first=1, last=1, total=1, rows=[row])
+        record = dict(id="reviewed_receipts:sample", date=DAY, visits=[visit])
+        for bad in (None, {}, dict(visit, first=0), dict(visit, last=-1), dict(visit, total=True),
+                    dict(visit, rows=None), dict(visit, total=2**53), dict(visit, file="fake")):
+            self.assertFalse(self.post([dict(record, visits=[bad])])["ready"])
+        for bad in (None, dict(row, date=""), dict(row, cents=True), dict(row, description=""),
+                    dict(row, entry="entry:a"), dict(row, file="fake"), dict(row, transaction={}),
+                    dict(row, transaction=dict(entry="entry:missing", date=DAY, cents=1800))):
+            self.assertFalse(self.post([dict(record, visits=[dict(visit, rows=[bad])])])["ready"])
+        for fields in (dict(visits=[]), dict(links=[]), dict(postings=[])):
+            self.assertFalse(self.post([dict(record, **fields)])["ready"])
+        self.assertFalse(self.post([record, dict(id="attachment:x", date=DAY, filename="a.pdf",
+                                                 links=[record["id"]])])["ready"])
+        self.assertEqual(self.get()["total"], 0)
+
     def test_attachment_list_preserves_repeated_rows_without_inventing_documents(self):
         image = dict(uploaded=DAY, file_type="Image", size="18 KB")
         labelled = dict(image, name="Lunch", link_label="Purchase")

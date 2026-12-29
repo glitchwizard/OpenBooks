@@ -164,6 +164,7 @@ Use ISO dates such as `2024-02-01`. Monetary fields and hourly rates are integer
 | `bank` | `date`, `account`, `cents` and `status`. Matched and posted rows require `entry`. Pending and excluded rows stay separate. Preserve `rule` when known. Use lowercase status values. |
 | `rule` | `name`, `account`, `destination`, `priority`, `direction`, `field`, `operator`, `pattern`, `kind`, `memo`, `enabled` and `auto`. Archived rules are inert. Unsupported conditions are for review. |
 | `receipt`, `attachment` | `date`, `filename` and original `file` as base64 data without a URL prefix. Up to 5 MB per PDF, JPEG or PNG. A receipt can carry `party` and `cents`. Use status `pending` or `reviewed` with an `entry` for reviewed items. Use `links` for other attachments. Missing originals are flagged. If a reviewed receipt has a verified purchase link but neither the file nor its name is available, omit both fields. History keeps the link and warns about both gaps. Comparison stays incomplete. When the original is recovered, supply the file and filename on the same receipt reference and review the change. A pending receipt may omit the date, amount and vendor. Supply a vendor name in `vendor` or a vendor ID in `party`. |
+| `reviewed_receipts` | Capture `date` and ordered page `visits` from a Reviewed list. See [Reviewed receipt pages](#reviewed-receipt-pages). |
 | `attachment_list` | Capture `date` and ordered `rows` from one attachment register. See [Attachment lists](#attachment-lists). |
 | `bill` | Use status `pending`. Preserve the original `reference`, `source`, `vendor` or vendor ID in `party`, `category`, `date`, `due`, `cents`, `filename` and `file` where available. The same file limits apply. |
 | `reconciliation` | A summary from the reconciliation history list. Supply the bank or card `account`, statement ending `date`, `reconciled_on` work date and original `closing` balance in signed cents. Optional `changes` and `auto_adjustment` are signed cents. Set `attachments_listed` to true or false only when shown. Omit unknown values. |
@@ -202,6 +203,32 @@ Only add `transaction` to a labelled row if you followed that row’s link and c
 ```
 
 Include the entry in the package or save it in History first. Several rows can point to the same entry without changing spending. Open the entry from the row or return to the list through **Linked records**. History flags a date or amount discrepancy by row. **Compare** detects a different reference even if the totals match. The list alone cannot verify file identity, contents or receipt coverage. Keep identified documents and their original links in separate attachment records.
+
+### Reviewed receipt pages
+
+When the Reviewed list changes as you turn the page, keep each visit under one dated list reference. Record `first`, `last` and `total` exactly as displayed, even when the end is before the start. Include the visible `rows` in order. Use an empty array when you saw a blank page. Keep a return visit separate.
+
+```json
+{
+  "source": "Example",
+  "records": [
+    {"id":"reviewed_receipts:example","date":"2024-02-10","visits":[
+      {"first":1,"last":2,"total":3,"rows":[
+        {"date":"2024-01-31","cents":1800,"link_label":"Expense"},
+        {"date":"2024-01-31","cents":1800,"link_label":"Expense"}
+      ]},
+      {"first":3,"last":2,"total":2,"rows":[]},
+      {"first":3,"last":3,"total":3,"rows":[
+        {"date":"2024-02-01","cents":1800,"link_label":"Expense"}
+      ]}
+    ]}
+  ]
+}
+```
+
+Use the receipt date and positive amount in cents. Keep any displayed `description`, `amount_text` (including separate tax text) and `link_label`. Only include a [transaction observation](#attachment-lists) after checking that row’s destination. Its date and amount can differ from the receipt.
+
+In **History → Find records**, open **reviewed receipts** to inspect the visits. History flags changing totals, inconsistent ranges, repeated positions and positions unseen within the largest displayed total. A position can show different receipts over time. A gap can reflect a loading delay. **Compare** checks the sequence even when identical rows appear twice. The observation creates no individual receipts or postings. Verify original identifiers and file contents separately.
 
 ### Timesheet rows and time charges
 
