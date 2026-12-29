@@ -155,6 +155,23 @@ def check_observation(row, link):
     amount(observed["cents"])
 
 
+def reviewed_position_changes(visits):
+    """Compare observations within one capture. An unchecked destination says nothing about identity."""
+    by_position = defaultdict(list)
+    for number, visit in enumerate(visits, 1):
+        for position, row in enumerate(visit["rows"], visit["first"]):
+            by_position[position].append((number, row))
+    changes = []
+    for position, readings in sorted(by_position.items()):
+        if len(readings) < 2:
+            continue
+        values = {(row["date"], row["cents"]) for _, row in readings}
+        purchases = {row["transaction"]["entry"] for _, row in readings if "transaction" in row}
+        if len(values) > 1 or len(purchases) > 1:
+            changes.append(dict(position=position, visits=[number for number, _ in readings]))
+    return changes
+
+
 def check_reviewed_receipts(record, link, warning):
     """Keep even contradictory page labels. A displayed position cannot identify a document."""
     require(set(record) == {"id", "date", "visits"} and isinstance(record["visits"], list)
@@ -167,7 +184,8 @@ def check_reviewed_receipts(record, link, warning):
         first, last, total = visit["first"], visit["last"], visit["total"]
         rows = visit["rows"]
         require(all(type(n) is int and 0 <= n < 2**53 for n in (first, last, total))
-                and (first > 0 or not rows), f"Visit {number}. Check the displayed row numbers.")
+                and (not rows or 1 <= first <= 2**53 - len(rows)),
+                f"Visit {number}. Check the displayed row numbers.")
         totals.add(total)
         if rows:
             if first + len(rows) - 1 != last or last > total:
@@ -197,6 +215,9 @@ def check_reviewed_receipts(record, link, warning):
         warning(f"Visits with empty or inconsistent page ranges · {inconsistent}")
     if appearances > len(positions):
         warning(f"Repeated positions · {appearances - len(positions)} additional appearances.")
+        changes = reviewed_position_changes(record["visits"])
+        if changes:
+            warning(f"Positions with different dates, amounts or checked purchases · {len(changes)}")
     largest = max(totals)
     missing = largest - sum(position <= largest for position in positions)
     if missing:

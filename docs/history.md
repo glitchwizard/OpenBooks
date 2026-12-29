@@ -230,6 +230,8 @@ Use the receipt date and positive amount in cents. Keep any displayed `descripti
 
 In **History → Find records**, open **reviewed receipts** to inspect the visits. History flags changing totals, inconsistent ranges, repeated positions and positions unseen within the largest displayed total. A position can show different receipts over time. A gap can reflect a loading delay. **Compare** checks the sequence even when identical rows appear twice. The observation creates no individual receipts or postings. Verify original identifiers and file contents separately.
 
+Open **Changed positions** to see what occupied the same position on each visit within a saved version. For example, two rows for $18 and $26 can trade places without changing the page total. History highlights both positions. It also highlights a different receipt date or two distinct checked purchase references. Checking a previously unknown link alone leaves the position unchanged. A shift can reflect the order of the list. Check each purchase before concluding that a receipt was changed or lost.
+
 ### Timesheet rows and time charges
 
 Keep a fixed report reference and the original row numbers even if the report is later filtered or sorted. Supply a stable `timesheet:` ID when the original has one. Otherwise use `"type":"timesheet"` and omit `id`. History reserves `timesheet:@` for IDs it builds from the report and row. Use a different report reference for a different export.

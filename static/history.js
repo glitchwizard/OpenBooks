@@ -89,9 +89,30 @@
       view(r.transaction.entry)) : null;
   }
 
-  function reviewedReceipts(visits) {
+  function changedPositions(visits, changes) {
+    if (!changes.length) return null;
+    return detail("Changed positions · " + changes.length,
+      small("The same position showed different receipt dates, amounts or checked purchases. Check the original links."),
+      changes.map(({ position, visits: numbers }) => {
+        const group = detail("Position " + position);
+        group.ontoggle = () => {
+          if (!group.open || group.childElementCount > 1) return;
+          for (const number of numbers) {
+            const visit = visits[number - 1];
+            const receipt = visit.rows[position - visit.first];
+            group.append(block("source-line",
+              strong("Visit " + number + " · " + receipt.date + " · " + money(receipt.cents)),
+              observedTransaction(receipt) || small("Purchase reference unchecked")));
+          }
+        };
+        return group;
+      }));
+  }
+
+  function reviewedReceipts(visits, changes) {
     const count = visits.reduce((total, visit) => total + visit.rows.length, 0);
     return panel(small("Page visits · " + visits.length + " · Row appearances · " + count),
+      changedPositions(visits, changes),
       ...visits.map((visit, index) => {
         const group = detail("Visit " + (index + 1) + " · " + visit.first + "–" + visit.last +
           " of " + visit.total + " · " + visit.rows.length + " visible");
@@ -160,7 +181,8 @@
 
   async function open(key) {
     const item = await request("/api/history?ref=" + encodeURIComponent(key));
-    const contents = item.versions.map(({ version, recorded, record, checked_detail, account_section }, index) => {
+    const contents = item.versions.map((saved, index) => {
+      const { version, recorded, record, checked_detail, account_section } = saved;
       const file = record.sha256 ? Object.assign(element("a", "Download " + record.filename), {
         href: "/api/history/file?version=" + version, download: ""
       }) : null;
@@ -168,7 +190,7 @@
       if (key.startsWith("attachment_list:")) {
         values = [small("Captured " + record.date), attachmentList(record.rows)];
       } else if (key.startsWith("reviewed_receipts:")) {
-        values = [small("Captured " + record.date), reviewedReceipts(record.visits)];
+        values = [small("Captured " + record.date), reviewedReceipts(record.visits, saved.position_changes)];
       } else {
         values = fields(record, checked_detail, account_section);
       }

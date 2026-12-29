@@ -14,7 +14,7 @@ import statements
 from expenses import validate_date
 from fields import required_text
 from source_checks import (DOCUMENTS, TYPES, check_links, check_reconciliation_detail, kind,
-                           references, require, timesheet_key)
+                           references, require, reviewed_position_changes, timesheet_key)
 
 LIMIT = 16 * 1024 * 1024
 
@@ -502,6 +502,9 @@ def listing(db, query):
         versions = [dict(version=v, record=json.loads(payload), recorded=recorded) for v, payload, recorded in
                     db.execute("""SELECT version,payload,recorded FROM source_revisions
                                   WHERE ref=? ORDER BY version DESC""", (selected,))]
+        if kind(selected) == "reviewed_receipts":
+            for version in versions:
+                version["position_changes"] = reviewed_position_changes(version["record"]["visits"])
         if kind(selected) == "reconciliation":
             for version in versions:
                 if "detail" in version["record"]:
