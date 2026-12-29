@@ -466,6 +466,16 @@ def history_order(item):
     return (*prefix, 2 if stamp.tzinfo else 1, stamp, position is not None, -(position or 0), key)
 
 
+def activity_summary(record):
+    event = dict(id=record["id"], date=record["date"], action=record.get("action", "Activity unavailable"))
+    if record.get("time"):
+        event["time"] = record["time"]
+        position = record.get("source_order")
+        if type(position) is int and position > 0:
+            event["source_order"] = position
+    return event
+
+
 def listing(db, query):
     bills = query.get("view") == "bills"
     start = query.get("start", "1000-01-01")
@@ -502,7 +512,11 @@ def listing(db, query):
                         version["account_section"] = reconciliation_section(db, version["record"].get("account"))
         work = db.execute("SELECT local_id FROM restored_work WHERE ref=?", (selected,)).fetchone()
         receipt = db.execute("SELECT id FROM receipts WHERE source_ref=?", (selected,)).fetchone()
-        return dict(receipt=receipt[0] if receipt else None, versions=versions, related=sorted(related[selected]), warnings=warnings.get(selected, []),
+        events = (activity_summary(records[k]) for k in related[selected] if kind(k) == "activity")
+        linked = {e["id"]: e for e in sorted(events, key=history_order, reverse=True)}
+        links = sorted(related[selected].difference(linked)) + list(linked)
+        return dict(receipt=receipt[0] if receipt else None, versions=versions, related=links,
+                    linked_activity=linked, warnings=warnings.get(selected, []),
                     restored=work[0] if work else None)
     found, counts = [], Counter()
     account = query.get("account")
@@ -546,11 +560,8 @@ def listing(db, query):
                           status=state, party=names.get(str(row.get("customer") or row.get("party"))) or row.get("vendor"),
                           due=row.get("due"), category=row.get("category"), source=row.get("source"),
                           cents=row.get("cents") if type(row.get("cents")) is int else None))
-        if kind(key) == "activity" and row.get("time"):
-            found[-1]["time"] = row["time"]
-            position = row.get("source_order")
-            if type(position) is int and position > 0:
-                found[-1]["source_order"] = position
+        if kind(key) == "activity":
+            found[-1].update(activity_summary(row))
     found.sort(key=history_order, reverse=True)
     offset = max(0, int(query.get("offset", 0)))
     sheets = sorted({r["report"] for key, r in records.items() if kind(key) == "timesheet"})
