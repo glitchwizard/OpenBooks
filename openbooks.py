@@ -46,6 +46,7 @@ PAGES = {"/receipts": "Receipts", "/rules": "Rules", "/reconcile": "Reconcile",
 WRITES = {
     "/history/time": history.restore_time,
     "/books/invoice": billing.bring_forward,
+    "/books/reclassify": ledger.reclassify,
     "/books/open": opening.apply,
     "/books/chart": chart.apply, "/books/fund": ledger.assign,
     "/receipts/correct": receipts.correct, "/history/receipt": receipts.copy_pending,
@@ -137,7 +138,11 @@ def report(db, month):
     # Both views describe the same database snapshot, even if another tab saves.
     db.row_factory = sqlite3.Row
     rows = db.execute(
-        "SELECT * FROM expenses WHERE paid_on BETWEEN ? AND ? ORDER BY paid_on DESC, id DESC",
+        """SELECT e.*, s.id AS statement_id, s.ended_on, s.account AS statement_account
+           FROM expenses e LEFT JOIN bank_decisions d ON d.expense_id=e.id
+           LEFT JOIN bank_lines b ON b.decision_id=d.id
+           LEFT JOIN cleared c ON c.line_id=b.id LEFT JOIN statements s ON s.id=c.statement_id
+           WHERE e.paid_on BETWEEN ? AND ? ORDER BY e.paid_on DESC, e.id DESC""",
         (month + "-01", month + "-31"),
     )
     expenses = with_items(db, rows)
@@ -212,7 +217,10 @@ class Handler(BaseHTTPRequestHandler):
                     if issues:
                         raise ValueError("Account mapping conflicts with source history. Check IDs and report sections.")
                 opening.check_dates(db)
-                ledger.sync(db, path.strip("/").replace("/", " · "))
+                reason = path.strip("/").replace("/", " · ")
+                if path == "/books/reclassify":
+                    reason = f"Correct expense category · Statement #{fields['statement_id']}"
+                ledger.sync(db, reason)
             if path == "/receipts/add":
                 return self.send_data(200, {"saved": True, "id": result})
             return self.send_data(200, {"saved": True})

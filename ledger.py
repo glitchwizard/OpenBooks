@@ -11,6 +11,7 @@ from itertools import groupby
 
 import chart
 from expenses import validate_date
+from fields import identifier
 
 
 def initialize(db):
@@ -24,6 +25,9 @@ def initialize(db):
         PRIMARY KEY (entry,account))""")
     db.execute("""CREATE TABLE IF NOT EXISTS current_events (
         source TEXT PRIMARY KEY, entry INTEGER UNIQUE REFERENCES journal(id), version TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS expense_reclassifications (
+        expense INTEGER PRIMARY KEY REFERENCES expenses(id) ON DELETE CASCADE,
+        original_category TEXT NOT NULL REFERENCES chart(code))""")
     db.execute("""CREATE TABLE IF NOT EXISTS funding (
         expense INTEGER PRIMARY KEY REFERENCES expenses(id), account TEXT NOT NULL REFERENCES chart(code))""")
 
@@ -39,13 +43,37 @@ def post(db, source, day, memo, reason, amounts, reversal=None):
     return key
 
 
+def reclassify(db, fields):
+    """Correct only the expense side of a reconciled purchase."""
+    if set(fields) != {"id", "statement_id", "previous", "category"}:
+        raise ValueError("Confirm only the category change for this statement.")
+    key = identifier(fields["id"])
+    statement = identifier(fields["statement_id"])
+    category = chart.check(db, fields["category"], "expense")
+    current = db.execute("""
+        SELECT e.category FROM expenses e JOIN bank_decisions d ON d.expense_id=e.id
+        JOIN bank_lines b ON b.decision_id=d.id JOIN cleared c ON c.line_id=b.id
+        WHERE e.id=? AND c.statement_id=?
+    """, (key, statement)).fetchone()
+    if not current or current[0] != fields["previous"] or current[0] == category:
+        raise ValueError("The statement or category changed. Refresh and review the expense again.")
+    # Keep the original posting intact across subsequent corrections and reopens.
+    db.execute("INSERT INTO expense_reclassifications VALUES (?,?) ON CONFLICT(expense) DO NOTHING",
+               (key, current[0]))
+    db.execute("UPDATE expenses SET category=? WHERE id=?", (category, key))
+
+
 def events(db):
-    for key, day, payee, category, cents, account in db.execute("""
-        SELECT e.id,e.paid_on,e.payee,e.category,e.cents,coalesce(b.account,f.account,'Unassigned funding')
+    for key, day, payee, category, cents, account, original in db.execute("""
+        SELECT e.id,e.paid_on,e.payee,e.category,e.cents,coalesce(b.account,f.account,'Unassigned funding'),
+               coalesce(r.original_category,e.category)
         FROM expenses e LEFT JOIN bank_decisions d ON d.expense_id=e.id
         LEFT JOIN bank_lines b ON b.decision_id=d.id LEFT JOIN funding f ON f.expense=e.id
+        LEFT JOIN expense_reclassifications r ON r.expense=e.id
     """):
-        yield f"Expense {key}", day, payee, {category: cents, account: -cents}
+        yield f"Expense {key}", day, payee, {original: cents, account: -cents}
+        if original != category:
+            yield f"Expense {key} category", day, payee, {original: -cents, category: cents}
     payments = db.execute("""
         SELECT p.id,p.paid_on,p.cents,p.invoice_id,i.id,i.customer,coalesce(a.account,'Services'),part.cents
         FROM payments p LEFT JOIN payment_allocations part ON part.payment_id=p.id
@@ -123,7 +151,6 @@ def assigned(db):
 
 
 def assign(db, fields):
-    from fields import identifier
     key = identifier(fields.get("id"))
     if "previous" in fields:
         previous = fields["previous"]

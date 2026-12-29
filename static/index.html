@@ -93,6 +93,18 @@
     </div>
     <div id="months"></div>
   </dialog>
+  <dialog id="correction" aria-labelledby="correction-title" aria-describedby="correction-detail correction-categories correction-effect">
+    <form method="dialog">
+      <div class="form-heading"><h2 id="correction-title">Correct category?</h2></div>
+      <p id="correction-detail"></p>
+      <strong id="correction-categories"></strong>
+      <p id="correction-effect">This changes reports for the purchase date. The bank entry stays reconciled and the statement balance stays the same.</p>
+      <footer>
+        <button type="button" class="secondary" autofocus>Cancel</button>
+        <button class="primary" value="correct">Apply correction</button>
+      </footer>
+    </form>
+  </dialog>
   <dialog id="entry" aria-labelledby="form-title">
     <form id="expense-form">
       <div class="form-heading">

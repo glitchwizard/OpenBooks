@@ -59,7 +59,9 @@ In **Reconcile**, choose Checking and today’s date. Enter an opening balance o
 
 Try an ending balance of `486.24`. The difference is one cent and finishing is disabled. Correct it to `486.25`, choose **Finish statement** and confirm with **Finish**. The next statement starts at that closing balance. Unchecked entries carry forward. With the four optional statement checks blank, history shows **Statement coverage unverified**. This exercise only checks the arithmetic. The [switching example](switching.md) uses a source count and gross totals.
 
-Only reviewed bank entries dated on or before the end date are selectable. A cleared entry is locked. To correct a past decision, reopen statements in reverse order for the affected account. For a transfer, check both accounts.
+Only reviewed bank entries dated on or before the end date are selectable. A cleared bank entry is locked. To change a bank decision, reopen statements in reverse order for the affected account. For a transfer, check both accounts.
+
+To correct just the category on a **Reconciled** expense, select the new category in Expenses. Check the purchase, statement and both categories. **Cancel** leaves everything unchanged. **Apply correction** moves the amount between expense categories on the original purchase date. Review the affected period in Reports and the adjustment in Books. The bank posting, statement balance and receipt links stay intact.
 
 ## 6. Trace the monthly total
 
