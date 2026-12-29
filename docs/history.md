@@ -82,6 +82,8 @@ If the original invoice summary shows two sends, add `"invoice_activity": {"sent
 {"id":"activity:send7","date":"2024-05-01","action":"Emailed","time":"2024-05-01T10:01:00Z","sent_invoice":"invoice:sale"}
 ```
 
+In History and **Linked records**, **Invoice send recorded** appears beside the invoice reference for each explicit send. The original action stays visible, even when the source labels it “Indirect edit.” Open the event to inspect its recorded fields.
+
 History warns when the supplied count differs from the linked sends. Leave an unknown count absent or null. Two separate sends can share a timestamp. An edit can repeat the previous send time. Use ordinary `links` for related activity without evidence of a new send. A matching count cannot establish receipt, identify a reminder or prove the service is still used. Importing history never sends email.
 
 ### Check how many payments an invoice received

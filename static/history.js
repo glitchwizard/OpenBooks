@@ -39,8 +39,11 @@
     };
     return b;
   };
-  const eventTime = r => [r.time || r.date, r.source_order ? "Source row " + r.source_order : ""]
-    .filter(Boolean).join(" · ");
+  const eventSummary = r => [
+    r.time || r.date,
+    r.source_order ? "Source row " + r.source_order : "",
+    r.sent_invoice ? "Invoice send recorded · " + r.sent_invoice : ""
+  ].filter(Boolean).join(" · ");
   const view = key => button(key, () => open(key), "plain");
   const pretty = obj => element("pre", JSON.stringify(obj, null, 2), "source-values");
   const count = counts => Object.entries(counts).map(([k, v]) => v + " " + k).join(" · ");
@@ -151,7 +154,7 @@
       button("Close", () => dialog.close())), sheet, hold, restore, receipt, bill, ...item.warnings.map(t => element("p", t, "error")),
       item.related.length ? detail("Linked records · " + item.related.length, item.related.map(ref => {
         const event = item.linked_activity[ref];
-        return event ? row(caption(event.action, eventTime(event)), view(ref)) : view(ref);
+        return event ? row(caption(event.action, eventSummary(event)), view(ref)) : view(ref);
       })) : "",
       ...contents));
     if (!dialog.open) dialog.showModal();
@@ -443,7 +446,7 @@
       const items = data.items.map(r => r.id.startsWith("reconciliation:") ? reconciliation(r)
         : row(caption(r.label, (bills
         ? [r.party || "Unknown vendor", r.date ? "Billed " + r.date : "Date unknown", r.due ? "Due " + r.due : "Due date unknown",
-          r.category, r.source] : [eventTime(r), r.party, r.status]).filter(Boolean).join(" · ")),
+          r.category, r.source] : [eventSummary(r), r.party, r.status]).filter(Boolean).join(" · ")),
         data.warnings[r.id] ? small("Review") : "", r.cents != null ? strong(money(r.cents)) : "", view(r.id)));
       const move = delta => { criteria.offset += delta; return load(); };
       page.replaceChildren(importer());
