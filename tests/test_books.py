@@ -77,6 +77,93 @@ class BooksTests(LocalServer):
         for key in ("Checking", "Software", "Other"):
             self.assertEqual(sum(r["cents"] for r in rows if r["account"] == key), 0)
 
+    def test_reconciled_category_correction_survives_restore_without_bank_movement(self):
+        self.mapping("code,name,type,parent,active,source_id,section\nfees,Fees,expense,,yes,fees,other_expense")
+        self.upload(f"{DAY},Cafe,-18,d1")
+        self.post("rules/save", account="Checking", memo="Cafe", category="Meals")
+        self.post("bank/decide", kind="create", id=1, category="Meals", payee="", category_rule_id=1)
+        self.post("receipts/add", vendor="Cafe", amount="18", paid_on=DAY)
+        self.post("receipts/link", kind="match", id=1, expense_id=1)
+        self.post("reconcile/finish", account="Checking", ended_on=DAY, opening="18", closing="0", entries=[1],
+                  start="2024-02-01", outflow="18", inflow="0", count=1)
+        self.post("reconcile/finish", account="Checking", ended_on="2024-03-31", opening="0", closing="0", entries=[])
+        statement = self.get("reconcile")
+        original = self.books()["entries"]
+        row, = self.api("GET")["expenses"]
+        self.assertEqual((row["statement_id"], row["statement_account"], row["ended_on"]), (1, "Checking", DAY))
+        change = dict(id=1, statement_id=1, previous="Meals", category="fees")
+        self.post("books/reclassify", **change)
+        self.post("books/reclassify", status=400, **change)
+        self.api("PATCH", {"id": 1, "category": "Travel"}, status=400)
+        self.post("bank/undo", decision_id=1, status=400)
+
+        copy = self.server.db_path.with_suffix(".restored")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(copy)) as restored:
+            db.backup(restored)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        self.assertEqual(self.get("reconcile"), statement)
+        self.assertEqual(self.get("receipts")["receipts"][0]["expense_id"], 1)
+        bank, = self.get("bank")["lines"]
+        self.assertEqual((bank["locked"], bank["rule_category"], bank["category"]), (1, "Meals", "fees"))
+        self.assertEqual(self.get(f"reports?start={DAY}&end={DAY}")["categories_total"], {"fees": 1800})
+        book = self.books()
+        self.assertEqual(book["entries"][2:], original)
+        self.assertEqual([(r["day"], r["account"], r["cents"]) for r in book["entries"][:2]],
+                         [(DAY, "fees", 1800), (DAY, "Meals", -1800)])
+        self.assertIn("Statement #1", book["entries"][0]["reason"])
+        self.assertEqual(book["financials"]["sections"]["other_expense"], 1800)
+        self.assertEqual(book["financials"]["sections"]["expense"], 0)
+        self.assertEqual(book["financials"]["profit"], -1800)
+        event, = self.get("activity?entity=expenses&action=update")["events"]
+        self.assertEqual((event["before_data"]["category"], event["after_data"]["category"]), ("Meals", "fees"))
+
+    def test_reclassification_requires_current_statement_and_only_moves_expenses(self):
+        self.upload(f"{DAY},Shop,-35,d1")
+        self.post("bank/decide", kind="create", id=1, category="Other", payee="Shop")
+        change = dict(id=1, statement_id=1, previous="Other", category="Rent")
+        self.post("books/reclassify", status=400, **change)
+        close = dict(account="Checking", ended_on=DAY, opening="35", closing="0", entries=[1])
+        self.post("reconcile/finish", **close)
+        for invalid in (dict(category="Checking"), dict(category="Other"), dict(statement_id=True),
+                        dict(statement_id=2), dict(previous="Travel"), dict(id=True), dict(amount="1")):
+            self.post("books/reclassify", status=400, **{**change, **invalid})
+        self.assertEqual(len(self.books()["entries"]), 2)
+        self.post("reconcile/reopen", account="Checking", id=1)
+        self.post("reconcile/finish", **close)
+        self.post("books/reclassify", status=400, **change)
+        for previous, new in (("Other", "Meals"), ("Meals", "Travel"), ("Travel", "Other"), ("Other", "Rent")):
+            self.post("books/reclassify", id=1, statement_id=2, previous=previous, category=new)
+            self.assertEqual(self.get(f"reports?start={DAY}&end={DAY}")["categories_total"], {new: 3500})
+            rows = self.books()["entries"]
+            self.assertEqual([r["cents"] for r in rows if r["account"] == "Checking"], [-3500])
+            self.assertEqual(sum(r["cents"] for r in rows if r["account"] == new), 3500)
+            self.assertEqual(sum(r["cents"] for r in rows), 0)
+        self.post("reconcile/reopen", account="Checking", id=2)
+        self.post("bank/undo", decision_id=1)
+        rows = self.books()["entries"]
+        for account in {r["account"] for r in rows}:
+            self.assertEqual(sum(r["cents"] for r in rows if r["account"] == account), 0)
+
+    def test_reconciled_card_match_keeps_items_and_uses_purchase_date(self):
+        self.mapping()
+        items = [dict(description="Paper", amount="10"), dict(description="Ink", amount="2.50")]
+        self.api("POST", expense(items=items), status=201)
+        self.upload("2024-03-01,Shop,-12.50,d1", account="card1")
+        self.post("bank/decide", id=1, kind="match", target=1, near=True)
+        self.post("reconcile/finish", account="card1", ended_on="2024-03-31", opening="0",
+                  closing="-12.50", entries=[1])
+        before, = self.api("GET")["expenses"]
+        self.post("books/reclassify", id=1, statement_id=before["statement_id"], previous="Meals", category="store")
+        self.assertEqual(self.api("GET")["expenses"], [{**before, "category": "store"}])
+        self.assertEqual(self.get(f"reports?start={DAY}&end={DAY}")["categories_total"], {"store": 1250})
+        self.assertEqual(self.get("reports?start=2024-03-01&end=2024-03-31")["total"], 0)
+        self.assertEqual([r["cents"] for r in self.books()["entries"] if r["account"] == "card1"], [-1250])
+        self.post("reconcile/reopen", account="card1", id=1)
+        self.post("bank/undo", decision_id=1)
+        self.assertEqual(self.api("GET")["expenses"][0]["category"], "store")
+        self.assertEqual(self.books()["financials"]["expense"], 1250)
+
     def test_unassigned_and_backfill(self):
         self.api("POST", expense(amount="12"), status=201)
         self.assertEqual(len(self.books()["unassigned"]), 1)

@@ -185,6 +185,20 @@ function renderBreakdown(expenses) {
   }
 }
 
+function confirmCorrection(expense, category) {
+  const dialog = $("#correction");
+  $("#correction-detail").textContent = payeeLabel(expense) + " · " + money(expense.cents)
+    + " on " + expense.paid_on + " · " + accountLabels[expense.statement_account]
+    + " statement ending " + expense.ended_on;
+  $("#correction-categories").textContent = accountLabels[expense.category] + " → " + accountLabels[category];
+  dialog.returnValue = "";
+  dialog.querySelector(".secondary").onclick = () => dialog.close();
+  return new Promise(resolve => {
+    dialog.onclose = () => resolve(dialog.returnValue === "correct");
+    dialog.showModal();
+  });
+}
+
 function categoryField(expense, categories) {
   const chip = element("div", undefined, "chip");
   chip.style.setProperty("--color", colors[expense.category] || colors.Other);
@@ -207,7 +221,19 @@ function categoryField(expense, categories) {
     const hadFocus = document.activeElement === select;
     select.disabled = true;
     try {
-      await api("", "PATCH", { id: expense.id, category: select.value });
+      const change = { id: expense.id, category: select.value };
+      if (expense.statement_id) {
+        select.value = expense.category;
+        if (!await confirmCorrection(expense, change.category)) {
+          select.disabled = false;
+          select.focus({ preventScroll: true });
+          return;
+        }
+        await request("/api/books/reclassify", "POST", { ...change,
+          statement_id: expense.statement_id, previous: expense.category });
+      } else {
+        await api("", "PATCH", change);
+      }
       await showMonth(month);
       if (hadFocus && document.activeElement === document.body) {
         document.getElementById(select.id)?.focus({ preventScroll: true });
@@ -236,7 +262,9 @@ function renderRows(expenses, categories) {
     const day = new Date(expense.paid_on + "T12:00:00")
       .toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
     row.insertCell().textContent = payeeLabel(expense);
-    row.insertCell().textContent = day;
+    const dateCell = row.insertCell();
+    dateCell.textContent = day;
+    if (expense.statement_id) dateCell.append(element("small", "Reconciled", "item-detail"));
     row.insertCell().append(categoryField(expense, categories));
     const detail = row.insertCell();
     detail.textContent = expense.description || (expense.items ? "" : "—");

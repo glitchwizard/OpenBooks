@@ -247,6 +247,8 @@ dialog {
 dialog::backdrop { background: #10292463; }
 body:has(dialog[open]) { overflow: hidden; }
 #picker { width: min(310px, 94%); }
+#correction { overflow-wrap: anywhere; line-height: 1.45; }
+#correction footer { flex-wrap: wrap; }
 .year-select, .form-heading { justify-content: space-between; }
 .year-select { margin: 14px 16px; font-size: 17px; }
 #months { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 0 16px 16px; }
