@@ -84,6 +84,26 @@
           [line.type, line.reference, line.payee].filter(Boolean).join(" · ")), strong(money(line.cents))))));
   }
 
+  function attachmentList(list) {
+    const unnamed = list.filter(r => !r.name).length;
+    const unlinked = list.filter(r => !r.link_label).length;
+    const total = list.length === 1 ? "1 row" : list.length + " rows";
+    const pages = [small(total + " · " + unnamed + " without names · " + unlinked + " without link labels")];
+    for (let start = 0; start < list.length; start += 50) {
+      const end = Math.min(start + 50, list.length);
+      const group = detail(end === start + 1 ? "Row " + end : "Rows " + (start + 1) + "–" + end);
+      group.ontoggle = () => {
+        if (!group.open || group.childElementCount > 1) return;
+        list.slice(start, end).forEach((r, i) => group.append(block("source-line",
+          strong((start + i + 1) + " · " + (r.name || "Name unavailable")),
+          small([r.uploaded, r.file_type, r.size].join(" · ")),
+          small(r.link_label ? "Displayed link · " + r.link_label : "No link label shown"))));
+      };
+      pages.push(group);
+    }
+    return panel(...pages);
+  }
+
   function fields(record, checkedDetail = false, section) {
     const moneyFields = new Set(["cents", "opening", "closing", "rate"]);
     if (record.id?.startsWith?.("reconciliation:")) {
@@ -118,7 +138,11 @@
       const file = record.sha256 ? Object.assign(element("a", "Download " + record.filename), {
         href: "/api/history/file?version=" + version, download: ""
       }) : null;
-      const part = detail((index ? "Earlier" : "Current") + " · saved " + recorded + " UTC", file, ...fields(record, checked_detail, account_section), detail("Original fields and checksums", pretty(record)));
+      const values = key.startsWith("attachment_list:")
+        ? [small("Captured " + record.date), attachmentList(record.rows)]
+        : fields(record, checked_detail, account_section);
+      const part = detail((index ? "Earlier" : "Current") + " · saved " + recorded + " UTC", file,
+        ...values, detail("Original fields and checksums", pretty(record)));
       part.open = index === 0;
       return part;
     });
@@ -245,7 +269,7 @@
       for (const [key, field] of Object.entries(fields)) if (field.value) criteria[key] = field.value;
       return load();
     }, "primary");
-    const controls = block("filters", label("Record type", select("type", data.types.map(t => [t, t]))),
+    const controls = block("filters", label("Record type", select("type", data.types.map(t => [t, t.replaceAll("_", " ")]))),
       label("Account", select("account", accounts)), label("Reference, name or text", input("q", "search")),
       label("From", input("start", "date")), label("Through", input("end", "date")), label("Status", input("status", "text")));
     controls.onkeydown = e => { if (e.key === "Enter") apply.click(); };

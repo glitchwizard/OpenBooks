@@ -6,7 +6,7 @@ from datetime import datetime
 from expenses import validate_date
 from fields import TIME_DESCRIPTION_LIMIT, required_text
 
-TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "bill", "attachment", "rule",
+TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "bill", "attachment", "attachment_list", "rule",
          "time", "timesheet", "invoice", "payment", "deposit", "statement", "reconciliation", "activity")
 SECTIONS = ("bank", "card", "income", "expense", "other_income", "other_expense", "asset", "liability", "equity")
 DOCUMENTS = ("receipt", "bill", "attachment")
@@ -142,6 +142,29 @@ def check_reconciliation_detail(row):
         require(total == row["changes"], "The change rows do not add up to this reconciliation's changes.")
 
 
+def check_attachment_list(record):
+    """One ordered observation of the register. Displayed rows have no inferred file identity."""
+    require(set(record) == {"id", "date", "rows"}, "Keep files and references separate from the list.")
+    rows = record["rows"]
+    require(isinstance(rows, list) and rows, "Supply the observed attachment rows in order.")
+    for position, row in enumerate(rows, 1):
+        try:
+            require(isinstance(row, dict), "Expected attachment details.")
+            require(not set(row) - {"uploaded", "file_type", "size", "name", "link_label"},
+                    "Use only the displayed attachment details.")
+            try:
+                validate_date(row.get("uploaded"))
+            except ValueError as exc:
+                raise ValueError("Check the upload date.") from exc
+            required_text(row, "file_type", 100)
+            required_text(row, "size", 100)
+            for field in ("name", "link_label"):
+                if field in row:
+                    required_text(row, field, 255)
+        except ValueError as exc:
+            raise ValueError(f"Attachment row {position}. {exc}") from exc
+
+
 def references(row, warning, *, incoming=True):
     """Return typed source links. Validate shape before checking relationships."""
     entity = kind(row.get("id"))
@@ -168,6 +191,8 @@ def references(row, warning, *, incoming=True):
         return keys
 
     many("links")
+    require(not any(kind(ref) == "attachment_list" for ref in refs),
+            "Use the original document reference for an attachment link.")
     require(not any(kind(ref) == "timesheet" for ref in refs),
             "Record a verified charge on the timesheet row instead of a general link.")
     undated = entity in ("receipt", "bill") and row.get("status") == "pending" and "date" not in row
@@ -231,6 +256,9 @@ def references(row, warning, *, incoming=True):
                 or type(row.get("priority")) is not int or type(row.get("auto")) is not bool
                 or type(row.get("enabled")) is not bool or not row.get("pattern") or "conditions" in row):
             warning("Unsupported rule. Preserved for review only.")
+    elif entity == "attachment_list":
+        check_attachment_list(row)
+        warning("Attachment list only. File identities, contents and purchase links remain unverified.")
     elif entity in DOCUMENTS:
         if (entity == "receipt" and row.get("status") == "reviewed"
                 and "filename" not in row and not row.get("sha256")):
