@@ -214,8 +214,8 @@ When the Reviewed list changes as you turn the page, keep each visit under one d
   "records": [
     {"id":"reviewed_receipts:example","date":"2024-02-10","visits":[
       {"first":1,"last":2,"total":3,"rows":[
-        {"date":"2024-01-31","cents":1800,"link_label":"Expense"},
-        {"date":"2024-01-31","cents":1800,"link_label":"Expense"}
+        {"date":"2024-01-31","cents":1800,"link_label":"Expense","action_label":"Undo match"},
+        {"date":"2024-01-31","cents":1800,"link_label":"Expense","action_label":"Undo add"}
       ]},
       {"first":3,"last":2,"total":2,"rows":[]},
       {"first":3,"last":3,"total":3,"rows":[
@@ -227,6 +227,8 @@ When the Reviewed list changes as you turn the page, keep each visit under one d
 ```
 
 Use the receipt date and positive amount in cents. Keep any displayed `description`, `amount_text` (including separate tax text) and `link_label`. Only include a [transaction observation](#attachment-lists) after checking that row’s destination. Its date and amount can differ from the receipt.
+
+Use `action_label` for the separate action shown on that visit. Omit it if you did not see one. History displays the text without offering an undo command or setting the origin of a working receipt link. **Changed positions** highlights two different observed actions at the same position. Seeing a label for the first time leaves the position unchanged. **Compare** still detects a label added, changed or omitted in a copy of the same visit.
 
 In **History → Find records**, open **reviewed receipts** to inspect the visits. History flags changing totals, inconsistent ranges, repeated positions and positions unseen within the largest displayed total. A position can show different receipts over time. A gap can reflect a loading delay. **Compare** checks the sequence even when identical rows appear twice. The observation creates no individual receipts or postings. Verify original identifiers and file contents separately.
 

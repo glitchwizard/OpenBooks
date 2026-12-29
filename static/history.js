@@ -89,10 +89,14 @@
       view(r.transaction.entry)) : null;
   }
 
+  function displayedAction(receipt) {
+    return receipt.action_label ? small("Displayed action · " + receipt.action_label) : null;
+  }
+
   function changedPositions(visits, changes) {
     if (!changes.length) return null;
     return detail("Changed positions · " + changes.length,
-      small("The same position showed different receipt dates, amounts or checked purchases. Check the original links."),
+      small("The same position showed different receipt dates, amounts, actions or checked purchases. Check the original links."),
       changes.map(({ position, visits: numbers }) => {
         const group = detail("Position " + position);
         group.ontoggle = () => {
@@ -102,6 +106,7 @@
             const receipt = visit.rows[position - visit.first];
             group.append(block("source-line",
               strong("Visit " + number + " · " + receipt.date + " · " + money(receipt.cents)),
+              displayedAction(receipt),
               observedTransaction(receipt) || small("Purchase reference unchecked")));
           }
         };
@@ -124,6 +129,7 @@
             r.description ? small(r.description) : null,
             r.amount_text ? small("Displayed amount · " + r.amount_text) : null,
             small(r.link_label ? "Displayed link · " + r.link_label : "No link label shown"),
+            displayedAction(r),
             observedTransaction(r))));
         };
         return group;
