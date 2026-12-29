@@ -579,6 +579,32 @@ def check_activity_count(activity, field, actual, label, linked_label, warnings)
                         "Check the original invoice activity.")
 
 
+def check_payment_details(activity, linked, warnings):
+    """Compare the invoice's independent list with the portion of each payment received."""
+    details = activity.get("payment_details") if isinstance(activity, dict) else None
+    if details is None:
+        return
+    expected, identified = Counter(), {}
+    try:
+        require(isinstance(details, list), "Expected a payment list.")
+        for item in details:
+            require(isinstance(item, dict), "Expected a payment detail.")
+            validate_date(item.get("date"))
+            pair = (item["date"], amount(item.get("cents")))
+            expected[pair] += 1
+            if "payment" in item:
+                key = item["payment"]
+                require(kind(key) == "payment" and key not in identified, "Check payment reference.")
+                identified[key] = pair
+    except ValueError:
+        warnings.append("Check the recorded payment details. Use a list of dates and positive integer cents "
+                        "with a distinct payment reference when known.")
+        return
+    if expected != Counter(linked.values()) or any(linked.get(k) != v for k, v in identified.items()):
+        warnings.append("Check the payment dates and amounts against the original invoice activity. "
+                        "The linked payments differ in date, amount, count or reference.")
+
+
 def check_audit_history(label, expected, positions, warnings):
     """Only compare positions within one independently counted source history."""
     if expected is None:
@@ -608,7 +634,7 @@ def check_links(records, refs, chart, problems, warnings):
     used, mapped, effective, cleared, settled = {}, {}, {}, {}, {}
     positions, charges = {}, {}
     paid, deposited, payments = Counter(), Counter(), Counter()
-    invoice_payments, invoice_sends = Counter(), Counter()
+    invoice_payments, invoice_sends = defaultdict(dict), Counter()
     audit_positions = defaultdict(list)
     for key, row in records.items():
         if key in problems:
@@ -727,7 +753,7 @@ def check_links(records, refs, chart, problems, warnings):
                         require(p["applied_on"] >= max(invoice["date"], row["date"]),
                                 "Application precedes payment or invoice.")
                     paid[p["invoice"]] += p["cents"]
-                    invoice_payments[p["invoice"]] += 1
+                    invoice_payments[p["invoice"]][key] = (row["date"], p["cents"])
                 if row.get("deposit"):
                     require(records[row["deposit"]]["date"] >= row["date"], "Deposit precedes payment.")
                     deposited[row["deposit"]] += row["cents"]
@@ -766,7 +792,9 @@ def check_links(records, refs, chart, problems, warnings):
             check_audit_history(kind(key), row["audit_event_count"], audit_positions[key], warnings[key])
         if kind(key) == "invoice":
             activity = row.get("invoice_activity")
-            check_activity_count(activity, "payment_events", invoice_payments[key], "payment", "payments", warnings[key])
+            linked = invoice_payments[key]
+            check_activity_count(activity, "payment_events", len(linked), "payment", "payments", warnings[key])
+            check_payment_details(activity, linked, warnings[key])
             check_activity_count(activity, "sent_count", invoice_sends[key], "send", "sends", warnings[key])
             if paid[key] > row["cents"]:
                 problems[key] = "Payment exceeds invoice."
