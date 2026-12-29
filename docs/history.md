@@ -108,6 +108,22 @@ For example, add accounts `account:ar` (asset), `account:bank` (bank) and `accou
 
 At January 31 the customer owes $40. This sale adds zero cash assets and income. In February it adds $40 to both. A collection already credited to income counts once. An unlinked `Invoice` or `Payment` with a receivable posting stays available in History but is excluded from cash activity. Other journal kinds keep their original treatment. Check nonstandard labels, missing links, taxes, discounts, fees and other unsupported splits against the original report before relying on the totals.
 
+### Compare current invoice balances with historical aging
+
+Open **History → Cash reports**. Choose the view that matches your question.
+
+| View | Which invoices appear? | Which payments reduce the balance? |
+| --- | --- | --- |
+| Invoice list by date | Invoices issued during the selected dates, including paid invoices | All saved payments applied to the invoice |
+| Open invoices | Invoices issued through the end date that still have an open balance, grouped by customer | All saved payments applied to the invoice |
+| Customer aging | Items outstanding on the end date, including customer credits | Payments applied by the end date |
+
+For example, a $70 invoice issued January 31 and paid February 2 appears in the January invoice list with $70 invoiced and $0 open. It disappears from the current open list. January 31 aging still shows the full $70. Selecting only February 2 in the invoice list excludes that January invoice.
+
+The two invoice lists use the latest imported records. Check coverage before relying on the totals. Open any reference to review the source. The invoice list reads the memo from the original journal entry's `transaction_list` when available. The open list uses the saved `terms` on the invoice. A missing term stays unknown even when a due date is available.
+
+Review links identify void or disputed invoices, unknown application dates and inconsistent balances. These items stay outside the two lists' totals. If a linked journal entry supplies `Open balance` in `transaction_list`, use two decimal places with optional thousands separators. A mismatch on one invoice needs review even if another invoice offsets it. The lists never change aging or post a payment.
+
 ### Find the invoices behind payments received
 
 In **History → Cash reports → Invoices and received payments**, choose dates by when the money came in. The report includes each saved payment in the period and each invoice it links to, even if the invoice was issued outside the period. An invoice can appear before its issue date in this view when a customer paid in advance. This does not change the balance on that date.

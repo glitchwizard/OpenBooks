@@ -561,6 +561,31 @@
     return group;
   }
 
+  function invoiceLists(report) {
+    const { items, open_groups: groups, review } = report;
+    const end = criteria.end || localToday();
+    const note = () => panel(small("Balances include all saved payments, even after " + end +
+      ". For balances on that date, use Customer aging."));
+    const due = item => item.due ? "Due " + item.due : "Due date unknown";
+    const amount = item => strong("Open " + money(item.balance));
+    const issues = entries => entries.length ? panel(strong("Review · excluded from totals"),
+      entries.map(item => row(view(item.id), small(item.date + " · " + item.reason)))) : null;
+    const inRange = review.filter(item => !criteria.start || item.date >= criteria.start);
+    const list = detail("Invoice list by date · " + (criteria.start || "First available") + " through " + end,
+      note(), issues(inRange),
+      row(strong("Invoices " + money(report.amount)), amount(report)),
+      items.map(item => row(caption(item.number + " · " + data.names[item.customer], item.date + " · " + due(item)),
+        small(item.memo == null ? "Memo unknown" : item.memo || "No memo"), view(item.id),
+        strong(money(item.cents)), amount(item))));
+    const opened = detail("Open invoices · issued through " + end,
+      note(), issues(review), row(strong("Total open " + money(report.open_balance))),
+      groups.map(group => panel(row(strong(data.names[group.customer]), view(group.customer), amount(group)),
+        group.items.map(item => row(caption(item.number, item.date + " · " + due(item)),
+          small(item.terms == null ? "Terms unknown" : item.terms || "No terms"), view(item.id), amount(item))))));
+    opened.className = "open-invoices";
+    return [list, opened];
+  }
+
   function receivedPayments(groups) {
     const section = detail("Invoices and received payments");
     section.className = "received";
@@ -635,6 +660,7 @@
       r.boundaries.length ? detail("Retained earnings · year openings", r.boundaries.map(b =>
         row(caption(b.date, "Signed carry"), view(b.account), b.entry ? view(b.entry) : small("Calculated"),
           strong(money(b.cents))))) : null,
+      ...invoiceLists(data.invoice_lists),
       receivedPayments(data.received_payments),
       depositDetail(data.deposit_detail),
       detail("Account activity · debit positive", r.accounts.map(accountActivity)),
