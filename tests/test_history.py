@@ -829,6 +829,33 @@ class HistoryTests(HistoryCase):
         self.assertFalse(self.post([dict(work, description="bad\x00data")])["ready"])
         self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
 
+    def test_payment_event_count_checks_each_invoice_even_when_paid_in_full(self):
+        sale = invoice("A", "one", 1200, status="paid", invoice_activity=dict(payment_events=2))
+        rows = [dict(id="customer:one", name="Example"), sale,
+                invoice("B", "one", 800, status="paid", invoice_activity=dict(payment_events=1)),
+                payment("shared", "one", "A", 2000, allocations=[
+                    dict(invoice="invoice:A", cents=1200), dict(invoice="invoice:B", cents=800)])]
+        note = "Payment events recorded: 2. Linked payments: 1. Check the original invoice activity."
+        result = self.save(rows)
+        self.assertEqual(result["warnings"]["invoice:A"], [note])
+        self.assertNotIn("invoice:B", result["warnings"])
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": 4})
+        self.restore()
+        self.assertEqual(self.get("?ref=invoice:A")["warnings"], [note])
+        self.assertEqual(self.post(rows, "compare")["warnings"]["invoice:A"], [note])
+
+        def check(count):
+            return self.post([dict(sale, invoice_activity=dict(payment_events=count))])["warnings"]
+
+        for count in (1, None):
+            self.assertNotIn("invoice:A", check(count))
+        self.assertIn("recorded: 0", check(0)["invoice:A"][0])
+        for count in (-1, True, "1", 1.5):
+            self.assertIn("whole number", check(count)["invoice:A"][0])
+        split = dict(rows[-1], cents=1500, allocations=[dict(invoice="invoice:A", cents=700),
+                                                       dict(invoice="invoice:B", cents=800)])
+        self.assertNotIn("invoice:A", self.post([split, payment("extra", "one", "A", 500)])["warnings"])
+
     def test_invoice_identity_time_and_later_payment(self):
         customer = dict(id="customer:one", name="Same")
         work = dict(id="time:1", status="billed", invoice="invoice:A", customer="customer:one", date=DAY,
