@@ -458,14 +458,23 @@ def reconciliation_section(db, account):
     return sections.pop() if len(sections) == 1 else None
 
 
+def include_source_order(summary, record):
+    # Older imports could preserve arbitrary extra fields.
+    position = record.get("source_order")
+    if type(position) is int and position > 0:
+        summary["source_order"] = position
+
+
 def history_order(item):
     """Keep dates and record types together. Only compare times on a common basis."""
     key = item["id"]
     prefix = (item["date"] or "", kind(key))
+    position = item.get("source_order")
+    if kind(key) == "reconciliation":
+        return (*prefix, item["reconciled_on"], position is not None, -(position or 0), key)
     if kind(key) != "activity" or not item.get("time"):
         return (*prefix, 0, key)
     stamp = datetime.fromisoformat(item["time"].replace("Z", "+00:00"))
-    position = item.get("source_order")
     return (*prefix, 2 if stamp.tzinfo else 1, stamp, position is not None, -(position or 0), key)
 
 
@@ -475,9 +484,7 @@ def activity_summary(record):
         event["sent_invoice"] = record["sent_invoice"]
     if record.get("time"):
         event["time"] = record["time"]
-        position = record.get("source_order")
-        if type(position) is int and position > 0:
-            event["source_order"] = position
+        include_source_order(event, record)
     return event
 
 
@@ -572,6 +579,7 @@ def listing(db, query):
             found.append(dict(id=key, date=row["date"], label=names[row["account"]], status=state,
                               has_detail="detail" in row, reconciled_on=row["reconciled_on"], closing=row["closing"], changes=row.get("changes"),
                               auto_adjustment=row.get("auto_adjustment"), attachments_listed=row.get("attachments_listed")))
+            include_source_order(found[-1], row)
             continue
         found.append(dict(id=key, date=row.get("date"), label=row.get("reference") or names.get(key)
                           or row.get("description") or row.get("filename") or row.get("action") or key,

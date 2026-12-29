@@ -505,6 +505,9 @@ def references(row, warning, *, incoming=True):
     elif entity == "reconciliation":
         link(row.get("account"), "account")
         validate_date(row.get("reconciled_on"))
+        if incoming and "source_order" in row:
+            require(type(row["source_order"]) is int and row["source_order"] > 0,
+                    "Use a positive whole number for the original reconciliation position.")
         amount(row.get("closing"), True)
         for field in ("changes", "auto_adjustment"):
             if field in row:
