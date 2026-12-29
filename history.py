@@ -256,7 +256,7 @@ def reports(records, start, end, projection=None):
     for key, r in records.items():
         if kind(key) == "account":
             accounts[key] = dict(id=key, name=r["name"], section=r["section"], opening=0, debit=0,
-                                 credit=0, carry=0, ending=0, entries=[])
+                                 credit=0, carry=0, ending=0, entries=[], activity=[])
         elif kind(key) == "payment" and r["date"] <= end:
             # Credits are as-of balances, even for receipts before the period start.
             outstanding = r.get("unallocated", {}).get("cents", 0)
@@ -300,11 +300,14 @@ def reports(records, start, end, projection=None):
             account["ending"] += cents
             if day < start or (boundary and day == start):
                 account["opening"] += cents
-            elif boundary:
+                continue
+            # One collection can affect the same account on different report dates.
+            account["entries"].append(key)
+            account["activity"].append(dict(date=day, entry=key if kind(key) == "entry" else None,
+                                            cents=cents, balance=account["ending"], carry=boundary))
+            if boundary:
                 account["carry"] += cents
-                account["entries"].append(key)
             else:
-                account["entries"].append(key)
                 account["debit" if cents > 0 else "credit"] += abs(cents)
                 section = account["section"]
                 if section in history_cash.RESULTS:

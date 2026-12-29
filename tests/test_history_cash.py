@@ -27,6 +27,40 @@ class CashHistoryTests(HistoryCase):
             self.assertEqual(a["opening"] + a["debit"] - a["credit"] + a["carry"], a["ending"])
         return result
 
+    def test_cash_activity_shows_both_dates_for_one_payment_after_restore(self):
+        part = dict(invoice="invoice:A", cents=4000, applied_on="2024-03-12", unapplied="account:held")
+        rows = sale("2024-03-12", "paid") + receipt("p", "2024-03-03", 4000, allocations=[part])
+        self.save(rows)
+        self.restore()
+        credit = dict(date="2024-03-03", entry="entry:p", cents=-4000, balance=-4000, carry=False)
+        debit = dict(date="2024-03-12", entry="entry:p", cents=4000, balance=0, carry=False)
+        held = accounts(self.report("2024-03-01", "2024-03-31"))["held"]
+        self.assertEqual(held["activity"], [credit, debit])
+        self.assertEqual((held["debit"], held["credit"], held["ending"]), (4000, 4000, 0))
+        self.assertEqual(accounts(self.report(end="2024-03-11"))["held"]["activity"], [credit])
+        later = accounts(self.report("2024-03-12", "2024-03-12"))["held"]
+        self.assertEqual(later["opening"], -4000)
+        self.assertEqual(later["activity"], [debit])
+        self.assertEqual(self.get("?ref=entry:p")["versions"][0]["record"], rows[-1])
+
+    def test_cash_activity_keeps_repeated_account_lines_in_posting_order(self):
+        split = entry("buy", "cost", "bank", 2100)
+        split["postings"][:1] = [dict(account="account:cost", cents=c) for c in (1000, 1100)]
+        self.save([account("bank", "bank"), account("cost", "expense"), split])
+        lines = accounts(self.report())["cost"]["activity"]
+        self.assertEqual([(r["entry"], r["cents"], r["balance"]) for r in lines],
+                         [("entry:buy", 1000, 1000), ("entry:buy", 1100, 2100)])
+
+    def test_zero_transfer_keeps_the_reference_and_balance_in_each_account(self):
+        self.save([account("bank", "bank"), account("reserve", "bank"), account("work", "income"),
+                   entry("sale", "bank", "work", 1700, "2024-01-30"),
+                   entry("zero", "bank", "reserve", 0, kind="Transfer")])
+        result = accounts(self.report(DAY, DAY))
+        for name, balance in (("bank", 1700), ("reserve", 0)):
+            self.assertEqual(result[name]["activity"], [
+                dict(date=DAY, entry="entry:zero", cents=0, balance=balance, carry=False)])
+            self.assertEqual((result[name]["debit"], result[name]["credit"]), (0, 0))
+
     def test_receipt_date_and_outstanding_aging_are_independent(self):
         rows = sale("2024-01-30", "paid") + receipt("p", "2024-02-04", 4000)
         self.save(rows)
@@ -246,6 +280,10 @@ class CashHistoryTests(HistoryCase):
         self.restore()
         middle = accounts(self.report("2023-07-01", "2024-06-30"))
         self.assertEqual(middle["retained"]["opening"], -4000)
+        self.assertEqual(middle["retained"]["activity"], [])
+        self.assertEqual(accounts(self.report())["retained"]["activity"], [
+            dict(date=starts[0], entry=None, cents=-4000, balance=-4000, carry=True),
+            dict(date=starts[1], entry=None, cents=5000, balance=1000, carry=True)])
         self.assertEqual(middle["work"]["opening"], 0)
         last = self.report("2024-07-01")
         self.assertEqual(accounts(last)["retained"]["opening"], 1000)
@@ -296,6 +334,8 @@ class CashHistoryTests(HistoryCase):
         self.assertEqual(accounts(current)["retained"]["opening"], -4000)
         self.assertEqual(accounts(current)["work"]["opening"], 0)
         self.assertEqual(current["boundaries"][0]["entry"], "entry:close")
+        self.assertEqual(accounts(self.report())["retained"]["activity"], [
+            dict(date=start, entry="entry:close", cents=-4000, balance=-4000, carry=True)])
         self.assertFalse(self.post([dict(close, id="entry:other")])["ready"])
         changed = entry("close", "work", "retained", 3900, close["date"], closes_on=start)
         self.assertFalse(self.post([changed])["ready"])

@@ -45,6 +45,10 @@ The account filter changes the list only. Open the original entry to inspect eac
 
 Use **History → Cash reports** and choose the same dates as the independent cash report. The report includes all accounts. A provisional heading means that some links or classifications need review. Open **Review exclusions** for the source IDs. A period without warnings can still be incomplete. Verify source coverage separately.
 
+Expand **Account activity** and choose an account to trace each change from the opening balance to the ending balance. Debits increase the signed balance and credits decrease it. A zero transfer shows **No change**. Select an entry reference to inspect the original. **Export reports** includes the same dated movements and running balances in cents.
+
+For example, a $40 advance received on March 3 and applied to an invoice on March 12 can appear twice in Unapplied cash. The March 3 credit and March 12 debit both link to the original payment entry. A report starting March 12 includes the credit in the opening balance and shows only the debit. These dates describe the cash report. Its rows can combine source lines. A year carry on the first day is part of the opening balance. Later carries appear separately, with **Calculated** where there is no original closing entry.
+
 ### Compare spending funded through equity
 
 Run **Reports** for the period, then choose **Compare spending in History**. You can also open **History → Cash reports → Compare spending** directly. Both sides use the same inclusive dates. History combines regular and other expenses. Working spending counts purchases less refunds.
