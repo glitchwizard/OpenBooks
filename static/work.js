@@ -426,14 +426,23 @@
     return badge(count === 0 ? "No match" : count === 1 ? "Possible match" : count + " possible matches");
   }
 
+  function receiptBankEntry(entry) {
+    if (!entry) return null;
+    return h("details", { className: "receipt-bank" },
+      h("summary", {}, "Bank #" + entry.id + " · " + fmt(entry.posted_on)),
+      small((entry.kind === "match" ? "Matched to expense" : "Created expense") + " · " + money(entry.cents)),
+      small("Description · " + (entry.memo || "No description")),
+      entry.bank_text ? small("Bank text · " + entry.bank_text) : null);
+  }
+
   function linkedPurchase(r) {
     const origins = { match: "Matched existing expense", create: "Created expense from receipt" };
     const title = r.expense_cents !== r.cents ? "Amount difference · " + amountDifference(r, r.expense_cents)
       : origins[r.link_origin] || "Link origin unknown";
-    const details = payeeLabel(r) + " · " + receiptCategory(r) + " · " + funding(r) + " · #" + r.expense_id +
+    const details = payeeLabel(r) + " · " + receiptCategory(r) + " · " + funding(r) + " · Expense #" + r.expense_id +
       (r.paid_on !== r.expense_date ? " · Expense " + fmt(r.expense_date) : "");
     return box("caption", strong(title), small(details), r.description ? small(r.description) : null,
-      (r.items || []).map(item => small(itemLabel(item))));
+      (r.items || []).map(item => small(itemLabel(item))), receiptBankEntry(r.bank_entry));
   }
 
   function receipts() {

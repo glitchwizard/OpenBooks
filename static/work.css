@@ -114,6 +114,9 @@ footer { flex-wrap: wrap; }
 
 .receipt-fields, .receipt-review, .receipt-original { display: grid; min-width: 0; gap: 14px; }
 .receipt-review { grid-template-columns: minmax(0, 1fr); align-items: start; }
+.receipt-bank { margin-top: 8px; }
+.receipt-bank summary { padding: 9px 4px; gap: 9px; font-size: 13px; color: #07664f; }
+.receipt-bank summary::before { flex-shrink: 0; }
 .receipt-original { padding: 14px; background: #f5f8f8; border: 1px solid var(--line); border-radius: 10px; }
 .receipt-original iframe, .receipt-original img { display: block; width: 100%; border: 0; }
 .receipt-original iframe { height: min(48vh, 480px); }

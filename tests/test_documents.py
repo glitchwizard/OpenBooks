@@ -366,6 +366,40 @@ class DocumentTests(LocalServer):
         self.post("receipts/link", **link, expected_expense=updated)
         self.assertEqual(self.get("receipts")["receipts"][0]["account"], "Savings")
 
+    def test_linked_receipts_follow_current_bank_decisions_for_equal_purchases(self):
+        for key in (1, 2):
+            self.api("POST", expense(paid_on=DAY, amount="16", payee="", description="Lunch"), status=201)
+            self.post("books/fund", id=key, account="Checking")
+            self.post("receipts/add", paid_on=DAY, amount="16", vendor="Cafe")
+            self.post("receipts/link", kind="match", id=key, expense_id=key)
+        self.post("bank/import", account="Checking", csv="date,description,amount,id,bank_text\n"
+                  "2024-01-12,Cafe,-16,a,Counter A\n2024-01-12,Cafe,-16,b,Counter B")
+        self.assertTrue(all(r["bank_entry"] is None for r in self.get("receipts")["receipts"]))
+        self.post("bank/decide", id=1, kind="match", target=2, near=True)
+        self.post("bank/decide", id=2, kind="match", target=1, near=True)
+        self.restore_receipts()
+        second, first = self.get("receipts")["receipts"]
+        self.assertEqual(first["bank_entry"], dict(id=2, kind="match", posted_on="2024-01-12",
+                                                   cents=-1600, memo="Cafe", bank_text="Counter B"))
+        self.assertEqual(second["bank_entry"], dict(first["bank_entry"], id=1, bank_text="Counter A"))
+        lines = self.get("bank")["lines"]
+        self.assertEqual({b["id"]: b["expense_id"] for b in lines}, {1: 2, 2: 1})
+        self.post("bank/undo", decision_id=next(b["decision_id"] for b in lines if b["id"] == 2))
+        retained, released = self.get("receipts")["receipts"]
+        self.assertEqual(retained, second)
+        self.assertEqual(released, dict(first, bank_entry=None))
+        self.assertEqual(self.api("GET")["totals"], {"2024-01": 3200})
+
+    def test_receipt_distinguishes_a_purchase_created_in_bank_review(self):
+        self.post("bank/import", account="Savings", csv=f"date,description,amount,id,bank_text\n{DAY},,-12,a,Shop")
+        self.post("bank/decide", id=1, kind="create", category="Other", payee="")
+        self.post("receipts/add", paid_on=DAY, amount="12", vendor="Shop")
+        self.post("receipts/link", kind="match", id=1, expense_id=1)
+        row, = self.get("receipts")["receipts"]
+        self.assertEqual(row["link_origin"], "match")
+        self.assertEqual(row["bank_entry"], dict(id=1, kind="create", posted_on=DAY, cents=-1200,
+                                                 memo="", bank_text="Shop"))
+
     def test_copy_pending_history_once_preserves_source(self):
         receipt = dict(id="receipt:1", status="pending", party="vendor:1", filename="scan.pdf",
                        cents=1900, file=FILE)
@@ -589,7 +623,7 @@ class DocumentTests(LocalServer):
         self.post("receipts/link", id=2, near=True, **dict(link, expected_refund=fresh))
         self.restore_receipts()
         rows = self.get("receipts")["receipts"]
-        self.assertTrue(all(r["description"] is None and "items" not in r for r in rows))
+        self.assertTrue(all(r["description"] is None and "items" not in r and r["bank_entry"] is None for r in rows))
         self.assertEqual([(r["expense_id"], r["refund_id"], r["paid_on"], r["refund_date"]) for r in rows],
                          [(None, 1, DAY, DAY), (None, 1, "2024-01-04", DAY)])
         self.assertEqual(self.original("receipts/file?id=1"), PDF)
