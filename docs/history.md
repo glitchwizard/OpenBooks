@@ -29,6 +29,10 @@ Start a fresh demo and save this example as `shop.json` outside your checkout. A
 3. Choose **Clear**, reopen the import panel and preview the same file. Expect five unchanged rows. The expense is still $19 in History. The demo's own Expenses total never changed.
 4. In a separate copy, change the name of the vendor and keep its ID. Preview shows the change. Saving requires a second acknowledgment. Earlier versions stay available. Searching the old name still finds the purchase.
 
+## Follow changes to a record
+
+Open an entry and expand **Linked records**. After the other references, linked activity follows the same order as the History list. Each event shows its action and original timestamp when available. An event with no time shows its date. **Source row** gives the position in the original list when several events share a timestamp. Open an event to inspect the recorded changes.
+
 ## Check which side cleared
 
 In **History → Find records**, select **entry** and a bank or card account. Search once to see status counts. Enter `cleared`, `uncleared`, `reconciled` or `mixed` in **Status** to narrow the list. For example, a $12 transfer can be reconciled in Savings while Checking still shows it as uncleared. Text search includes both sides.

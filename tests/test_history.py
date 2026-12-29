@@ -487,6 +487,23 @@ class HistoryTests(HistoryCase):
                 self.assertFalse(self.post(accounts + [dict(record, **patch)])["ready"])
         self.assertFalse(self.post(accounts + [record, record])["ready"])
 
+    def test_linked_activity_uses_list_order_after_restore(self):
+        events = [dict(id="activity:" + key, action="Edited", links=["entry:move"], date=DAY,
+                       time=DAY + clock, source_order=pos, changes={"note": "Example"})
+                  for key, clock, pos in [("a", "T08:00:00Z", 3), ("z", "T09:00:00Z", 1), ("m", "T09:00:00Z", 2)]]
+        events.append(dict(id="activity:b", date=DAY, action="Added", links=["entry:move"]))
+        records = [account("x", "bank"), account("y", "bank"), entry("move", "x", "y", 1200, kind="Transfer")]
+        self.save(records + events)
+        self.assertEqual(self.save(records + events)["counts"], {"unchanged": 7})
+        self.restore()
+        item = self.get("?ref=entry:move")
+        order = [r["id"] for r in self.get("?type=activity")["items"]]
+        self.assertEqual(order, ["activity:z", "activity:m", "activity:a", "activity:b"])
+        self.assertEqual(item["related"], ["account:x", "account:y"] + order)
+        self.assertEqual(item["linked_activity"]["activity:z"],
+                         dict(id="activity:z", date=DAY, time=DAY + "T09:00:00Z", source_order=1, action="Edited"))
+        self.assertNotIn("time", item["linked_activity"]["activity:b"])
+
     def test_activity_uses_time_and_source_positions_before_pagination_and_after_restore(self):
         def activity(key, **fields):
             return dict(id="activity:" + key, date=DAY, action="Edited", **fields)
