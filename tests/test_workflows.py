@@ -150,6 +150,52 @@ class WorkflowTests(LocalServer):
         self.assertEqual(self.api("GET")["expenses"][0]["category"], "Other")
         self.assertEqual(self.get("rules")["rules"], [])
 
+    def test_confirmed_category_rule_survives_edits_removal_restore_and_undo(self):
+        self.post("rules/save", account="Checking", memo="Cafe", category="Meals")
+        self.upload(f"{DAY},CAFE,-18")
+        line, = self.get("bank")["lines"]
+        self.assertEqual((line["suggested_rule_id"], line["suggested"]), (1, "Meals"))
+        self.post("bank/decide", id=1, kind="create", payee="Cafe", category="Meals",
+                  category_rule_id=line["suggested_rule_id"])
+        self.api("PATCH", {"id": 1, "category": "Other"})
+        self.post("rules/save", id=1, account="Checking", memo="Cafe", category="Travel")
+        self.post("rules/remove", id=2)
+        copy = self.server.db_path.with_suffix(".restored")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(copy)) as restored:
+            db.backup(restored)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        line, = self.get("bank")["lines"]
+        self.assertEqual((line["category"], line["memo"], line["automatic"]), ("Other", "CAFE", None))
+        self.assertEqual(self.api("GET")["totals"], {"2024-02": 1800})
+        expected = dict(category_rule_id=1, rule_account="Checking", rule_memo="Cafe", rule_category="Meals")
+        self.assertEqual({key: line[key] for key in expected}, expected)
+        self.post("bank/undo", decision_id=line["decision_id"])
+        self.assertEqual(self.api("GET")["totals"], {})
+        self.assertIsNone(self.get("bank")["lines"][0]["category_rule_id"])
+        removed, created = self.get("activity?entity=bank_decisions&q=Cafe")["events"]
+        self.assertEqual((created["actor"], created["action"], removed["action"]), ("Manual", "insert", "delete"))
+        self.assertEqual(created["after_data"], removed["before_data"])
+        self.assertEqual({key: created["after_data"][key] for key in expected}, expected)
+
+    def test_only_the_current_matching_debit_rule_can_be_confirmed(self):
+        rule = dict(account="Checking", memo="Cafe", category="Meals")
+        self.post("rules/save", **rule)
+        self.upload(f"{DAY},Cafe,-18\n{DAY},Cafe,18\n{DAY},Cafe annex,-19")
+        self.upload(f"{DAY},Cafe,-20", "Savings")
+        fields = dict(kind="create", payee="Cafe", category="Meals", category_rule_id=1)
+        for change in (dict(id=1, category="Other"), dict(id=2, kind="refund", account="Meals"),
+                       dict(id=3), dict(id=4), dict(id=1, category_rule_id=True)):
+            self.post("bank/decide", status=400, **{**fields, **change})
+        self.post("rules/remove", id=1)
+        self.post("bank/decide", status=400, id=1, **fields)
+        self.post("rules/save", **rule)
+        self.post("bank/decide", status=400, id=1, **fields)
+        self.assertEqual(self.get("activity?entity=bank_decisions")["events"], [])
+        self.assertEqual(self.api("GET")["totals"], {})
+        self.post("bank/decide", id=1, kind="create", payee="Cafe", category="Meals")
+        self.assertIsNone(self.get("bank")["lines"][0]["category_rule_id"])
+
     def test_conflicting_rule_edit_preserves_both_rules(self):
         for memo in ("One", "Two"):
             self.post("rules/save", account="Checking", memo=memo, category="Travel")

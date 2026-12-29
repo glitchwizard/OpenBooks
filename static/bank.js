@@ -62,6 +62,10 @@ function render() {
     if (row.income_description) title.append(element("small", "Income line · " + row.income_description));
     if (row.automatic || row.proposal || row.kind) title.append(element("small", row.automatic
       ? "Automatic · " + row.automatic : row.kind ? "Manual" : "Suggested · " + row.proposal + (row.hold ? " · " + row.hold : "")));
+    if (row.category_rule_id) {
+      title.append(element("small", "Confirmed rule #" + row.category_rule_id + " · " + row.rule_memo
+        + " → " + row.rule_category));
+    }
     label.append(icon, title);
     const detail = element("span", suggestion(row), "suggestion");
     if (reviewed) detail.classList.add("done");
@@ -221,8 +225,9 @@ async function showReview(row, near = false) {
     if (row.cents < 0) {
       if (row.suggested) {
         $("#category").value = row.suggested;
-        $("#reason").textContent += " The " + row.account + " rule for this exact debit description suggests "
-          + row.suggested + ". You can change it before saving.";
+        $("#reason").textContent += " Rule #" + row.suggested_rule_id + " for this " + row.account
+          + " debit suggests " + row.suggested + ". Creating an expense with this category records the rule."
+          + " You can choose another category.";
       }
       choice("create", "", "Create a new expense", "Adds " + money(-row.cents) + " to spending on " + dateLabel(row.posted_on));
     } else {
@@ -309,6 +314,9 @@ $("#review-form").onsubmit = event => {
   if (body.kind === "create" || body.kind === "refund") body.payee = $("#payee").value;
   if (body.kind === "create") {
     body.category = $("#category").value;
+    if (active.suggested_rule_id && body.category === active.suggested) {
+      body.category_rule_id = active.suggested_rule_id;
+    }
     body.reviewed_matches = active.reviewedMatches;
   } else if (body.kind === "carry") body.ref = option.dataset.id;
   else if (!$("#posting").disabled) body.account = $("#posting").value;

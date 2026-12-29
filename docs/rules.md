@@ -28,6 +28,12 @@ Use a fresh local company. Save this example as a JSON file, then open **History
 2. Under **Rules from History**, choose **Review as new** for **Interest credit**. Review the destination and save with automatic posting off. The saved definition differs from the original in `auto`. Test the credit again to see the local result alongside the two original matches.
 3. In **Activity**, choose dates that include January 5. The unavailable period appears even when only part of it is in the selected range. It contributes zero events. No one is assigned responsibility for a gap.
 
+## Trace a confirmed category suggestion
+
+Save a category rule for the description `Cafe` on Checking with the category Meals. Review a Checking debit with that exact description, ignoring capitalization. Choose **Create a new expense** and keep Meals. **Reviewed** shows a manual decision with the confirmed rule number, description and category. **Activity** keeps those details and the account even if you later change the expense, remove the rule or undo the decision.
+
+Choosing another category leaves the decision manual with no rule attached. If the rule changes while review is open, refresh before accepting the suggestion. OpenBooks leaves earlier decisions without recorded rule details as they were.
+
 ## What to check
 
 Each source account needs an explicit local `code`. Check the account and destination before saving a rule. OpenBooks compares definitions with the same name, including the original automatic posting preference. History keeps the original. Copying requires a separate save and starts with automatic posting off.

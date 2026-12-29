@@ -68,6 +68,11 @@ def initialize(db):
         db.execute("ALTER TABLE bank_decisions ADD COLUMN income_description TEXT NOT NULL DEFAULT ''")
     if "recorded_name" not in columns:
         db.execute("ALTER TABLE bank_decisions ADD COLUMN recorded_name TEXT NOT NULL DEFAULT ''")
+    # Keep the suggestion as confirmed, even after the rule is replaced or deleted.
+    for name, kind in (("category_rule_id", "INTEGER"), ("rule_account", "TEXT"),
+                       ("rule_memo", "TEXT"), ("rule_category", "TEXT")):
+        if name not in columns:
+            db.execute(f"ALTER TABLE bank_decisions ADD COLUMN {name} {kind}")
     db.execute("CREATE INDEX IF NOT EXISTS bank_amount ON bank_lines(posted_on, cents)")
     db.execute("CREATE INDEX IF NOT EXISTS bank_review ON bank_lines(decision_id)")
 
@@ -154,6 +159,7 @@ def queue(db):
                d.target, d.income_description, dep.id AS deposit_id, dep.payment_id, p.invoice_id, p.invoice_numbers,
                CASE WHEN d.kind='refund' THEN d.refund_payee
                     WHEN d.kind IN ('income','transfer') THEN d.recorded_name ELSE e.payee END AS payee,
+               d.category_rule_id, d.rule_account, d.rule_memo, d.rule_category,
                e.category, other.account AS paired_account,
                coalesce(c.statement_id, oc.statement_id) AS locked
         FROM bank_lines l
@@ -168,7 +174,7 @@ def queue(db):
     """)]
     available = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines if not r["kind"])
     deposits = Counter((r["paid_on"], r["cents"]) for r in billing.payments_available(db))
-    rules = {(r["account"], r["normalized"]): r["category"] for r in db.execute("SELECT * FROM category_rules")}
+    rules = {(r["account"], r["normalized"]): r for r in db.execute("SELECT * FROM category_rules")}
     all_rows = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines)
     expenses = Counter((row[0], -row[1], row[2]) for row in db.execute("""
         SELECT paid_on, cents, f.account FROM expenses e LEFT JOIN funding f ON f.expense=e.id
@@ -186,7 +192,9 @@ def queue(db):
         if account not in cards:
             line["matches"] += deposits[day, cents]
         if cents < 0:
-            line["suggested"] = rules.get((account, line["memo"].casefold()))
+            rule = rules.get((account, line["memo"].casefold()))
+            line["suggested"] = rule["category"] if rule else None
+            line["suggested_rule_id"] = rule["id"] if rule else None
     automation.explain(db, lines)
     return lines
 
@@ -246,6 +254,17 @@ def decide(db, fields):
     expense_id = target_code = None
     income_description = ""
     recorded_name = ""
+    suggestion = (None, None, None, None)
+    if "category_rule_id" in fields:
+        if kind != "create" or line["cents"] >= 0:
+            raise ValueError("Only a new expense can confirm a category suggestion.")
+        rule = db.execute("""
+            SELECT id, account, memo, category FROM category_rules
+            WHERE id=? AND account=? AND normalized=?
+        """, (identifier(fields["category_rule_id"]), line["account"], line["memo"].casefold())).fetchone()
+        if rule is None or rule["category"] != fields.get("category"):
+            raise ValueError("This suggestion no longer matches. Refresh and review the category again.")
+        suggestion = tuple(rule)
     near = fields.get("near") is True
     if kind == "carry":
         target_code = fields.get("ref")
@@ -294,9 +313,10 @@ def decide(db, fields):
         raise ValueError("Choose an available review action.")
     refund_payee = validated_payee(fields.get("payee", "")) if kind == "refund" else ""
     decision = db.execute("""
-        INSERT INTO bank_decisions(kind, expense_id, target, refund_payee, income_description, recorded_name)
-        VALUES (?,?,?,?,?,?)
-    """, (kind, expense_id, target_code, refund_payee, income_description, recorded_name))
+        INSERT INTO bank_decisions(kind, expense_id, target, refund_payee, income_description, recorded_name,
+                                   category_rule_id, rule_account, rule_memo, rule_category)
+        VALUES (?,?,?,?,?,?,?,?,?,?)
+    """, (kind, expense_id, target_code, refund_payee, income_description, recorded_name, *suggestion))
     db.executemany("UPDATE bank_lines SET decision_id = ? WHERE id = ?",
                    [(decision.lastrowid, key) for key in ids])
 
