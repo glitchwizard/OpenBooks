@@ -424,11 +424,20 @@
     return badge(count === 0 ? "No match" : count === 1 ? "Possible match" : count + " possible matches");
   }
 
+  function linkedPurchase(r) {
+    const origins = { match: "Matched existing expense", create: "Created expense from receipt" };
+    const title = r.expense_cents !== r.cents ? "Amount difference · " + amountDifference(r, r.expense_cents)
+      : origins[r.link_origin] || "Link origin unknown";
+    const details = payeeLabel(r) + " · " + r.category + " · " + funding(r) + " · #" + r.expense_id +
+      (r.paid_on !== r.expense_date ? " · Expense " + fmt(r.expense_date) : "");
+    return box("caption", strong(title), small(details), r.description ? small(r.description) : null,
+      (r.items || []).map(item => small(itemLabel(item))));
+  }
+
   function receipts() {
     $("#intro").textContent = "Review the original, correct missing details and check for an existing purchase or card refund first.";
     actions.append(h("a", { href: "/history#bills" }, "Pending bills"), action("+ Add receipt", receiptForm, "primary"));
     page.replaceChildren();
-    const origins = { match: "Matched existing expense", create: "Created expense from receipt" };
     for (const linked of [false, true]) {
       const items = data.receipts.filter(r => !!(r.expense_id || r.refund_id) === linked);
       const rows = items.map(r => row(caption(r.vendor || r.filename || "Receipt #" + r.id,
@@ -438,10 +447,7 @@
           "Download " + r.extension.toUpperCase()) : null,
         r.refund_id ? caption("Linked card refund", [payeeLabel(r), data.labels[r.category] || r.category,
           funding(r), "Refund #" + r.refund_id, fmt(r.refund_date)].join(" · "))
-          : linked ? caption(r.expense_cents !== r.cents ? "Amount difference · " + amountDifference(r, r.expense_cents)
-            : origins[r.link_origin] || "Link origin unknown",
-          payeeLabel(r) + " · " + r.category + " · " + funding(r) + " · #" + r.expense_id +
-          (r.paid_on !== r.expense_date ? " · Expense " + fmt(r.expense_date) : ""))
+          : linked ? linkedPurchase(r)
           : receiptStatus(r),
         r.cents ? price(r.cents) : small("Amount unknown"), linked ? action("Unlink", () => confirmAction("Unlink receipt?",
           "The " + money(r.expense_cents ?? r.cents) + (r.refund_id ? " card refund" : " expense") +

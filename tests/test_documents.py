@@ -57,6 +57,7 @@ class DocumentTests(LocalServer):
         self.restore_receipts()
         linked, = self.get("receipts")["receipts"]
         self.assertEqual(linked["expense_id"], 1)
+        self.assertEqual((linked["description"], linked["items"]), ("Workshop", expected))
         report = self.get("reports?start=2024-01-01&end=2024-01-31")
         self.assertEqual(report["total"], 2800)
         self.assertEqual(report["categories_total"], {"Office supplies": 2800})
@@ -65,6 +66,29 @@ class DocumentTests(LocalServer):
         self.assertEqual((purchase["cents"], purchase["account"]), (2800, "Checking"))
         with closing(sqlite3.connect(self.server.db_path)) as db:
             self.assertEqual(db.execute("SELECT cents FROM postings WHERE account='Checking'").fetchall(), [(-2800,)])
+
+    def test_linked_receipts_show_only_their_own_purchase_items(self):
+        for label in ("Paper", "Ink"):
+            items = [dict(description=label, amount="8"), dict(description="Box", amount="2")]
+            self.api("POST", expense(paid_on=DAY, payee="", amount="10", items=items), status=201)
+        for _ in range(3):
+            self.post("receipts/add", vendor="Shop", paid_on=DAY, amount="10")
+        self.post("receipts/link", id=1, kind="match", expense_id=2)
+        self.post("receipts/link", id=2, kind="match", expense_id=1)
+        pending, *_ = self.get("receipts")["receipts"]
+        selected = next(e for e in pending["linked_choices"] if e["id"] == 2)
+        self.post("receipts/link", id=3, kind="additional", expense_id=2, expected_expense=selected)
+        self.restore_receipts()
+        third, second, first = self.get("receipts")["receipts"]
+        self.assertEqual(first["items"], [dict(description="Ink", cents=800), dict(description="Box", cents=200)])
+        self.assertEqual(third["items"], first["items"])
+        self.assertEqual(second["items"], [dict(description="Paper", cents=800), dict(description="Box", cents=200)])
+        self.post("receipts/unlink", id=1, revision=2, expense_id=2)
+        retained, other, pending = self.get("receipts")["receipts"]
+        self.assertEqual((retained, other), (third, second))
+        self.assertNotIn("items", pending)
+        self.assertIsNone(pending["description"])
+        self.assertEqual(self.api("GET")["totals"], {"2024-01": 2000})
 
     def test_identical_items_keep_both_positions_and_count_once(self):
         items = [dict(description="Sketchbook", amount="14")] * 2
@@ -565,6 +589,7 @@ class DocumentTests(LocalServer):
         self.post("receipts/link", id=2, near=True, **dict(link, expected_refund=fresh))
         self.restore_receipts()
         rows = self.get("receipts")["receipts"]
+        self.assertTrue(all(r["description"] is None and "items" not in r for r in rows))
         self.assertEqual([(r["expense_id"], r["refund_id"], r["paid_on"], r["refund_date"]) for r in rows],
                          [(None, 1, DAY, DAY), (None, 1, "2024-01-04", DAY)])
         self.assertEqual(self.original("receipts/file?id=1"), PDF)
