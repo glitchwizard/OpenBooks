@@ -156,6 +156,18 @@
     return docs.map((ref, i) => small("Document " + (i + 1) + " · " + ref));
   }
 
+  function statementList(record) {
+    function category(name, rows) {
+      if (!rows) return small(name + " · Not checked");
+      if (!rows.length) return small(name + " · No statements listed");
+      return detail(name + " · " + rows.length, rows.map((item, i) =>
+        block("source-line", strong((i + 1) + " · " + (item.label || item.start + " through " + item.end)),
+          item.label ? small("Period unknown") : null, small("Downloaded " + item.downloaded))));
+    }
+    return panel(caption(data.names[record.account] + " · " + record.account, "Captured " + record.date),
+      category("Unreconciled", record.unreconciled), category("Reconciled", record.reconciled));
+  }
+
   function attachmentList(list, expected) {
     const unnamed = list.filter(r => !r.name).length;
     const unlinked = list.filter(r => !r.link_label).length;
@@ -233,6 +245,8 @@
       let values;
       if (key.startsWith("cash_detail:")) {
         values = [cashDetail(record)];
+      } else if (key.startsWith("statement_list:")) {
+        values = [statementList(record)];
       } else if (key.startsWith("attachment_list:")) {
         values = [small("Captured " + record.date), attachmentList(record.rows, record.row_count)];
       } else if (key.startsWith("reviewed_receipts:")) {
