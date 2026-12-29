@@ -274,6 +274,8 @@ When the original receipt and bank record both identify the same purchase, inclu
 
 The receipt, purchase and posting dates can differ. Two purchases can have identical amounts on the same day. Leave `matched_bank` absent when the original bank reference is uncertain. A matching purchase reference alone cannot prove file identity or settlement.
 
+A refund can show a positive amount on the receipt. For example, keep `cents` at 1800 for an $18 refund. On a `Credit Card Credit` entry, record the original positive 1800 on the card and negative 1800 across the reversed expense lines. History checks the document against that reversal. A second document on the same credit does not reduce spending again. Review a warning if amounts differ or the credit includes other types of postings. Keep the original signs even when a warning remains.
+
 ## Correct a pending receipt
 
 A pending receipt can include the original text labels `payment_account` and `category`. When you copy the receipt from History, review shows these suggestions from the version you copied. They stay separate from local account codes.

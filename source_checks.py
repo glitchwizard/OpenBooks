@@ -473,6 +473,17 @@ def check_audit_history(label, expected, positions, warnings):
         warnings.append(f"Check {label} history positions. Include each source row from 1 to {expected} once.")
 
 
+def receipt_amount_matches(purchase, records, cents):
+    postings = [(records[p["account"]]["section"], p["cents"]) for p in purchase["postings"]]
+    expenses = [value for section, value in postings if section in ("expense", "other_expense")]
+    if purchase["kind"].strip().casefold() != "credit card credit":
+        return sum(expenses) == cents
+    # A refund receipt shows the magnitude. Only reverse a supported card credit.
+    cards = [value for section, value in postings if section == "card"]
+    return (cards == [cents] and len(expenses) + 1 == len(postings)
+            and all(value < 0 for value in expenses) and sum(expenses) == -cents)
+
+
 def check_links(records, refs, chart, problems, warnings):
     used, mapped, effective, cleared, settled = {}, {}, {}, {}, {}
     positions, charges = {}, {}
@@ -526,9 +537,7 @@ def check_links(records, refs, chart, problems, warnings):
                             "The receipt and bank match must link to the same purchase.")
                 if row.get("party") and purchase.get("party") != row["party"]:
                     raise ValueError("Check the vendor on the linked purchase.")
-                total = sum(p["cents"] for p in purchase["postings"]
-                            if records[p["account"]]["section"] in ("expense", "other_expense"))
-                if "cents" in row and total != row["cents"]:
+                if "cents" in row and not receipt_amount_matches(purchase, records, row["cents"]):
                     warnings[key].append("Review receipt and purchase amounts.")
             elif entity == "time" and row["status"] == "converted":
                 for ref in row.get("links", []):
