@@ -468,6 +468,8 @@ def history_order(item):
 
 def activity_summary(record):
     event = dict(id=record["id"], date=record["date"], action=record.get("action", "Activity unavailable"))
+    if "sent_invoice" in record:
+        event["sent_invoice"] = record["sent_invoice"]
     if record.get("time"):
         event["time"] = record["time"]
         position = record.get("source_order")

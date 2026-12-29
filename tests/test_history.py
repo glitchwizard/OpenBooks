@@ -829,6 +829,23 @@ class HistoryTests(HistoryCase):
         self.assertFalse(self.post([dict(work, description="bad\x00data")])["ready"])
         self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
 
+    def test_identify_sends_among_same_minute_edits_in_both_history_views(self):
+        sale = invoice("A", "one", 1200, invoice_activity=dict(sent_count=2))
+        edit = dict(action="Indirect edit", date=DAY, time=DAY + "T10:01:00Z", links=[sale["id"]])
+        events = [dict(edit, id="activity:" + name, source_order=i)
+                  for i, name in enumerate(("z", "m", "a"), 1)]
+        events[0]["sent_invoice"] = events[2]["sent_invoice"] = sale["id"]
+        events[1]["changes"] = {"last_sent": edit["time"]}
+        self.save([dict(id="customer:one", name="Example"), sale, *events])
+        self.restore()
+        item = self.get("?ref=invoice:A")
+        links = [item["linked_activity"][k] for k in item["related"] if k.startswith("activity:")]
+        for view in (links, self.get("?type=activity")["items"]):
+            self.assertEqual([r["id"] for r in view], [e["id"] for e in events])
+            self.assertEqual([r.get("sent_invoice") for r in view], [sale["id"], None, sale["id"]])
+            self.assertTrue(all(r["action"] == edit["action"] and r["time"] == edit["time"] for r in view))
+            self.assertNotIn("changes", view[1])
+
     def test_send_count_uses_only_explicit_events_across_restore(self):
         sale = invoice("A", "one", 1200, invoice_activity=dict(sent_count=3))
         event = dict(id="activity:first", action="Emailed", actor="Example", date=DAY,
