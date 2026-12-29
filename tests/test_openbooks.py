@@ -337,6 +337,41 @@ class BankReviewTests(LocalServer):
         self.assertEqual(sorted((e["account"], e["cents"]) for e in entries), [("Checking", 1875), ("Interest", -1875)])
         self.assertTrue(all(e["memo"] == e["bank_description"] == "" for e in entries))
 
+    def test_blank_debit_keeps_original_bank_text_and_separate_purchase_description(self):
+        chart = {"csv": "code,name,type,parent,active\ncard1,Studio card,card,,yes"}
+        plan = self.api("POST", chart, path="/api/books/preview")
+        self.api("POST", dict(chart, token=plan["token"]), path="/api/books/chart")
+        self.api("POST", expense(amount="18.75", description="Paper for proofs"), status=201)
+        header = "date,description,amount,id,bank_text\n"
+        csv = header + "2024-02-29,,-18.75,d1,Raw supplier detail"
+        self.assertEqual(self.upload(csv, "card1"), {"added": 1, "skipped": 0})
+        row, = self.lines()
+        self.assertEqual((row["memo"], row["bank_text"], row["kind"]), ("", "Raw supplier detail", None))
+        self.assertEqual(row["matches"], 1)
+        self.decide(row["id"], "match", 1)
+        self.restore_bank_copy()
+        self.assertEqual(self.upload(csv, "card1"), {"added": 0, "skipped": 1})
+        self.upload(csv.replace("Raw supplier detail", "Changed"), "card1", status=400)
+        saved, = self.lines()
+        self.assertEqual((saved["memo"], saved["bank_text"], saved["kind"]), ("", "Raw supplier detail", "match"))
+        self.assertEqual(self.api("GET")["totals"], {"2024-02": 1875})
+        entries = self.api("GET", path="/api/books?start=2024-02-01&end=2024-02-29")["entries"]
+        active = [e for e in entries if e["bank_description"] is not None]
+        self.assertEqual(sorted((e["account"], e["cents"]) for e in active), [("Meals", 1875), ("card1", -1875)])
+        self.assertTrue(all((e["bank_description"], e["bank_text"], e["description"]) ==
+                            ("", "Raw supplier detail", "Paper for proofs") for e in active))
+        self.undo(saved["decision_id"])
+        self.assertEqual(self.lines()[0]["memo"], "")
+        purchase, = self.api("GET")["expenses"]
+        self.assertEqual(purchase["description"], "Paper for proofs")
+
+    def test_blank_debit_requires_both_stable_id_and_original_text(self):
+        self.upload("date,description,amount,bank_text\n2024-02-29,,-20,Raw text", status=400)
+        header = "date,description,amount,id,bank_text\n"
+        for bad in (",Raw", "ref,", "ref,   ", "ref," + "x" * 501):
+            self.upload(header + "2024-02-28,,-10,one,Example\n2024-02-29,,-20," + bad, status=400)
+        self.assertEqual(self.lines(), [])
+
     def test_invalid_import_never_partially_saves(self):
         start = "date,description,amount,id\n2024-02-28,Desk,-123,x\n"
         for bad in ["2024-02-30,Coffee,-1,y", "2024-02-29,Coffee,1.234,y",

@@ -77,6 +77,20 @@ class ParityTests(LocalServer):
         self.assertIn("without a description", next(r for r in lines if r["bank_text"])["hold"])
         self.assertFalse(self.get("books?start=2024-02-01&end=2024-02-29")["entries"])
 
+    def test_blank_debit_stays_pending_even_with_a_raw_text_rule_and_later_transfer(self):
+        self.rule(name="Owner", direction="out", field="bank_text", pattern="Owner",
+                  kind="owner", destination="Owner equity")
+        self.rule(name="Sweep", priority=20, direction="in", account="Savings", pattern="Sweep",
+                  kind="transfer", destination="Checking")
+        self.post("bank/import", account="Checking",
+                  csv="date,description,amount,id,bank_text\n2024-02-01,,-15,d1,Owner draw\n2024-02-02,,-25,d2,Vendor")
+        self.upload("2024-02-02,Sweep,25,t1", "Savings")
+        lines = self.get("bank")["lines"]
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(all(not line["kind"] for line in lines))
+        self.assertIn("debit without a description", next(r for r in lines if r["bank_text"] == "Owner draw")["hold"])
+        self.assertFalse(self.get("books?start=2024-02-01&end=2024-02-29")["entries"])
+
     def test_automatic_rules_transfer_retry_lock_and_undo(self):
         self.rule()
         self.rule(name="Move", priority=20, direction="out", kind="transfer", destination="Savings",
