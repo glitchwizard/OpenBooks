@@ -92,6 +92,14 @@ If an independent activity list shows two payments on one invoice, add `"invoice
 
 Check a warning against the original payment references. Matching counts alone cannot establish the identity of each payment, delivery of an invoice or settlement at the bank.
 
+### Check every page of a payment history
+
+Expand the original history to its oldest available event before counting. Recheck the last row on each page after loading the next one. A previous value may appear only when the earlier version becomes visible.
+
+If you independently counted four events, add `"audit_event_count": 4` to the payment. On each corresponding activity record, include `"audit_payment": "payment:p"` and its original `source_order` from 1 through 4, newest first. Keep the original event references separate from their positions. For related activity outside this payment history, use ordinary `links`.
+
+History warns about count differences and missing, repeated or out-of-range positions. This also checks two identical copies against the supplied total. Leave the total absent or null if unknown. Use zero only for a confirmed empty history. Check the original fields separately, since correct positions alone cannot prove the payment’s identity or settlement.
+
 ### Allocations and unapplied cash
 
 Ordinary allocations take effect on receipt. For a partial payment against several income accounts, supply `categories` on the allocation, an array of original `income` account IDs and positive `cents` in separate objects. They must add to the allocation and stay within the invoice amounts. History never prorates an unknown split.
