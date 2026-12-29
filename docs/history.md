@@ -285,6 +285,10 @@ When the Reviewed list changes as you turn the page, keep each visit under one d
 
 Use the receipt date and positive amount in cents. Keep any displayed `description`, `amount_text` (including separate tax text) and `link_label`. Only include a [transaction observation](#attachment-lists) after checking that row’s destination. Its date and amount can differ from the receipt.
 
+If you checked the document in a row's preview, keep its short reference in `preview_ref`. For example, two $25 receipts can show identical text. When `slip-A` and `slip-B` trade places, **Changed positions** flags both rows. Omit the field for an unchecked preview. Seeing a reference for the first time leaves that position unchanged. **Compare** still detects a missing reference in a copy of the same visit.
+
+Use up to 180 letters, digits, underscores or hyphens, starting with a letter or digit. Keep the same labels within the list. Never include a URL, file path or access token. A preview reference alone cannot establish an original receipt ID, a purchase link or the contents of a file.
+
 Use `action_label` for the separate action shown on that visit. Omit it if you did not see one. History displays the text without offering an undo command or setting the origin of a working receipt link. **Changed positions** highlights two different observed actions at the same position. Seeing a label for the first time leaves the position unchanged. **Compare** still detects a label added, changed or omitted in a copy of the same visit.
 
 In **History → Find records**, open **reviewed receipts** to inspect the visits. History flags changing totals, inconsistent ranges, repeated positions and positions unseen within the largest displayed total. A position can show different receipts over time. A gap can reflect a loading delay. **Compare** checks the sequence even when identical rows appear twice. The observation creates no individual receipts or postings. Verify original identifiers and file contents separately.

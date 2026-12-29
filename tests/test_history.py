@@ -898,7 +898,7 @@ class HistoryTests(HistoryCase):
         blank = dict(again, rows=[])
         moved = dict(stable, visits=[first, blank, again, dict(again, rows=[a, b])])
         result = self.save([moved], changed=True)
-        self.assertIn("Positions with different dates, amounts, descriptions, actions or checked purchases · 2",
+        self.assertIn("Positions with different dates, amounts, descriptions, actions, preview references or checked purchases · 2",
                       result["warnings"][stable["id"]])
         self.restore()
         latest, prior = self.get("?ref=reviewed_receipts:example")["versions"]
@@ -908,6 +908,52 @@ class HistoryTests(HistoryCase):
         self.assertEqual(prior["record"], stable)
         self.assertFalse(self.post([moved], "compare")["agrees"])
         self.assertEqual(self.get("?type=receipt")["total"], 0)
+
+    def test_reviewed_previews_reveal_same_amount_swaps_after_restore(self):
+        row = dict(date=DAY, cents=2500, description="Lunch", action_label="Undo match", link_label="Expense")
+        a, b = dict(row, preview_ref="slip-A"), dict(row, preview_ref="slip-B")
+        first = dict(first=1, last=3, total=3, rows=[a, b, row])
+        again = dict(first=1, last=3, total=3, rows=[b, a, a])
+        key = "reviewed_receipts:trips"
+        record = dict(id=key, date=DAY, visits=[first, again])
+        warnings = self.save([record])["warnings"][key]
+        self.assertTrue(any("preview" in warning and warning.endswith("· 2") for warning in warnings))
+        self.restore()
+        detail = self.get("?ref=" + key)
+        latest, = detail["versions"]
+        self.assertEqual(latest["record"], record)
+        self.assertEqual(latest["position_changes"], [dict(position=n, visits=[1, 2]) for n in (1, 2)])
+        self.assertEqual(self.save([record])["counts"], {"unchanged": 1})
+        self.assertEqual(detail["related"], [])
+        self.assertEqual(self.get()["total"], 1)
+        self.assertEqual(self.get()["report"]["totals"]["expense"], 0)
+
+    def test_reviewed_previews_keep_repeats_and_unknowns_distinct(self):
+        row = dict(date=DAY, cents=2500)
+        seen = dict(row, preview_ref="leaf_2")
+        visit = dict(first=1, last=2, total=2, rows=[seen, row])
+        again = dict(visit, rows=[seen, seen])
+        key = "reviewed_receipts:repeats"
+        record = dict(id=key, date=DAY, visits=[visit, again])
+        self.save([record])
+        version, = self.get("?ref=" + key)["versions"]
+        self.assertEqual(version["position_changes"], [])
+        self.assertEqual(version["record"], record)
+        for replacement in (row, dict(row, preview_ref="leaf_3")):
+            changed = dict(record, visits=[visit, dict(again, rows=[replacement, seen])])
+            diff = self.post([changed], "compare")
+            self.assertEqual(diff["counts"], {"changed": 1})
+            self.assertEqual(diff["items"][0]["fields"], ["visits"])
+            self.assertEqual(diff["differences"], [])
+
+    def test_reviewed_previews_reject_paths_urls_and_invalid_references(self):
+        for value in (None, [], {}, True, 1, "", " ", "file.pdf", "dir/file", "https://example.com/doc",
+                      "x?query=1", "x" * 181):
+            with self.subTest(value=value):
+                row = dict(date=DAY, cents=2500, preview_ref=value)
+                page = dict(first=1, last=1, total=1, rows=[row])
+                record = dict(id="reviewed_receipts:preview", date=DAY, visits=[page])
+                self.assertFalse(self.post([record])["ready"])
 
     def test_reviewed_actions_survive_restore_and_compare_only_observed_labels(self):
         row = dict(date=DAY, cents=1800, link_label="Expense")
@@ -950,7 +996,7 @@ class HistoryTests(HistoryCase):
         last = dict(first=1, last=3, total=3, rows=[ink, ink, paper])
         capture = dict(id=key, date=DAY, visits=[first, again, last])
         result = self.save([capture])
-        self.assertIn("Positions with different dates, amounts, descriptions, actions or checked purchases · 1",
+        self.assertIn("Positions with different dates, amounts, descriptions, actions, preview references or checked purchases · 1",
                       result["warnings"][key])
         self.restore()
         detail = self.get("?ref=" + key)
