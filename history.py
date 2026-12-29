@@ -399,6 +399,53 @@ def spending_comparison(db, records, report, start, end):
                 funded=funded, remaining=difference - funded, entries=entries)
 
 
+def clearing_label(records, account):
+    """A journal label must identify just one account in the current chart."""
+    selected = records.get(account)
+    if not selected or not account.startswith("account:") or selected["section"] not in ("bank", "card"):
+        return None
+
+    def label(record):
+        details = record.get("account_list")
+        if isinstance(details, dict) and "full_name" in details:
+            return details["full_name"]
+        return record["name"]
+
+    name = label(selected)
+    if isinstance(name, str) and name.strip() and not any(
+            key != account and key.startswith("account:") and label(r) == name for key, r in records.items()):
+        return name
+    return None
+
+
+def clearing_status(entry, account, label):
+    """Read only the selected account's original lines, without clearing any transactions."""
+    lines = entry.get("source_lines")
+    if not isinstance(lines, list) or len(lines) != len(entry["postings"]):
+        return "other"
+    day = date.fromisoformat(entry["date"]).strftime("%m/%d/%Y")
+    states = set()
+    for posting, line in zip(entry["postings"], lines):
+        selected = posting["account"] == account
+        if not isinstance(line, dict) or (line.get("Account Name") == label) != selected:
+            return "other"
+        if not selected:
+            continue
+        cents = posting["cents"]
+        # A zero transfer can carry an explicit zero on either side of each line.
+        debit = cents > 0 or (cents == 0 and line.get("Debit") == "0.00")
+        amount, blank = ("Debit", "Credit") if debit else ("Credit", "Debit")
+        dollars, fraction = divmod(abs(cents), 100)
+        formatted = f"{dollars:,}.{fraction:02d}"
+        status = line.get("Cleared")
+        if (line.get("Transaction date") != day or line.get(blank) != ""
+                or line.get(amount) not in (formatted, formatted.replace(",", ""))
+                or status not in ("Cleared", "Reconciled", "Uncleared")):
+            return "other"
+        states.add(status.lower())
+    return "mixed" if len(states) > 1 else next(iter(states), "other")
+
+
 def listing(db, query):
     bills = query.get("view") == "bills"
     start = query.get("start", "1000-01-01")
@@ -437,6 +484,8 @@ def listing(db, query):
         return dict(receipt=receipt[0] if receipt else None, versions=versions, related=sorted(related[selected]), warnings=warnings.get(selected, []),
                     restored=work[0] if work else None)
     found, counts = [], Counter()
+    account = query.get("account")
+    label = clearing_label(records, account)
     default_status = {"timesheet": "observed", "reconciliation": "summary"}
     needle = query.get("q", "").casefold()
     names = {k: v["name"] for k, v in records.items() if kind(k) in ("account", "customer", "vendor", "rule")}
@@ -452,14 +501,19 @@ def listing(db, query):
             continue
         if "date" in row and not start <= row["date"] <= end:
             continue
-        if query.get("account") and query["account"] not in refs[key] + [key]:
+        if account and account not in refs[key] + [key]:
             continue
         if needle and needle not in json.dumps(row, ensure_ascii=False).casefold() and not any(
                 needle in alias.casefold() for r in refs[key] + [key] for alias in aliases.get(r, [])):
             continue
         state = row.get("status", default_status.get(kind(key), "other"))
+        requested = query.get("status")
+        if label and kind(key) == "entry" and "status" not in row:
+            state = clearing_status(row, account, label)
+            if requested:
+                requested = requested.casefold()
         counts[str(state)] += 1
-        if query.get("status") and query["status"] != state:
+        if requested and requested != state:
             continue
         if kind(key) == "reconciliation":
             found.append(dict(id=key, date=row["date"], label=names[row["account"]], status=state,
