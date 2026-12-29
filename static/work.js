@@ -125,6 +125,8 @@
       field("Payment date", day)));
   }
 
+  const isLinked = r => !!(r.expense_id || r.refund_id || r.withdrawal_id);
+
   function receiptForm() {
     editor("Add receipt", [
       field("Original file", input("file", "", { type: "file", required: false, accept: ".jpg,.jpeg,.png,.pdf" })),
@@ -133,7 +135,7 @@
     ], "Add receipt", async fields => ["add", { ...fields, filename: fields.file.name,
       file: await attachment(fields.file) }, "Receipt added for review", result => {
         const added = data.receipts.find(r => r.id === result.id);
-        if (added?.extension && !added.complete && !added.expense_id && !added.refund_id) matchReceipt(added);
+        if (added?.extension && !added.complete && !isLinked(added)) matchReceipt(added);
       }]);
   }
 
@@ -309,7 +311,7 @@
       box("item-actions", h("button", { type: "button", id: "add-items" }, "+ Add items"),
         h("output", { id: "items-total" })),
       small("Items share the category and must add up to the receipt total."));
-    const hasMatches = r.choices.length || r.linked_choices.length || r.refund_choices.length;
+    const hasMatches = r.choices.length || r.linked_choices.length || r.refund_choices.length || r.withdrawal_choices.length;
     const instructions = near
       ? "Receipt · " + fmt(r.paid_on) + " · " + money(r.cents) + ". " +
         (hasMatches ? "Check each transaction within seven days before or after this date." :
@@ -352,7 +354,7 @@
       if (dirty) return ["correct", { ...version, vendor: fields.vendor, amount: fields.amount, paid_on: fields.paid_on },
         "Receipt updated", () => {
           const fresh = data.receipts.find(item => item.id === r.id);
-          if (fresh && !fresh.expense_id && !fresh.refund_id) matchReceipt(fresh);
+          if (fresh && !isLinked(fresh)) matchReceipt(fresh);
         }];
       if (search.disabled) throw new Error("Wait for the nearby transactions and check your selection.");
       if (fields.choice === "create") {
@@ -360,8 +362,13 @@
         return ["link", { ...version, near, kind: "create", category: fields.category, account: fields.account,
           payee: fields.payee, description: fields.description, ...(items.length ? { items } : {}),
           reviewed_matches: r.choices.map(e => e.id), reviewed_linked: r.linked_choices.map(e => e.id),
-          reviewed_refunds: r.refund_choices.map(e => e.id)
+          reviewed_refunds: r.refund_choices.map(e => e.id), reviewed_withdrawals: r.withdrawal_choices.map(e => e.id)
         }, "Expense created"];
+      }
+      const withdrawal = r.withdrawal_choices.find(e => fields.choice === "withdrawal-" + e.id);
+      if (withdrawal) {
+        return ["link", { ...version, near, kind: "withdrawal", withdrawal_id: withdrawal.id,
+          expected_withdrawal: withdrawal }, "Receipt linked to owner withdrawal #" + withdrawal.id];
       }
       const refund = r.refund_choices.find(e => fields.choice === "refund-" + e.id);
       if (refund) {
@@ -401,6 +408,7 @@
       radio.onchange = () => {
         create.hidden = create.disabled = value !== "create";
         submit.textContent = value === "create" ? "Create expense"
+          : value.startsWith("withdrawal-") ? "Link withdrawal"
           : value.startsWith("refund-") ? "Link refund"
           : value.startsWith("additional-") ? "Link another document" : "Link expense";
         submit.disabled = false;
@@ -410,13 +418,23 @@
     const details = e => [near ? fmt(e.paid_on) : "", receiptCategory(e), funding(e), purchaseDetail(e)]
       .filter(Boolean).join(" · ");
     for (const e of r.choices) {
-      option(String(e.id), (r.refund_choices.length ? "Purchase · " : "") + payeeLabel(e) + " · #" + e.id, details(e));
+      option(String(e.id), (r.refund_choices.length || r.withdrawal_choices.length ? "Purchase · " : "") + payeeLabel(e) + " · #" + e.id, details(e));
     }
     if (r.linked_choices.length) {
       group.append(note("These purchases already have documents. Link another only if it covers the same purchase. Spending stays the same."));
       for (const e of r.linked_choices) {
         option("additional-" + e.id, "Add to " + payeeLabel(e) + " · #" + e.id,
           details(e) + " · Already linked · " + documentNames(e));
+      }
+    }
+    if (r.withdrawal_choices.length) {
+      group.append(note("These card charges are recorded against equity. Linking a receipt leaves spending unchanged."));
+      for (const e of r.withdrawal_choices) {
+        option("withdrawal-" + e.id, "Owner withdrawal · #" + e.id,
+          ["Bank #" + e.line_id, fmt(e.paid_on), money(e.cents) + " debit", funding(e), receiptCategory(e),
+            e.description, e.bank_text ? "Bank text · " + e.bank_text : "",
+            e.documents.length ? "Already linked · " + documentNames(e) : "No linked documents"]
+            .filter(Boolean).join(" · "));
       }
     }
     if (r.refund_choices.length) {
@@ -434,13 +452,13 @@
 
   function receiptStatus(r) {
     if (!r.complete) return badge("Missing details", "neutral");
-    const count = r.choices.length + r.linked_choices.length + r.refund_choices.length;
+    const count = r.choices.length + r.linked_choices.length + r.refund_choices.length + r.withdrawal_choices.length;
     return badge(count === 0 ? "No match" : count === 1 ? "Possible match" : count + " possible matches");
   }
 
   function receiptBankEntry(entry) {
     if (!entry) return null;
-    const label = entry.kind === "refund" ? "Card refund" :
+    const label = entry.kind === "owner" ? "Owner withdrawal" : entry.kind === "refund" ? "Card refund" :
       entry.kind === "match" ? "Matched to expense" : "Created expense";
     return h("details", { className: "receipt-bank" },
       h("summary", {}, "Bank #" + entry.id + " · " + fmt(entry.posted_on)),
@@ -460,25 +478,29 @@
   }
 
   function receipts() {
-    $("#intro").textContent = "Review the original, correct missing details and check for an existing purchase or card refund first.";
+    $("#intro").textContent = "Review the original, correct missing details and check for an existing purchase, card refund or owner withdrawal first.";
     actions.append(h("a", { href: "/history#bills" }, "Pending bills"), action("+ Add receipt", receiptForm, "primary"));
     page.replaceChildren();
     for (const linked of [false, true]) {
-      const items = data.receipts.filter(r => !!(r.expense_id || r.refund_id) === linked);
+      const items = data.receipts.filter(r => isLinked(r) === linked);
       const rows = items.map(r => row(caption(r.vendor || r.filename || "Receipt #" + r.id,
         [r.paid_on ? fmt(r.paid_on) : "Date unknown", r.vendor && r.filename, r.source_ref,
           linked && "Receipt #" + r.id].filter(Boolean).join(" · ")),
         r.extension ? h("a", { href: "/api/receipts/file?id=" + r.id, download: "" },
           "Download " + r.extension.toUpperCase()) : null,
-        r.refund_id ? box("caption", strong("Linked card refund"), small([payeeLabel(r), receiptCategory(r),
+        r.withdrawal_id ? box("caption", strong("Linked owner withdrawal"),
+          small([funding(r), receiptCategory(r), "Withdrawal #" + r.withdrawal_id, fmt(r.bank_entry.posted_on)].join(" · ")),
+          receiptBankEntry(r.bank_entry))
+          : r.refund_id ? box("caption", strong("Linked card refund"), small([payeeLabel(r), receiptCategory(r),
           funding(r), "Refund #" + r.refund_id, fmt(r.refund_date)].join(" · ")), receiptBankEntry(r.bank_entry))
           : linked ? linkedPurchase(r)
           : receiptStatus(r),
         r.cents ? price(r.cents) : small("Amount unknown"), linked ? action("Unlink", () => confirmAction("Unlink receipt?",
-          "The " + money(r.expense_cents ?? r.cents) + (r.refund_id ? " card refund" : " expense") +
+          "The " + money(r.expense_cents ?? r.cents) + (r.withdrawal_id ? " owner withdrawal" : r.refund_id ? " card refund" : " expense") +
             " stays in your books. Only the receipt returns to review.",
           "Unlink", "unlink", { id: r.id, revision: r.revision,
-            ...(r.refund_id ? { refund_id: r.refund_id } : { expense_id: r.expense_id }) }, "Receipt unlinked"))
+            ...(r.withdrawal_id ? { withdrawal_id: r.withdrawal_id }
+              : r.refund_id ? { refund_id: r.refund_id } : { expense_id: r.expense_id }) }, "Receipt unlinked"))
           : action("Review", () => matchReceipt(r))));
       page.append(card((linked ? "Linked" : "For review") + " · " + items.length,
         rows.length ? rows : empty(linked ? "Linked receipts will appear here." : "No receipts waiting for review.")));
