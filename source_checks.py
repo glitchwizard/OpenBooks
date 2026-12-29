@@ -331,7 +331,7 @@ def check_attachment_list(record, link, warning):
         try:
             require(isinstance(row, dict), "Expected attachment details.")
             require(not set(row) - {"uploaded", "file_type", "size", "name", "link_label", "transaction",
-                                    "thumbnail_ref", "preview_ref"},
+                                    "thumbnail_shown", "thumbnail_ref", "preview_ref"},
                     "Use only the displayed attachment details.")
             try:
                 validate_date(row.get("uploaded"))
@@ -342,6 +342,10 @@ def check_attachment_list(record, link, warning):
             for field in ("name", "link_label"):
                 if field in row:
                     required_text(row, field, 255)
+            if "thumbnail_shown" in row:
+                require(type(row["thumbnail_shown"]) is bool, "Use true or false for thumbnail display.")
+                require(row["thumbnail_shown"] or "thumbnail_ref" not in row,
+                        "A thumbnail reference requires a displayed thumbnail.")
             documents = check_observation(row, link)
             if "transaction" in row:
                 by_entry[row["transaction"]["entry"]].append((position, row))

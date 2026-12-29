@@ -171,6 +171,7 @@
           strong((start + i + 1) + " · " + (r.name || "Name unavailable")),
           small([r.uploaded, r.file_type, r.size].join(" · ")),
           small(r.link_label ? "Displayed link · " + r.link_label : "No link label shown"),
+          r.thumbnail_shown == null ? null : small(r.thumbnail_shown ? "Thumbnail displayed" : "Thumbnail not displayed"),
           r.thumbnail_ref ? small("Thumbnail reference · " + r.thumbnail_ref) : null,
           r.preview_ref ? small("Preview reference · " + r.preview_ref) : null,
           ...transactionDocuments(r), observedTransaction(r))));
