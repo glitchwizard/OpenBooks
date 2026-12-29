@@ -423,8 +423,9 @@
       group.append(note("These credits are already on the card. Linking a document leaves balances and spending unchanged."));
       for (const e of r.refund_choices) {
         option("refund-" + e.id, "Card refund · " + payeeLabel(e) + " · #" + e.id,
-          [fmt(e.paid_on), money(e.cents) + " credit", funding(e), receiptCategory(e),
-            e.description, e.documents.length ? "Already linked · " + documentNames(e) : "No linked documents"]
+          ["Bank #" + e.line_id, fmt(e.paid_on), money(e.cents) + " credit", funding(e), receiptCategory(e),
+            e.description, e.bank_text ? "Bank text · " + e.bank_text : "",
+            e.documents.length ? "Already linked · " + documentNames(e) : "No linked documents"]
             .filter(Boolean).join(" · "));
       }
     }
@@ -439,9 +440,11 @@
 
   function receiptBankEntry(entry) {
     if (!entry) return null;
+    const label = entry.kind === "refund" ? "Card refund" :
+      entry.kind === "match" ? "Matched to expense" : "Created expense";
     return h("details", { className: "receipt-bank" },
       h("summary", {}, "Bank #" + entry.id + " · " + fmt(entry.posted_on)),
-      small((entry.kind === "match" ? "Matched to expense" : "Created expense") + " · " + money(entry.cents)),
+      small(label + " · " + (entry.cents > 0 ? "+" : "") + money(entry.cents)),
       small("Description · " + (entry.memo || "No description")),
       entry.bank_text ? small("Bank text · " + entry.bank_text) : null);
   }
@@ -467,8 +470,8 @@
           linked && "Receipt #" + r.id].filter(Boolean).join(" · ")),
         r.extension ? h("a", { href: "/api/receipts/file?id=" + r.id, download: "" },
           "Download " + r.extension.toUpperCase()) : null,
-        r.refund_id ? caption("Linked card refund", [payeeLabel(r), receiptCategory(r),
-          funding(r), "Refund #" + r.refund_id, fmt(r.refund_date)].join(" · "))
+        r.refund_id ? box("caption", strong("Linked card refund"), small([payeeLabel(r), receiptCategory(r),
+          funding(r), "Refund #" + r.refund_id, fmt(r.refund_date)].join(" · ")), receiptBankEntry(r.bank_entry))
           : linked ? linkedPurchase(r)
           : receiptStatus(r),
         r.cents ? price(r.cents) : small("Amount unknown"), linked ? action("Unlink", () => confirmAction("Unlink receipt?",

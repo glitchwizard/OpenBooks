@@ -663,7 +663,9 @@ class DocumentTests(LocalServer):
         self.post("receipts/link", id=2, near=True, **dict(link, expected_refund=fresh))
         self.restore_receipts()
         rows = self.get("receipts")["receipts"]
-        self.assertTrue(all(r["description"] is None and "items" not in r and r["bank_entry"] is None for r in rows))
+        self.assertTrue(all(r["description"] is None and "items" not in r for r in rows))
+        entry = dict(id=1, kind="refund", posted_on=DAY, cents=1800, memo="Return", bank_text=None)
+        self.assertEqual([r["bank_entry"] for r in rows], [entry, entry])
         self.assertEqual([(r["expense_id"], r["refund_id"], r["paid_on"], r["refund_date"]) for r in rows],
                          [(None, 1, DAY, DAY), (None, 1, "2024-01-04", DAY)])
         self.assertEqual(self.original("receipts/file?id=1"), PDF)
@@ -672,11 +674,45 @@ class DocumentTests(LocalServer):
         self.post("receipts/unlink", 400, id=1, refund_id=1, revision=1)
         self.post("receipts/unlink", id=1, refund_id=1, revision=2)
         self.post("bank/undo", 400, decision_id=1)
-        self.assertEqual(self.get("receipts")["receipts"][1]["refund_id"], 1)
+        released, linked = self.get("receipts")["receipts"]
+        self.assertIsNone(released["bank_entry"])
+        self.assertEqual((linked["refund_id"], linked["bank_entry"]), (1, entry))
         self.post("receipts/unlink", id=2, refund_id=1, revision=2)
         self.assertEqual(books(), before)
         self.assertEqual(self.get("receipts")["receipts"][0]["choices"], [debit])
         self.post("bank/undo", decision_id=1)
+
+    def test_equal_refunds_show_the_actual_bank_line_before_and_after_linking(self):
+        chart = "code,name,type,parent,active\ncard1,Company card,card,,yes"
+        self.post("books/chart", csv=chart, token=self.post("books/preview", csv=chart)["token"])
+        self.post("bank/import", account="card1", csv="date,description,amount,id,bank_text\n"
+                  f"{DAY},Return,18,a,North desk\n{DAY},Return,18,b,South desk\n{DAY},Shop,-18,c,Equal charge")
+        for line in (2, 1):
+            self.post("bank/decide", id=line, kind="refund", account="Office supplies", payee="Shop")
+        self.post("bank/decide", id=3, kind="create", category="Office supplies", payee="Shop")
+        self.post("receipts/add", vendor="Shop", paid_on=DAY, amount="18")
+        self.post("receipts/add", vendor="Shop", paid_on="2024-01-10", amount="18")
+        exact, nearby = self.get("receipts")["receipts"]
+        self.assertEqual(len(exact["choices"]), 1)
+        self.assertFalse(nearby["refund_choices"])
+        choices = self.get("receipts?near=1&id=2&revision=1")["refund_choices"]
+        self.assertEqual(choices, exact["refund_choices"])
+        self.assertEqual([(r["id"], r["line_id"], r["bank_text"]) for r in choices],
+                         [(1, 2, "South desk"), (2, 1, "North desk")])
+        south, north = choices
+        self.post("receipts/link", 400, kind="refund", id=1, refund_id=1,
+                  expected_refund=dict(south, bank_text="North desk"))
+        self.post("receipts/link", kind="refund", id=1, refund_id=1, expected_refund=south)
+        self.post("receipts/link", kind="refund", id=2, refund_id=2, expected_refund=north, near=True)
+        self.restore_receipts()
+        rows = self.get("receipts")["receipts"]
+        for r, choice in zip(rows, choices, strict=True):
+            self.assertEqual(r["refund_id"], choice["id"])
+            self.assertIsNone(r["expense_id"])
+            self.assertEqual(r["bank_entry"], dict(id=choice["line_id"], kind="refund", posted_on=DAY,
+                                                    cents=1800, memo="Return", bank_text=choice["bank_text"]))
+        self.assertEqual({r["decision_id"]: r["id"] for r in self.get("bank")["lines"] if r["kind"] == "refund"},
+                         {1: 2, 2: 1})
 
     def test_recheck_refund_identity_account_amount_dates_and_receipt_revision(self):
         self.record_card_refund()

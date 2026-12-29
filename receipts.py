@@ -180,7 +180,7 @@ PURCHASES = """
 
 REFUNDS = """
     SELECT d.id, d.refund_payee AS payee, d.target AS category, b.id AS line_id,
-           b.posted_on AS paid_on, b.cents, b.account, b.memo AS description,
+           b.posted_on AS paid_on, b.cents, b.account, b.memo AS description, b.bank_text,
            (SELECT json_group_array(json_object('id', id, 'revision', revision, 'filename', filename))
             FROM (SELECT id, revision, filename FROM receipts WHERE refund_id=d.id ORDER BY id)) AS documents
     FROM bank_decisions d JOIN bank_lines b ON b.decision_id=d.id
@@ -228,7 +228,10 @@ def listing(db):
                r.revision, r.source_ref, r.link_origin, r.refund_id, e.description,
                coalesce(e.payee, rd.refund_payee) AS payee, coalesce(e.category, rd.target) AS category,
                e.paid_on AS expense_date, e.cents AS expense_cents, rb.posted_on AS refund_date,
-               CASE WHEN b.id IS NOT NULL THEN json_object(
+               CASE WHEN rb.id IS NOT NULL THEN json_object(
+                   'id', rb.id, 'kind', rd.kind, 'posted_on', rb.posted_on,
+                   'cents', rb.cents, 'memo', rb.memo, 'bank_text', rb.bank_text
+               ) WHEN b.id IS NOT NULL THEN json_object(
                    'id', b.id, 'kind', d.kind, 'posted_on', b.posted_on,
                    'cents', b.cents, 'memo', b.memo, 'bank_text', b.bank_text
                ) END AS bank_entry,
