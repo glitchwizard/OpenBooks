@@ -48,10 +48,16 @@
   const pretty = obj => element("pre", JSON.stringify(obj, null, 2), "source-values");
   const count = counts => Object.entries(counts).map(([k, v]) => v + " " + k).join(" · ");
 
+  function reportLabels(line) {
+    const field = key => !Object.hasOwn(line, key) ? "Not supplied"
+      : line[key] === "" ? "Blank" : "“" + line[key] + "”";
+    return [small(line.type), small("Reference · " + field("reference")), small("Payee · " + field("payee"))];
+  }
+
   function changeReport(lines) {
     return detail("Change report · " + lines.length, lines.map((line, index) =>
       block("source-line", strong((index + 1) + ". " + line.change + " · " + line.date),
-        small([line.type, line.reference, line.payee].filter(Boolean).join(" · ")),
+        reportLabels(line),
         row(small("Original amount"), strong(money(line.original))),
         row(small("Current amount"), strong(money(line.current))),
         row(small("Amount change"), strong(money(line.amount_change))))));
@@ -68,9 +74,12 @@
       groups.cleared_in = "Cleared deposits";
     }
     const balance = (title, value) => row(small(title), strong(money(value)));
+    const cleared = key => {
+      const count = report.cleared_counts?.[key];
+      return balance(count === undefined ? groups[key] : groups[key] + " (" + count + ")", report[key]);
+    };
     return block("choices", strong("Register comparison"),
-      balance("Opening", report.opening), balance(groups.cleared_out, report.cleared_out),
-      balance(groups.cleared_in, report.cleared_in),
+      balance("Opening", report.opening), cleared("cleared_out"), cleared("cleared_in"),
       Object.hasOwn(report, "outstanding") ? balance(groups.outstanding, report.outstanding)
         : row(small(groups.outstanding), strong("Not shown on report")),
       balance("Register at statement end", report.register),
@@ -80,8 +89,8 @@
         : row(small("Later activity"), strong("Not shown on report")),
       report.change_lines ? changeReport(report.change_lines) : null,
       detail("Original report lines · " + report.lines.length, report.lines.map((line, index) =>
-        row(caption((index + 1) + ". " + groups[line.group] + " · " + line.date,
-          [line.type, line.reference, line.payee].filter(Boolean).join(" · ")), strong(money(line.cents))))));
+        row(block("caption", strong((index + 1) + ". " + groups[line.group] + " · " + line.date),
+          reportLabels(line)), strong(money(line.cents))))));
   }
 
   function observedTransaction(r) {

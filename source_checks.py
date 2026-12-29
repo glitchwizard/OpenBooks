@@ -104,6 +104,7 @@ def check_reconciliation_detail(row):
     items = report.get("lines")
     require(isinstance(items, list), "Supply the original reconciliation lines.")
     totals = Counter()
+    counts = Counter()
     for item in items:
         require(isinstance(item, dict) and item.get("group") in groups, "Check the reconciliation line group.")
         group = item["group"]
@@ -114,6 +115,15 @@ def check_reconciliation_detail(row):
         require((group != "cleared_out" or value <= 0) and (group != "cleared_in" or value >= 0),
                 "Check the direction of cleared payments and deposits.")
         totals[group] += value
+        counts[group] += 1
+    if "cleared_counts" in report:
+        original = report["cleared_counts"]
+        require(isinstance(original, dict) and original and set(original) <= {"cleared_out", "cleared_in"},
+                "Supply the original count for at least one cleared section.")
+        for group, expected in original.items():
+            require(type(expected) is int and expected >= 0, "Use a nonnegative whole number for a cleared count.")
+            require(counts[group] == expected,
+                    f"Check {group.replace('_', ' ')} lines. The report lists {expected} and you supplied {counts[group]}.")
     for group in groups:
         # An absent section is different from rows that happen to net to zero.
         if group == "outstanding" and group not in report:
