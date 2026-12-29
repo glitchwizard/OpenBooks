@@ -150,7 +150,8 @@ def process(db, first):
             continue
         payload = dict(id=key, kind=rule["kind"], account=rule["destination"], near=True)
         if not row["memo"]:
-            hold = "Review this credit without a description"
+            direction = "debit" if row["cents"] < 0 else "credit"
+            hold = f"Review this {direction} without a description"
         elif (count > 1 or conflict(row, choices) or (not transfer and pairs)
                 or rule["destination"] not in active or row["account"] not in active):
             hold = "Check overlapping rules, matches, dates and bank IDs"

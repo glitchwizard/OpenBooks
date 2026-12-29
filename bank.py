@@ -109,9 +109,12 @@ def parse_csv(content):
                 cents = amount_in_cents(amount[1:] if amount.startswith(("-", "+")) else amount)
             except ValueError as exc:
                 raise ValueError(f"Check the date or amount on line {reader.line_num}.") from exc
-            if not row["description"] and (not ref or amount.startswith("-")):
-                raise ValueError(f"A blank description requires a positive amount and a unique id on line {reader.line_num}.")
             raw = row.get("bank_text") or None
+            if not row["description"]:
+                if not ref:
+                    raise ValueError(f"A blank description requires a unique id on line {reader.line_num}.")
+                if amount.startswith("-") and not raw:
+                    raise ValueError(f"Include bank_text for a debit without a description on line {reader.line_num}.")
             if raw and len(raw) > 500:
                 raise ValueError(f"Use up to 500 characters of bank text on line {reader.line_num}.")
             rows.append((row["date"], row["description"], -cents if amount.startswith("-") else cents, ref, raw))
