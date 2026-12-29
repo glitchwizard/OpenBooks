@@ -602,6 +602,70 @@ class DocumentTests(LocalServer):
         self.post("receipts/link", 400, id=1, **selection)
         self.post("receipts/link", id=1, **dict(selection, revision=2))
 
+    def test_explicit_difference_preserves_both_totals_documents_and_postings(self):
+        self.post("bank/import", account="Checking", csv=f"date,description,amount\n{DAY},Shop,-24")
+        self.post("bank/decide", kind="create", id=1, category="Office supplies", payee="Shop")
+        self.post("receipts/add", vendor="Shop", amount="24", paid_on=DAY)
+        self.post("receipts/link", id=1, kind="match", expense_id=1)
+        self.post("receipts/add", vendor="Shop", amount="20", paid_on=DAY, filename="shop.pdf", file=FILE)
+        query = "receipts?different=1&id=2&revision=1"
+        before = self.get("receipts")
+        near = self.get("receipts?near=1&id=2&revision=1")
+        for review in (before["receipts"][0], near):
+            self.assertFalse(review["choices"] or review["linked_choices"])
+        self.assertFalse(self.get("receipts?different=1&id=2&revision=1").get("choices"))
+        choice, = self.get(query)["purchases"]
+        self.assertEqual(self.get("receipts"), before)
+        self.assertEqual(choice["documents"][0]["id"], 1)
+        self.assertEqual((choice["paid_on"], choice["cents"], choice["account"]), (DAY, 2400, "Checking"))
+        selected = dict(id=2, revision=1, expense_id=1, expected_expense=choice)
+        for kind in ("match", "additional", "difference"):
+            self.post("receipts/link", 400, kind=kind, **selected)
+        for value in (False, 1, "yes"):
+            self.post("receipts/link", 400, kind="difference", acknowledge_difference=value, **selected)
+
+        def postings():
+            with closing(sqlite3.connect(self.server.db_path)) as db:
+                return db.execute("SELECT * FROM postings ORDER BY entry,account").fetchall()
+
+        original = postings()
+        self.post("receipts/link", kind="difference", acknowledge_difference=True, **selected)
+        self.restore_receipts()
+        linked, other = self.get("receipts")["receipts"]
+        self.assertEqual((linked["expense_id"], linked["cents"], linked["expense_cents"]), (1, 2000, 2400))
+        self.assertEqual(self.original("receipts/file?id=2"), PDF)
+        self.assertEqual(postings(), original)
+        self.assertEqual(self.api("GET")["totals"], {"2024-01": 2400})
+        self.post("receipts/unlink", id=2, expense_id=1, revision=2)
+        pending, retained = self.get("receipts")["receipts"]
+        self.assertEqual(retained, other)
+        self.assertIsNone(pending["expense_cents"])
+        self.assertEqual(pending["cents"], 2000)
+        self.assertEqual(postings(), original)
+        self.assertEqual(len(self.get("bank")["lines"]), 1)
+
+    def test_difference_rechecks_dates_amount_purchase_documents_and_receipt(self):
+        for day, amount in [(DAY, "20"), ("2024-01-04", "16"), ("2024-01-19", "21")]:
+            self.api("POST", expense(amount=amount, paid_on=day), status=201)
+        self.post("receipts/add", vendor="Shop", amount="20", paid_on=DAY)
+        self.post("receipts/add", vendor="Shop", amount="16", paid_on="2024-01-04")
+        query = "receipts?different=1&id=1&revision=1"
+        choice, = self.get(query)["purchases"]
+        self.assertEqual((choice["id"], choice["cents"]), (2, 1600))
+        selection = dict(id=1, revision=1, kind="difference", expense_id=2, acknowledge_difference=True)
+        self.post("receipts/link", 400, **selection)
+        selection["expected_expense"] = choice
+        self.api("PATCH", dict(id=2, category="Travel"))
+        self.post("receipts/link", 400, **selection)
+        selection["expected_expense"], = self.get(query)["purchases"]
+        self.post("receipts/link", id=2, expense_id=2, kind="match")
+        self.post("receipts/link", 400, **selection)
+        selection["expected_expense"], = self.get(query)["purchases"]
+        self.post("receipts/correct", id=1, revision=1, vendor="Shop", amount="20", paid_on=DAY)
+        self.post("receipts/link", 400, **selection)
+        self.post("receipts/link", **dict(selection, revision=2))
+        self.assertEqual(self.get("receipts")["receipts"][0]["expense_cents"], 1600)
+
     def test_upgrade_of_revisioned_receipts_does_not_guess_link_origin(self):
         path = self.server.db_path.with_suffix(".reviewed")
         with closing(sqlite3.connect(path)) as db, db:

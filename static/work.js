@@ -255,6 +255,43 @@
     return hints.length ? box("receipt-suggestions", strong("Suggestions from History"), hints.map(note)) : null;
   }
 
+  const documentNames = e => e.documents.map(d => d.filename ? d.filename + " (#" + d.id + ")" : "Receipt #" + d.id).join(", ");
+  const amountDifference = (r, cents) => "Receipt " + money(r.cents) + " · Expense " + money(cents) +
+    " · Difference " + money(Math.abs(cents - r.cents));
+
+  function reviewDifference(r, purchases) {
+    const group = box("choices");
+    const acknowledge = input("verified", "yes", { type: "checkbox", disabled: true });
+    const edit = box("choices",
+      strong(r.vendor + " · Receipt " + money(r.cents) + " · " + fmt(r.paid_on)),
+      note("These purchases have different amounts and are within seven days of the receipt date. " +
+        "Only link a purchase you have independently verified. Both amounts will stay in your books."),
+      group, purchases.length ? h("label", { className: "option" }, acknowledge,
+        "I verified that this receipt belongs to the selected purchase despite the different totals.") :
+        note("No purchases with a different total in this date range."));
+    const content = box(r.extension ? "receipt-review with-original" : "receipt-review", receiptOriginal(r), edit);
+    const submit = editor("Check a different amount", [content], "Link with difference", fields => {
+      const selected = purchases.find(e => String(e.id) === fields.purchase);
+      if (!selected || fields.verified !== "yes") throw new Error("Verify the selected purchase and both amounts.");
+      return ["link", { id: r.id, revision: r.revision, kind: "difference", expense_id: selected.id,
+        expected_expense: selected, acknowledge_difference: true }, "Receipt linked with an amount difference"];
+    });
+    submit.disabled = true;
+    acknowledge.onchange = () => { submit.disabled = !acknowledge.checked; };
+    for (const e of purchases) {
+      const radio = input("purchase", String(e.id), { type: "radio" });
+      radio.onchange = () => {
+        acknowledge.disabled = acknowledge.checked = false;
+        submit.disabled = true;
+      };
+      const details = [fmt(e.paid_on), data.labels[e.category] || e.category, funding(e), purchaseDetail(e),
+        e.documents ? "Already linked · " + documentNames(e) : "No linked documents"];
+      group.append(h("label", { className: "option" }, radio, box("caption",
+        strong(payeeLabel(e) + " · Expense #" + e.id), strong(amountDifference(r, e.cents)),
+        small(details.filter(Boolean).join(" · ")))));
+    }
+  }
+
   function matchReceipt(r, near = false) {
     const proposed = receiptFields(r);
     const category = choices("category", data.categories);
@@ -275,19 +312,25 @@
       : "Complete all three fields to check for matching transactions.";
     const version = { id: r.id, revision: r.revision };
     const searchError = h("small", { className: "error", role: "alert", hidden: true });
-    const search = action("Search nearby dates", async () => {
-      if (submit.form.querySelector("footer button").disabled) return;
+    const search = action("Search nearby dates", () => lookup(false));
+    const different = action("Check a different amount", () => lookup(true));
+    async function lookup(checkDifference) {
+      if (submit.form.querySelector("footer button").disabled || search.disabled) return;
       searchError.hidden = true;
-      search.disabled = true;
+      search.disabled = different.disabled = true;
       try {
-        const result = await request("/api/receipts?near=1&" + new URLSearchParams(version));
-        if (dialog.open && search.isConnected && !dirty) matchReceipt({ ...r, ...result }, true);
+        const query = new URLSearchParams({ ...version, [checkDifference ? "different" : "near"]: 1 });
+        const result = await request("/api/receipts?" + query);
+        if (!dialog.open || !different.isConnected || dirty) return;
+        if (checkDifference) reviewDifference(r, result.purchases);
+        else matchReceipt({ ...r, ...result }, true);
       } catch (error) {
         searchError.hidden = false;
         searchError.textContent = error.message;
-      } finally { search.disabled = false; }
-    });
-    const review = box("choices", note(instructions), r.complete && !near ? search : null, searchError, group, create);
+      } finally { search.disabled = different.disabled = false; }
+    }
+    const review = box("choices", note(instructions), r.complete && !near ? search : null,
+      r.complete ? different : null, searchError, group, create);
     const changed = note("Save your corrections to check for matches. This does not record a purchase.");
     changed.hidden = true;
     const status = h("small", { role: "status", className: "receipt-status" });
@@ -353,7 +396,6 @@
       group.append(h("label", { className: "option" }, radio, caption(title, hint)));
     };
     const details = e => [near ? fmt(e.paid_on) : "", e.category, funding(e), purchaseDetail(e)].filter(Boolean).join(" · ");
-    const documents = e => e.documents.map(d => d.filename ? d.filename + " (#" + d.id + ")" : "Receipt #" + d.id).join(", ");
     for (const e of r.choices) {
       option(String(e.id), (r.refund_choices.length ? "Purchase · " : "") + payeeLabel(e) + " · #" + e.id, details(e));
     }
@@ -361,7 +403,7 @@
       group.append(note("These purchases already have documents. Link another only if it covers the same purchase. Spending stays the same."));
       for (const e of r.linked_choices) {
         option("additional-" + e.id, "Add to " + payeeLabel(e) + " · #" + e.id,
-          details(e) + " · Already linked · " + documents(e));
+          details(e) + " · Already linked · " + documentNames(e));
       }
     }
     if (r.refund_choices.length) {
@@ -369,7 +411,7 @@
       for (const e of r.refund_choices) {
         option("refund-" + e.id, "Card refund · " + payeeLabel(e) + " · #" + e.id,
           [fmt(e.paid_on), money(e.cents) + " credit", funding(e), data.labels[e.category] || e.category,
-            e.description, e.documents.length ? "Already linked · " + documents(e) : "No linked documents"]
+            e.description, e.documents.length ? "Already linked · " + documentNames(e) : "No linked documents"]
             .filter(Boolean).join(" · "));
       }
     }
@@ -396,12 +438,13 @@
           "Download " + r.extension.toUpperCase()) : null,
         r.refund_id ? caption("Linked card refund", [payeeLabel(r), data.labels[r.category] || r.category,
           funding(r), "Refund #" + r.refund_id, fmt(r.refund_date)].join(" · "))
-          : linked ? caption(origins[r.link_origin] || "Link origin unknown",
+          : linked ? caption(r.expense_cents !== r.cents ? "Amount difference · " + amountDifference(r, r.expense_cents)
+            : origins[r.link_origin] || "Link origin unknown",
           payeeLabel(r) + " · " + r.category + " · " + funding(r) + " · #" + r.expense_id +
           (r.paid_on !== r.expense_date ? " · Expense " + fmt(r.expense_date) : ""))
           : receiptStatus(r),
         r.cents ? price(r.cents) : small("Amount unknown"), linked ? action("Unlink", () => confirmAction("Unlink receipt?",
-          "The " + money(r.cents) + (r.refund_id ? " card refund" : " expense") +
+          "The " + money(r.expense_cents ?? r.cents) + (r.refund_id ? " card refund" : " expense") +
             " stays in your books. Only the receipt returns to review.",
           "Unlink", "unlink", { id: r.id, revision: r.revision,
             ...(r.refund_id ? { refund_id: r.refund_id } : { expense_id: r.expense_id }) }, "Receipt unlinked"))
