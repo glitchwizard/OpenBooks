@@ -49,6 +49,14 @@ Expand **Account activity** and choose an account to trace each change from the 
 
 For example, a $40 advance received on March 3 and applied to an invoice on March 12 can appear twice in Unapplied cash. The March 3 credit and March 12 debit both link to the original payment entry. A report starting March 12 includes the credit in the opening balance and shows only the debit. These dates describe the cash report. Its rows can combine source lines. A year carry on the first day is part of the opening balance. Later carries appear separately, with **Calculated** where there is no original closing entry.
 
+### Check both sides of a bank deposit
+
+Open **History → Cash reports → Deposit detail** for the selected dates. Each pair links to the original journal entry. Read the bank line once. For a $41.23 deposit, both the bank line and its offset display $41.23. For a $17.60 payment, the bank line displays $17.60 and the offset displays −$17.60. These display signs leave the journal and cash totals unchanged. Verify settlement and processing fees separately.
+
+The view reconstructs pairs from saved journal lines. It requires a bank debit followed by a single matching credit to income, other income or equity for `Deposit`, or to an asset for `Payment`. Both original `source_lines` need the matching account, date and amounts described above, the same `Transaction type` as the entry, and text for `Num`, `Name`, `Description` and `Cleared`. Preserve empty text when a field is blank. Each line keeps its own clearing label.
+
+Use **Review original entries** to inspect missing or inconsistent lines, ambiguous accounts and other layouts such as split deposits. The section appears only when the date range contains deposit or payment journal entries. Check the pairs against an independent deposit report to find omissions.
+
 ### Keep the rows behind a cash income movement
 
 An income account can show one payment entry for several invoice lines. To keep the original detail, import one `cash_detail` record per observed cash-basis income account report. Use a distinct source reference for each report and keep its complete dates. For example, a $7.50 adjustment on January 30 reverses on February 4 in two rows.

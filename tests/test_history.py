@@ -65,6 +65,70 @@ class HistoryCase(LocalServer):
 
 
 class HistoryTests(HistoryCase):
+    def deposit_pair(self, ref, bank, offset, kind="Deposit"):
+        first = {"Transaction type": kind, "Transaction date": "01/31/2024", "Account Name": bank,
+                 "Debit": "1,200.00", "Credit": "", "Cleared": "Reconciled",
+                 "Num": "007", "Name": "Pine", "Description": ""}
+        second = dict(first, Debit="", Credit="1200.00", Cleared="Uncleared" if kind == "Deposit" else "",
+                      Num="", Name="", Description="Offset only")
+        second["Account Name"] = offset
+        return entry(ref, bank, offset, 120000, kind=kind, source_lines=[first, second])
+
+    def test_deposit_detail_preserves_each_line_and_counts_each_entry_once_after_restore(self):
+        records = [account("River", "bank"), account("Lake", "bank"), account("Sales", "income"),
+                   account("Opening", "equity"), account("Due", "asset"),
+                   self.deposit_pair("z", "River", "Sales"), self.deposit_pair("b", "Lake", "Opening"),
+                   self.deposit_pair("a", "River", "Due", "Payment"),
+                   entry("old", "Lake", "Sales", 500, "2024-01-30", kind="Deposit"),
+                   entry("later", "Lake", "Sales", 400, "2024-02-01", kind="Payment")]
+        self.save(records)
+        query = "?start=" + DAY + "&end=" + DAY
+        result = self.get(query)
+        report = result["deposit_detail"]
+        self.assertEqual(report["review"], [])
+        lake, river = report["groups"]
+        self.assertEqual([lake["account"], river["account"]], ["account:Lake", "account:River"])
+        self.assertEqual([item["id"] for item in river["items"]], ["entry:a", "entry:z"])
+        deposit, = lake["items"]
+        self.assertEqual(deposit["lines"], [
+            dict(account="Lake", number="007", name="Pine", description="", cleared="Reconciled", display_cents=120000),
+            dict(account="Opening", number="", name="", description="Offset only", cleared="Uncleared", display_cents=120000)])
+        payment = river["items"][0]
+        self.assertEqual((payment["kind"], payment["date"]), ("Payment", DAY))
+        self.assertEqual([(r["cleared"], r["display_cents"]) for r in payment["lines"]],
+                         [("Reconciled", 120000), ("", -120000)])
+        self.assertEqual(self.get()["deposit_detail"]["review"], ["entry:old", "entry:later"])
+        self.restore()
+        self.assertEqual(self.save(records[::-1])["counts"], {"unchanged": len(records)})
+        again = self.get(query + "&q=unrelated&type=account")
+        self.assertEqual(again["deposit_detail"], report)
+        self.assertEqual(again["report"], result["report"])
+        self.assertEqual(self.get("?ref=entry:b")["versions"][0]["record"], records[6])
+
+    def test_deposit_detail_flags_unsupported_layouts_and_inconsistent_originals(self):
+        accounts = [account("Bank", "bank"), account("Sales", "other_income"), account("Cash", "bank"),
+                    account("Other", "income", account_list={"full_name": "Duplicate"}),
+                    account("Duplicate", "income")]
+        good = self.deposit_pair("ok", "Bank", "Sales")
+        first, second = good["source_lines"]
+        bad = [self.deposit_pair("ambiguous", "Bank", "Duplicate"),
+               self.deposit_pair("banks", "Bank", "Cash"), self.deposit_pair("reversed", "Sales", "Bank"),
+               self.deposit_pair("wrong", "Bank", "Sales", "Payment"),
+               dict(good, id="entry:split", postings=[good["postings"][0],
+                    dict(account="account:Sales", cents=-60000), dict(account="account:Other", cents=-60000)])]
+        for i, lines in enumerate([None, [first], [first, None], [second, first],
+                                   [dict(first, Credit="0.00"), second], [first, dict(second, Credit="1200.01")],
+                                   [first, dict(second, Cleared="Unknown")], [dict(first, Name=[]), second],
+                                   [first, dict(second, **{"Transaction type": "Payment"})],
+                                   [first, dict(second, **{"Transaction date": "01/30/2024"})],
+                                   [first, dict(second, **{"Account Name": "Other"})]]):
+            bad.append(dict(good, id="entry:bad" + str(i), source_lines=lines))
+        self.save(accounts + bad + [good, entry("ignore", "Cash", "Bank", 1000, kind="Transfer")])
+        result = self.get()["deposit_detail"]
+        self.assertEqual(result["review"], sorted(e["id"] for e in bad))
+        group, = result["groups"]
+        self.assertEqual([r["id"] for r in group["items"]], ["entry:ok"])
+
     def test_account_filter_keeps_the_two_sides_of_a_transfer_separate(self):
         transfer = entry("move", "Savings", "Checking", 120000, kind="Transfer", source_lines=[
             {"Transaction date": "01/31/2024", "Account Name": "Savings", "Debit": "1,200.00",
