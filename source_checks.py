@@ -628,7 +628,11 @@ def check_audit_history(label, expected, positions, warnings):
 def receipt_amount_matches(purchase, records, cents):
     postings = [(records[p["account"]]["section"], p["cents"]) for p in purchase["postings"]]
     expenses = [value for section, value in postings if section in ("expense", "other_expense")]
-    if purchase["kind"].strip().casefold() != "credit card credit":
+    kind = purchase["kind"].strip().casefold()
+    if kind in ("purchase", "expense") and len(postings) == 2 and ("equity", cents) in postings:
+        # A personal card charge debits equity and adds no business expense.
+        return ("card", -cents) in postings
+    if kind != "credit card credit":
         return sum(expenses) == cents
     # A refund receipt shows the magnitude. Only reverse a supported card credit.
     cards = [value for section, value in postings if section == "card"]

@@ -362,6 +362,8 @@ When the original receipt and bank record both identify the same purchase, inclu
 
 The receipt, purchase and posting dates can differ. Two purchases can have identical amounts on the same day. Leave `matched_bank` absent when the original bank reference is uncertain. A matching purchase reference alone cannot prove file identity or settlement.
 
+A personal card purchase can have a receipt even though it adds nothing to business spending. For a two-line purchase of $26 posted against owner equity, keep the original positive 2600 on equity and negative 2600 on the card. History checks the receipt, Reviewed list and attachment register against those amounts. The amount alone cannot verify a file or its identity.
+
 A refund can show a positive amount on the receipt. For example, keep `cents` at 1800 for an $18 refund. On a `Credit Card Credit` entry, record the original positive 1800 on the card and negative 1800 across the reversed expense lines. History checks the document against that reversal. A second document on the same credit does not reduce spending again. Review a warning if amounts differ or the credit includes other types of postings. Keep the original signs even when a warning remains.
 
 ## Correct a pending receipt
@@ -377,6 +379,8 @@ If a purchase already has a document, **Review** shows **Add to** with the expen
 If the two documents cover separate purchases, choose the correct expense or **Create a new expense**. An equal amount alone cannot identify a purchase. **Unlink** returns only the selected document to review. The other links, expense and funding stay in place.
 
 If you have verified that a receipt supports a purchase with a different total, choose **Check a different amount**. This separate list covers the receipt date and seven days on either side. Check the vendor, expense number, payment account, dates, existing documents and both amounts. For example, a $20 receipt on a $24 purchase shows a $4 difference. Only confirm **Link with difference** if you can verify the association independently. **Cancel** leaves the receipt pending. Neither total changes. **Linked** keeps the difference visible until you unlink the document. OpenBooks leaves the reason for the difference open.
+
+If a card charge was recorded as an **Owner withdrawal**, open **Receipts → Review** and look for **Owner withdrawal**. Use **Search nearby dates** for a posting up to seven days earlier or later. Confirm the card, equity account, date, amount, **Bank #** and bank text, then choose **Link withdrawal**. The receipt stays with the existing withdrawal without adding an expense. Contributions are excluded. Under **Linked owner withdrawal**, expand **Bank #** to check the original debit. Unlink all its receipts before undoing the withdrawal in Bank review.
 
 For a return already recorded with **Record a refund** in Bank review, use the existing card credit. In **Receipts → Review**, look for **Card refund** for the same amount. Use **Search nearby dates** if the credit posted up to seven days earlier or later. A purchase for the same amount can appear alongside it. Check the direction, card, payee, dates and any documents already linked before choosing **Link refund**. Each document keeps its own date and original. Linking leaves the credit, balance and spending unchanged. Use **Unlink** on each document before undoing the refund.
 
@@ -394,7 +398,7 @@ For example, a stationery receipt shows a $30 subtotal, a $32 total and two diff
 
 For a **multi-page PDF**, the fields stay blank until you choose suggestions or type. Use **Next** and **Previous** to review each page. Choose **Use** beside each detail that belongs to the purchase. The field shows its source page until you type a correction or save. To remove a selection, return to that page and choose **Undo**. If your browser doesn't follow the selected page in the preview, open the downloaded original alongside the form.
 
-For example, take the vendor and January 12 date from page 1 and the $32 total from page 2 only if both pages describe the same purchase. If page 2 shows a different purchase, leave its fields alone. One receipt can link to one purchase or card refund. Saving keeps the entire original PDF. OpenBooks discards the page suggestions after review.
+For example, take the vendor and January 12 date from page 1 and the $32 total from page 2 only if both pages describe the same purchase. If page 2 shows a different purchase, leave its fields alone. One receipt can link to one purchase, card refund or card withdrawal. Saving keeps the entire original PDF. OpenBooks discards the page suggestions after review.
 
 The reader looks for a merchant, a US purchase date with a four-digit year and a labeled dollar total on each page. Conflicting or missing values may need manual entry. OpenBooks sends the file to local tools only and discards their text. It keeps the original in the database. If a tool is missing, the file is unreadable or the result looks wrong, enter the details yourself.
 

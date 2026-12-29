@@ -239,6 +239,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     result = receipts.review_choices(receipts.candidates(db, receipt, near=True, include_linked=True))
                     result["refund_choices"] = receipts.refund_choices(db, receipt, near=True)
+                    result["withdrawal_choices"] = receipts.card_choices(db, receipt, near=True, withdrawal=True)
             elif path == "/activity":
                 result = activity.listing(db, query)
             elif path == "/books":

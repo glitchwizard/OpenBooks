@@ -343,6 +343,10 @@ def undo(db, key):
     decision = db.execute("SELECT kind, expense_id FROM bank_decisions WHERE id = ?", (key,)).fetchone()
     if decision is None:
         raise ValueError("That decision has already been undone. Refresh the list.")
+    if decision[0] == "owner" and db.execute(
+        "SELECT 1 FROM receipts WHERE withdrawal_id = ?", (key,)
+    ).fetchone():
+        raise ValueError("Unlink all receipts before removing the owner withdrawal.")
     if decision[0] == "refund" and db.execute(
         "SELECT 1 FROM receipts WHERE refund_id = ?", (key,)
     ).fetchone():

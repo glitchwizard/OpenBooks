@@ -630,6 +630,76 @@ class DocumentTests(LocalServer):
         self.post("bank/decide", kind="refund", id=1, account="Office supplies", payee="Shop")
         self.post("bank/decide", kind="create", id=2, category="Office supplies", payee="Shop")
 
+    def test_card_withdrawal_receipts_preserve_the_original_decision_and_equity(self):
+        chart = "code,name,type,parent,active\ncard1,Travel card,card,,yes"
+        self.post("books/chart", csv=chart, token=self.post("books/preview", csv=chart)["token"])
+        self.post("bank/import", account="card1", csv="date,description,amount,id,bank_text\n"
+                  f"{DAY},Frame,-26,a,North desk\n{DAY},Frame,-26,b,South desk\n{DAY},Frame,26,c,Contribution")
+        for line in (2, 1, 3):
+            self.post("bank/decide", id=line, kind="owner", account="Owner equity")
+        self.post("bank/import", account="Checking", csv=f"date,description,amount\n{DAY},Cash,-26")
+        self.post("bank/decide", id=4, kind="owner", account="Owner equity")
+        for day, content in [(DAY, PDF), ("2024-01-04", PDF + b" second")]:
+            self.post("receipts/add", paid_on=day, vendor="Shop", amount="26",
+                      filename="frame.pdf", file=base64.b64encode(content).decode())
+
+        def books():
+            with closing(sqlite3.connect(self.server.db_path)) as db:
+                return [db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+                        for table in ("journal", "postings", "bank_lines", "bank_decisions", "expenses")]
+
+        before = books()
+        exact, nearby = self.get("receipts")["receipts"]
+        self.assertFalse(nearby["withdrawal_choices"])
+        self.assertFalse(exact["refund_choices"] or exact["choices"])
+        south, north = exact["withdrawal_choices"]
+        self.assertEqual([(c["id"], c["line_id"], c["bank_text"]) for c in (south, north)],
+                         [(1, 2, "South desk"), (2, 1, "North desk")])
+        self.assertEqual((south["category"], south["account"], south["cents"]), ("Owner equity", "card1", 2600))
+        link = dict(kind="withdrawal", withdrawal_id=1, expected_withdrawal=south)
+        self.post("receipts/link", 400, kind="create", id=1, category="Other")
+        for override in (dict(expense_id=1), dict(refund_id=1), dict(expected_withdrawal=north),
+                         dict(withdrawal_id=3), dict(expected_withdrawal=None)):
+            self.post("receipts/link", 400, id=1, **{**link, **override})
+        self.post("receipts/link", 400, id=2, **link)
+        self.post("receipts/link", id=1, **link)
+        self.post("receipts/correct", 400, id=1, revision=2, amount="10")
+        self.post("receipts/link", 400, id=1, revision=2, kind="create", category="Other")
+        self.post("receipts/link", 400, id=2, near=True, **link)
+        fresh, _ = self.get("receipts?near=1&id=2&revision=1")["withdrawal_choices"]
+        self.assertEqual(fresh["documents"], [dict(id=1, revision=2, filename="frame.pdf")])
+        self.post("receipts/link", id=2, near=True, **dict(link, expected_withdrawal=fresh))
+        self.restore_receipts()
+        for row in self.get("receipts")["receipts"]:
+            self.assertEqual((row["withdrawal_id"], row["refund_id"], row["expense_id"]), (1, None, None))
+            self.assertEqual(row["bank_entry"], dict(id=2, kind="owner", posted_on=DAY, cents=-2600,
+                                                     memo="Frame", bank_text="South desk"))
+        self.assertEqual(self.original("receipts/file?id=1"), PDF)
+        self.post("receipts/unlink", 400, id=1, withdrawal_id=1, revision=1)
+        self.post("receipts/unlink", 400, id=1, withdrawal_id=1, refund_id=1, revision=2)
+        for key in (1, 2):
+            self.post("bank/undo", 400, decision_id=1)
+            self.post("receipts/unlink", id=key, withdrawal_id=1, revision=2)
+        self.assertEqual(books(), before)
+        self.assertEqual(self.original("receipts/file?id=2"), PDF + b" second")
+        self.post("bank/undo", decision_id=1)
+
+    def test_card_withdrawal_excludes_other_amounts_dates_and_replaced_decisions(self):
+        chart = "code,name,type,parent,active\ncard1,Travel card,card,,yes"
+        self.post("books/chart", csv=chart, token=self.post("books/preview", csv=chart)["token"])
+        self.post("bank/import", account="card1", csv=f"date,description,amount\n{DAY},Home,-26")
+        self.post("bank/decide", id=1, kind="owner", account="Owner equity")
+        for day, amount in [(DAY, "26"), ("2024-01-03", "26"), (DAY, "26.01")]:
+            self.post("receipts/add", paid_on=day, vendor="Shop", amount=amount)
+        for key in (2, 3):
+            self.assertFalse(self.get(f"receipts?near=1&id={key}&revision=1")["withdrawal_choices"])
+        old, = self.get("receipts?near=1&id=1&revision=1")["withdrawal_choices"]
+        self.post("bank/undo", decision_id=1)
+        self.post("bank/decide", id=1, kind="owner", account="Owner equity")
+        self.post("receipts/link", 400, kind="withdrawal", id=1, withdrawal_id=1, expected_withdrawal=old)
+        self.post("receipts/link", 400, kind="create", id=1, category="Other", reviewed_withdrawals=[1])
+        self.post("receipts/link", kind="create", id=1, category="Other", reviewed_withdrawals=[2])
+
     def test_two_receipts_link_to_one_card_refund_without_touching_equal_purchase(self):
         self.record_card_refund()
         slip = PDF.replace(b"document", b"card slip")

@@ -550,6 +550,34 @@ class HistoryTests(HistoryCase):
         totals = self.get()["report"]["totals"]
         self.assertEqual((totals["expense"], totals["liabilities"]), (6500, 1500))
 
+    def test_card_withdrawal_checks_the_original_debit_for_each_receipt_view(self):
+        charge = entry("draw", "personal", "card", 2600, kind="Expense")
+        slip = document("shop", b"Frame", entry=charge["id"], status="reviewed", cents=2600)
+        observed = dict(entry=charge["id"], date=DAY, cents=2600)
+        link = dict(uploaded=DAY, file_type="PDF", size="10 KB", link_label="Purchase", transaction=observed)
+        register = dict(id="attachment_list:shop", date=DAY, rows=[link])
+        row = dict(date=DAY, cents=2600, link_label="Expense", transaction=observed)
+        reviewed = dict(id="reviewed_receipts:shop", date=DAY, visits=[dict(first=1, last=1, total=1, rows=[row])])
+        package = [account("card", "card"), account("personal", "equity"), charge, slip, register, reviewed]
+        result = self.save(package)
+        self.assertNotIn(slip["id"], result["warnings"])
+        self.restore()
+        for item in (register, reviewed):
+            warnings = self.get("?ref=" + item["id"])["warnings"]
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("unverified", warnings[0])
+        self.assertEqual(self.get()["report"]["totals"]["expense"], 0)
+        for changed in (entry("draw", "personal", "card", 2601), entry("draw", "card", "personal", 2600),
+                        dict(charge, kind="Credit Card Credit"), dict(charge, kind="Journal Entry")):
+            result = self.post([changed])
+            if changed["kind"] == "Journal Entry":
+                self.assertFalse(result["ready"])
+            else:
+                self.assertIn(slip["id"], result["warnings"])
+                for item in (register, reviewed):
+                    self.assertTrue(any("transaction amount" in w for w in result["warnings"][item["id"]]))
+        self.assertIn(slip["id"], self.post([account("card", "bank")])["warnings"])
+
     def test_refund_receipts_compare_against_one_card_credit_after_restore(self):
         credit = entry("return", "card", "tools", 1800, kind="Credit Card Credit")
         bank = dict(id="bank:refund", date=DAY, account="account:card", cents=1800,
