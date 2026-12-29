@@ -69,8 +69,10 @@
       Object.hasOwn(report, "outstanding") ? balance(groups.outstanding, report.outstanding)
         : row(small(groups.outstanding), strong("Not shown on report")),
       balance("Register at statement end", report.register),
-      balance(groups.later_cleared, report.later_cleared), balance(groups.later_uncleared, report.later_uncleared),
-      balance("Register on " + report.as_of, report.later_register),
+      Object.hasOwn(report, "as_of")
+        ? [balance(groups.later_cleared, report.later_cleared), balance(groups.later_uncleared, report.later_uncleared),
+          balance("Register on " + report.as_of, report.later_register)]
+        : row(small("Later activity"), strong("Not shown on report")),
       report.change_lines ? changeReport(report.change_lines) : null,
       detail("Original report lines · " + report.lines.length, report.lines.map((line, index) =>
         row(caption((index + 1) + ". " + groups[line.group] + " · " + line.date,

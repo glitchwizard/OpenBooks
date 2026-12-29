@@ -86,11 +86,20 @@ def check_reconciliation_detail(row):
     report = row["detail"]
     require(isinstance(report, dict), "Supply a reconciliation breakdown.")
     end = row["date"]
-    validate_date(report.get("as_of"))
-    require(report["as_of"] >= end, "The register date precedes the statement ending date.")
-    groups = ("cleared_out", "cleared_in", "outstanding", "later_cleared", "later_uncleared")
-    for key in ("opening", "register", "later_register"):
+    groups = ("cleared_out", "cleared_in", "outstanding")
+    for key in ("opening", "register"):
         amount(report.get(key), True)
+    later_fields = {"as_of", "later_register", "later_cleared", "later_uncleared"}
+    has_later = bool(later_fields.intersection(report))
+    if has_later:
+        require(later_fields.issubset(report), "Supply the later register date, balance and both activity totals.")
+        try:
+            validate_date(report["as_of"])
+        except ValueError:
+            raise ValueError("Check the later register date.") from None
+        require(report["as_of"] >= end, "The register date precedes the statement ending date.")
+        amount(report["later_register"], True)
+        groups += ("later_cleared", "later_uncleared")
     items = report.get("lines")
     require(isinstance(items, list), "Supply the original reconciliation lines.")
     totals = Counter()
@@ -115,8 +124,9 @@ def check_reconciliation_detail(row):
             "Cleared activity does not explain the statement ending balance.")
     require(row["closing"] + totals["outstanding"] == report["register"],
             "Check the register balance at the statement date.")
-    require(report["register"] + totals["later_cleared"] + totals["later_uncleared"] == report["later_register"],
-            "Check the register balance after later activity.")
+    if has_later:
+        require(report["register"] + totals["later_cleared"] + totals["later_uncleared"] == report["later_register"],
+                "Check the register balance after later activity.")
     if "change_lines" in report:
         # Changes describe this historical session. Never add them to either balance.
         changes = report["change_lines"]
