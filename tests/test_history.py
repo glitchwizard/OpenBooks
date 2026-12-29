@@ -339,6 +339,35 @@ class HistoryTests(HistoryCase):
         with closing(sqlite3.connect(self.server.db_path)) as db:
             self.assertIsNone(db.execute("SELECT 1 FROM journal").fetchone())
 
+    def test_statement_date_only_report_keeps_later_activity_unknown(self):
+        report = dict(opening=10000, cleared_out=0, cleared_in=2300, outstanding=700, register=13000,
+                      lines=[dict(group="cleared_in", date=DAY, type="Deposit", cents=2300),
+                             dict(group="outstanding", date=DAY, type="Transfer", cents=700)])
+        row = dict(id="reconciliation:a", account="account:b", date=DAY, closing=12300,
+                   reconciled_on="2024-02-01", detail=report)
+        later = dict(as_of="2024-02-01", later_cleared=0, later_uncleared=0, later_register=13000)
+        zero = dict(row, id="reconciliation:b", detail=dict(report, **later))
+        records = [account("b", "bank"), row, zero]
+        self.save(records)
+        self.assertEqual(self.save(records)["counts"], {"unchanged": 3})
+        self.restore()
+        for original in (row, zero):
+            version, = self.get("?ref=" + original["id"])["versions"]
+            self.assertTrue(version["checked_detail"])
+            self.assertEqual(version["record"], original)
+        for key in later:
+            for patch in ({key: later[key]}, {k: v for k, v in later.items() if k != key}):
+                with self.subTest(fields=patch):
+                    self.assertFalse(self.post([dict(row, detail=dict(report, **patch))])["ready"])
+        for group in ("later_cleared", "later_uncleared"):
+            pair = [dict(group=group, date=later["as_of"], type="Transfer", cents=n) for n in (100, -100)]
+            wrong = dict(report, lines=report["lines"] + pair)
+            self.assertFalse(self.post([dict(row, detail=wrong)])["ready"])
+            self.assertTrue(self.post([dict(row, detail=dict(wrong, **later))])["ready"])
+        for patch in (dict(register=12999), dict(outstanding=699), dict(opening=9999),
+                      dict(lines=[report["lines"][0]]), dict(later_register=None)):
+            self.assertFalse(self.post([dict(row, detail=dict(report, **patch))])["ready"])
+
     def test_absent_outstanding_section_stays_absent_after_restore(self):
         report = dict(opening=8200, cleared_out=0, cleared_in=0, register=8200, later_cleared=0,
                       later_uncleared=0, later_register=8200, as_of=DAY, lines=[])
