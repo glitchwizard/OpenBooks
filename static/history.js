@@ -146,6 +146,16 @@
       }));
   }
 
+  function attachmentReferences(r) {
+    const docs = r.transaction?.document_refs;
+    const refs = r.thumbnail_ref ? [small("Thumbnail reference · " + r.thumbnail_ref)] : [];
+    if (docs) {
+      if (!docs.length) refs.push(small("No documents observed on transaction"));
+      docs.forEach((ref, i) => refs.push(small("Document " + (i + 1) + " · " + ref)));
+    }
+    return refs;
+  }
+
   function attachmentList(list, expected) {
     const unnamed = list.filter(r => !r.name).length;
     const unlinked = list.filter(r => !r.link_label).length;
@@ -161,7 +171,7 @@
           strong((start + i + 1) + " · " + (r.name || "Name unavailable")),
           small([r.uploaded, r.file_type, r.size].join(" · ")),
           small(r.link_label ? "Displayed link · " + r.link_label : "No link label shown"),
-          observedTransaction(r))));
+          ...attachmentReferences(r), observedTransaction(r))));
       };
       pages.push(group);
     }

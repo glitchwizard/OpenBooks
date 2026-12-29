@@ -1,5 +1,6 @@
 """Validation for the non-posting history library. Identities are never inferred from labels."""
 
+import re
 from collections import Counter, defaultdict
 from datetime import datetime
 
@@ -187,16 +188,26 @@ def check_reconciliation_detail(row):
         require(total == row["changes"], "The change rows do not add up to this reconciliation's changes.")
 
 
-def check_observation(row, link):
+def check_document_reference(value):
+    require(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,179}", value),
+            "Supply a short document reference without a URL or file path.")
+
+
+def check_observation(row, link, *, attachment=False):
     if "transaction" not in row:
         return
     observed = row["transaction"]
     require("link_label" in row and isinstance(observed, dict)
-            and set(observed) == {"entry", "date", "cents"},
+            and set(observed) - {"document_refs"} == {"entry", "date", "cents"},
             "Include the displayed link and the observed transaction reference, date and amount.")
     link(observed["entry"], "entry")
     validate_date(observed["date"])
     amount(observed["cents"])
+    if "document_refs" in observed:
+        require(attachment and isinstance(observed["document_refs"], list),
+                "Use an ordered list of document references on an attachment transaction.")
+        for value in observed["document_refs"]:
+            check_document_reference(value)
 
 
 def reviewed_position_changes(visits):
@@ -284,7 +295,8 @@ def check_attachment_list(record, link, warning):
     for position, row in enumerate(rows, 1):
         try:
             require(isinstance(row, dict), "Expected attachment details.")
-            require(not set(row) - {"uploaded", "file_type", "size", "name", "link_label", "transaction"},
+            require(not set(row) - {"uploaded", "file_type", "size", "name", "link_label", "transaction",
+                                    "thumbnail_ref"},
                     "Use only the displayed attachment details.")
             try:
                 validate_date(row.get("uploaded"))
@@ -295,7 +307,12 @@ def check_attachment_list(record, link, warning):
             for field in ("name", "link_label"):
                 if field in row:
                     required_text(row, field, 255)
-            check_observation(row, link)
+            if "thumbnail_ref" in row:
+                check_document_reference(row["thumbnail_ref"])
+            check_observation(row, link, attachment=True)
+            documents = row.get("transaction", {}).get("document_refs")
+            if "thumbnail_ref" in row and documents is not None and row["thumbnail_ref"] not in documents:
+                warning(f"Attachment row {position}. The thumbnail reference differs from the observed documents.")
         except ValueError as exc:
             raise ValueError(f"Attachment row {position}. {exc}") from exc
 
