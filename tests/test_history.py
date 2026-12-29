@@ -722,7 +722,7 @@ class HistoryTests(HistoryCase):
         blank = dict(again, rows=[])
         moved = dict(stable, visits=[first, blank, again, dict(again, rows=[a, b])])
         result = self.save([moved], changed=True)
-        self.assertIn("Positions with different dates, amounts or checked purchases · 2",
+        self.assertIn("Positions with different dates, amounts, actions or checked purchases · 2",
                       result["warnings"][stable["id"]])
         self.restore()
         latest, prior = self.get("?ref=reviewed_receipts:example")["versions"]
@@ -732,6 +732,37 @@ class HistoryTests(HistoryCase):
         self.assertEqual(prior["record"], stable)
         self.assertFalse(self.post([moved], "compare")["agrees"])
         self.assertEqual(self.get("?type=receipt")["total"], 0)
+
+    def test_reviewed_actions_survive_restore_and_compare_only_observed_labels(self):
+        row = dict(date=DAY, cents=1800, link_label="Expense")
+        match = dict(row, action_label="Undo match")
+        added = dict(row, action_label="Undo add")
+        visit = dict(first=1, last=2, total=2, rows=[row, match])
+        again = dict(visit, rows=[match, row])
+        key = "reviewed_receipts:actions"
+        record = dict(id=key, date=DAY, visits=[visit, again])
+        self.save([record])
+        latest = dict(record, visits=[visit, again, dict(visit, rows=[match, added])])
+        self.save([latest], changed=True)
+        self.restore()
+        info = self.get("?ref=" + key)
+        current, previous = info["versions"]
+        self.assertEqual(previous["record"], record)
+        self.assertEqual(previous["position_changes"], [])
+        self.assertEqual(current["record"], latest)
+        self.assertEqual(current["position_changes"], [dict(position=2, visits=[1, 2, 3])])
+        self.assertEqual(info["related"], [])
+        self.assertEqual(self.get()["total"], 1)
+        self.assertEqual(self.get()["report"]["totals"]["expense"], 0)
+        for replacement in (match, row):
+            copy = deepcopy(latest)
+            copy["visits"][-1]["rows"][1] = replacement
+            result = self.post([copy], "compare")
+            self.assertEqual(result["counts"], {"changed": 1})
+            self.assertEqual(result["differences"], [])
+        for bad in (None, False, "", "   ", "x" * 501, "one\x00two", {"kind": "match"}):
+            page = dict(visit, rows=[dict(row, action_label=bad), row])
+            self.assertFalse(self.post([dict(record, visits=[page])])["ready"])
 
     def test_reviewed_positions_only_compare_explicit_purchase_references(self):
         source = [account("bank", "bank"), account("cost", "expense"),

@@ -167,7 +167,8 @@ def reviewed_position_changes(visits):
             continue
         values = {(row["date"], row["cents"]) for _, row in readings}
         purchases = {row["transaction"]["entry"] for _, row in readings if "transaction" in row}
-        if len(values) > 1 or len(purchases) > 1:
+        actions = {row["action_label"] for _, row in readings if "action_label" in row}
+        if len(values) > 1 or len(purchases) > 1 or len(actions) > 1:
             changes.append(dict(position=position, visits=[number for number, _ in readings]))
     return changes
 
@@ -195,11 +196,11 @@ def check_reviewed_receipts(record, link, warning):
         for index, row in enumerate(rows, 1):
             try:
                 require(isinstance(row, dict) and not set(row) - {
-                    "date", "cents", "description", "amount_text", "link_label", "transaction"
+                    "date", "cents", "description", "amount_text", "link_label", "action_label", "transaction"
                 }, "Supply only the visible receipt fields and optional transaction.")
                 validate_date(row.get("date"))
                 amount(row.get("cents"))
-                for name in ("description", "amount_text", "link_label"):
+                for name in ("description", "amount_text", "link_label", "action_label"):
                     if name in row:
                         required_text(row, name, 500)
                 check_observation(row, link)
@@ -217,7 +218,7 @@ def check_reviewed_receipts(record, link, warning):
         warning(f"Repeated positions · {appearances - len(positions)} additional appearances.")
         changes = reviewed_position_changes(record["visits"])
         if changes:
-            warning(f"Positions with different dates, amounts or checked purchases · {len(changes)}")
+            warning(f"Positions with different dates, amounts, actions or checked purchases · {len(changes)}")
     largest = max(totals)
     missing = largest - sum(position <= largest for position in positions)
     if missing:
