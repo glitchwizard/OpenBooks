@@ -267,6 +267,10 @@ If you also checked a purchase or credit, preserve its document references in `t
 
 Use only a bare reference or a consistent private label. Start with a letter or digit and use up to 180 ASCII letters, digits, underscores or hyphens. Keep addresses, access tokens and file paths out of the register. In this example the transaction showed three document links. Two had the same reference. History keeps all three without assuming which file belongs to which row. It warns separately for each thumbnail or preview reference missing from the checked list. Matching references alone cannot verify original files, their contents or a purchase link.
 
+When several rows link to one transaction, History can also check how often each preview appears. Suppose two rows both show `cedar` while the purchase lists `cedar` and `pine`. Each preview appears in the list, but one appears twice in the register. History flags the first linked row for review. Two previews of `cedar` agree with a purchase that lists `cedar` twice.
+
+This check requires a preview on every linked row, identical observations of the transaction and its ordered document list, and as many linked rows as documents. Preview order can differ. A preview outside the list gets the individual row warning. No warning can establish that a file is missing or that the register is complete.
+
 ### Reviewed receipt pages
 
 When the Reviewed list changes as you turn the page, keep each visit under one dated list reference. Record `first`, `last` and `total` exactly as displayed, even when the end is before the start. Include the visible `rows` in order. Use an empty array when you saw a blank page. Keep a return visit separate.

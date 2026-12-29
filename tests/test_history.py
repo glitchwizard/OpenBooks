@@ -1374,6 +1374,65 @@ class HistoryTests(HistoryCase):
         self.assertEqual([v["record"] for v in detail["versions"]], [register, original])
         self.assertEqual(detail["related"], ["entry:elm"])
 
+    def test_attachment_preview_counts_checked_by_transaction_after_restore(self):
+        register = self.attachment_references()
+        image, linked = register["rows"]
+        other = dict(image, preview_ref="oak")
+        register.update(row_count=4, rows=[other, dict(linked, preview_ref="leaf"),
+                                           dict(linked, preview_ref="oak"), dict(linked, preview_ref="leaf")])
+        key = register["id"]
+        warning = "Attachment row 2. Preview counts by reference differ from the observed documents for this transaction."
+        before = self.get()["report"]
+        saved = self.save([register])
+        self.assertEqual(saved["warnings"][key].count(warning), 1)
+        self.restore()
+        self.assertEqual(self.save([register])["counts"], {"unchanged": 1})
+        self.assertEqual(self.get()["report"], before)
+        detail = self.get("?ref=" + key)
+        self.assertEqual(detail["related"], ["entry:elm"])
+        self.assertEqual(detail["versions"][0]["record"], register)
+        self.assertEqual(detail["warnings"].count(warning), 1)
+
+        # The purchase shows oak, leaf, oak. Different order and repeated references are valid.
+        register["rows"][-1]["preview_ref"] = "oak"
+        corrected = self.save([register], changed=True)
+        self.assertEqual(len(corrected["warnings"][key]), 1)
+        self.restore()
+        self.assertEqual(len(self.get("?ref=" + key)["warnings"]), 1)
+        self.assertEqual(self.get()["report"], before)
+
+    def test_attachment_preview_counts_require_consistent_observations(self):
+        register = self.attachment_references()
+        _, linked = register["rows"]
+        register.update(row_count=3, rows=[dict(deepcopy(linked), preview_ref="oak") for _ in range(3)])
+        key = register["id"]
+        for change in ("unchecked", "no preview", "document order", "date", "amount", "fewer rows",
+                       "unchecked extra row", "different preview"):
+            with self.subTest(change=change):
+                sample = deepcopy(register)
+                rows = sample["rows"]
+                last = rows[-1]
+                tx = last["transaction"]
+                if change == "unchecked":
+                    del tx["document_refs"]
+                elif change == "no preview":
+                    del last["preview_ref"]
+                elif change == "document order":
+                    tx["document_refs"] = ["leaf", "oak", "oak"]
+                elif change == "date":
+                    tx["date"] = "2024-02-02"
+                elif change == "amount":
+                    tx["cents"] += 1
+                elif change == "fewer rows":
+                    rows.pop()
+                elif change == "unchecked extra row":
+                    rows.append(dict(linked))
+                else:
+                    last["preview_ref"] = "pine"
+                warnings = self.post([sample])["warnings"][key]
+                self.assertNotIn("Preview counts by reference", " ".join(warnings))
+                self.assertEqual("preview reference differs" in " ".join(warnings), change == "different preview")
+
     def test_attachment_reference_fields_reject_urls_and_unrelated_data(self):
         register = self.attachment_references()
         for value in ("", " a", "https://example.org/download?key=abc", "abc?key=abc", "a/b",
