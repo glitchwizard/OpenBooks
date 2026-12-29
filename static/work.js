@@ -300,8 +300,15 @@
     const account = choices("account", data.accounts);
     account.required = false;
     account.options[0].text = "Leave unassigned";
-    const create = box("choices", field("Category", category), field("Payment account (optional)", account));
-    create.hidden = account.disabled = category.disabled = true;
+    const create = h("fieldset", { className: "choices receipt-create", disabled: true, hidden: true },
+      field("Expense payee (optional)", input("payee", r.vendor || "", { required: false })),
+      small("Clear the payee if unknown. The receipt keeps its vendor."),
+      field("Category", category), field("Payment account (optional)", account),
+      field("Description (optional)", h("textarea", { name: "description", rows: 2 })),
+      h("div", { id: "items" }),
+      box("item-actions", h("button", { type: "button", id: "add-items" }, "+ Add items"),
+        h("output", { id: "items-total" })),
+      small("Items share the category and must add up to the receipt total."));
     const hasMatches = r.choices.length || r.linked_choices.length || r.refund_choices.length;
     const instructions = near
       ? "Receipt · " + fmt(r.paid_on) + " · " + money(r.cents) + ". " +
@@ -349,7 +356,9 @@
         }];
       if (search.disabled) throw new Error("Wait for the nearby transactions and check your selection.");
       if (fields.choice === "create") {
+        const items = purchaseItems();
         return ["link", { ...version, near, kind: "create", category: fields.category, account: fields.account,
+          payee: fields.payee, description: fields.description, ...(items.length ? { items } : {}),
           reviewed_matches: r.choices.map(e => e.id), reviewed_linked: r.linked_choices.map(e => e.id),
           reviewed_refunds: r.refund_choices.map(e => e.id)
         }, "Expense created"];
@@ -373,7 +382,7 @@
       dirty = review.hidden = hasChanges;
       changed.hidden = !dirty;
       group.replaceChildren();
-      category.disabled = true;
+      create.disabled = true;
       submit.textContent = dirty ? "Save corrections" : "Confirm";
       submit.disabled = !dirty;
     };
@@ -385,10 +394,12 @@
       if (r.revision === 1 && r.extension) suggestReceipt(version, proposed, status, pages, markChanged);
       return;
     }
+    bindPurchaseItems(() => box("purchase-item", field("Item description", input("")),
+      field("Amount ($)", amount("")), action("Remove", null)), 1);
     const option = (value, title, hint) => {
       const radio = input("choice", value, { type: "radio" });
       radio.onchange = () => {
-        create.hidden = account.disabled = category.disabled = value !== "create";
+        create.hidden = create.disabled = value !== "create";
         submit.textContent = value === "create" ? "Create expense"
           : value.startsWith("refund-") ? "Link refund"
           : value.startsWith("additional-") ? "Link another document" : "Link expense";

@@ -306,6 +306,25 @@ function refreshItems() {
   });
 }
 
+function bindPurchaseItems(makeRow, initialCount) {
+  const items = $("#items");
+  items.oninput = updateItemTotal;
+  $("#add-items").onclick = () => {
+    const count = items.childElementCount ? 1 : initialCount;
+    for (let i = 0; i < count; i++) {
+      const row = makeRow();
+      row.querySelector("button").onclick = () => {
+        row.remove();
+        refreshItems();
+        $("#add-items").focus();
+      };
+      items.append(row);
+      if (i === 0) row.querySelector("input").focus();
+    }
+    refreshItems();
+  };
+}
+
 const picker = $("#picker");
 function renderPicker(year) {
   $("#year").textContent = year;
@@ -341,21 +360,7 @@ if (form) {
 
   const entry = $("#entry");
   const items = $("#items");
-  items.oninput = updateItemTotal;
-  $("#add-items").onclick = () => {
-    const count = items.childElementCount ? 1 : 2;
-    for (let i = 0; i < count; i++) {
-      const row = $("#item-template").content.firstElementChild.cloneNode(true);
-      row.querySelector("button").onclick = () => {
-        row.remove();
-        refreshItems();
-        $("#add-items").focus();
-      };
-      items.append(row);
-      if (i === 0) row.querySelector("input").focus();
-    }
-    refreshItems();
-  };
+  bindPurchaseItems(() => $("#item-template").content.firstElementChild.cloneNode(true), 2);
   $("#add").onclick = () => {
     form.reset();
     items.replaceChildren();

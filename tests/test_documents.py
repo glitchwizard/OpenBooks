@@ -67,6 +67,46 @@ class DocumentTests(LocalServer):
         with closing(sqlite3.connect(self.server.db_path)) as db:
             self.assertEqual(db.execute("SELECT cents FROM postings WHERE account='Checking'").fetchall(), [(-2800,)])
 
+    def test_create_from_receipt_keeps_purchase_details_through_restore_and_rematch(self):
+        self.post("receipts/add", vendor="Example Market", paid_on=DAY, amount="25")
+        self.post("receipts/link", id=1, kind="create", category="Office supplies", account="Checking",
+                  payee="", description="Stock order", paid_on="2024-02-01", amount="999",
+                  items=[dict(description="Paper", amount="10"), dict(description="Folders", amount="15")])
+        expected = [dict(description="Paper", cents=1000), dict(description="Folders", cents=1500)]
+        for origin in ("create", "match"):
+            self.restore_receipts()
+            row, = self.get("receipts")["receipts"]
+            self.assertEqual((row["vendor"], row["payee"], row["description"]), ("Example Market", "", "Stock order"))
+            self.assertEqual((row["expense_date"], row["expense_cents"], row["items"]), (DAY, 2500, expected))
+            self.assertEqual((row["expense_id"], row["account"], row["link_origin"]), (1, "Checking", origin))
+            self.assertEqual(self.api("GET")["totals"], {"2024-01": 2500})
+            if origin == "create":
+                self.post("receipts/unlink", id=1, revision=2, expense_id=1)
+                self.post("receipts/link", id=1, revision=3, kind="match", expense_id=1,
+                          payee="Ignore", description="Ignore", items=[])
+
+    def test_receipt_purchase_payee_can_default_or_differ_from_vendor(self):
+        for key, fields in enumerate(({}, {"payee": "Paper Shop"}), 1):
+            self.post("receipts/add", vendor="Example Market", paid_on=DAY, amount=str(key))
+            self.post("receipts/link", id=key, kind="create", category="Other", **fields)
+        second, first = self.get("receipts")["receipts"]
+        self.assertEqual((first["payee"], second["payee"]), ("Example Market", "Paper Shop"))
+        self.assertEqual(second["vendor"], first["vendor"])
+        self.assertNotIn("items", first)
+
+    def test_invalid_receipt_purchase_leaves_original_review_available(self):
+        self.post("receipts/add", vendor="Example Market", paid_on=DAY, amount="25")
+        before = self.get("receipts")["receipts"]
+        link = dict(id=1, kind="create", category="Other", account="Checking")
+        for fields in (dict(items=[dict(description="Paper", amount="24.99")]),
+                       dict(items=[]), dict(payee=None), dict(description="x" * 2001)):
+            self.post("receipts/link", 400, **link, **fields)
+            self.assertEqual(self.get("receipts")["receipts"], before)
+            self.assertEqual(self.api("GET")["totals"], {})
+        self.post("receipts/link", **link, items=[dict(description="Paper", amount="25")])
+        row, = self.get("receipts")["receipts"]
+        self.assertEqual(row["items"], [dict(description="Paper", cents=2500)])
+
     def test_linked_receipts_show_only_their_own_purchase_items(self):
         for label in ("Paper", "Ink"):
             items = [dict(description=label, amount="8"), dict(description="Box", amount="2")]
