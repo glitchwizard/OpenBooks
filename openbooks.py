@@ -223,11 +223,14 @@ class Handler(BaseHTTPRequestHandler):
             db.execute("BEGIN")
             if path == "/history":
                 result = history.listing(db, query)
-            elif path == "/receipts" and query.get("near") == "1":
+            elif path == "/receipts" and (query.get("near") == "1" or query.get("different") == "1"):
                 receipt = receipts.pending(db, identifier(int(query.get("id", "0"))),
                                            identifier(int(query.get("revision", "0"))))
-                result = receipts.review_choices(receipts.candidates(db, receipt, near=True, include_linked=True))
-                result["refund_choices"] = receipts.refund_choices(db, receipt, near=True)
+                if query.get("different") == "1":
+                    result = {"purchases": receipts.different_amounts(db, receipt)}
+                else:
+                    result = receipts.review_choices(receipts.candidates(db, receipt, near=True, include_linked=True))
+                    result["refund_choices"] = receipts.refund_choices(db, receipt, near=True)
             elif path == "/activity":
                 result = activity.listing(db, query)
             elif path == "/books":

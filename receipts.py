@@ -227,7 +227,7 @@ def listing(db):
         SELECT r.id, r.vendor, r.cents, r.paid_on, r.extension, r.filename, r.expense_id,
                r.revision, r.source_ref, r.link_origin, r.refund_id,
                coalesce(e.payee, rd.refund_payee) AS payee, coalesce(e.category, rd.target) AS category,
-               e.paid_on AS expense_date, rb.posted_on AS refund_date,
+               e.paid_on AS expense_date, e.cents AS expense_cents, rb.posted_on AS refund_date,
                coalesce(b.account, f.account, rb.account) AS account, s.payload AS original
         FROM receipts r LEFT JOIN expenses e ON r.expense_id = e.id
         LEFT JOIN bank_decisions rd ON rd.id=r.refund_id
@@ -286,6 +286,14 @@ def candidates(db, receipt, near, *, include_linked=False):
     return rows if include_linked else review_choices(rows)["choices"]
 
 
+def different_amounts(db, receipt):
+    """Separate review only. Never include unequal amounts in ordinary match suggestions."""
+    return purchase_details(db, db.execute(PURCHASES + """
+        WHERE e.cents != ? AND abs(julianday(e.paid_on) - julianday(?)) <= 7
+        ORDER BY abs(julianday(e.paid_on) - julianday(?)), e.paid_on, e.id
+    """, (receipt["cents"], receipt["paid_on"], receipt["paid_on"])))
+
+
 def link(db, fields):
     key = identifier(fields.get("id"))
     receipt = pending(db, key, identifier(fields.get("revision", 1)))
@@ -300,6 +308,16 @@ def link(db, fields):
         return
     if "refund_id" in fields:
         raise ValueError("Choose either a refund or a purchase.")
+    if kind == "difference":
+        expense_id = identifier(fields.get("expense_id"))
+        if fields.get("acknowledge_difference") is not True:
+            raise ValueError("Confirm that you verified the purchase despite the different amounts.")
+        selected = next((e for e in different_amounts(db, receipt) if e["id"] == expense_id), None)
+        if not selected or fields.get("expected_expense") != selected:
+            raise ValueError("Refresh and check the purchase, both amounts and existing documents again.")
+        db.execute("UPDATE receipts SET expense_id=?, link_origin='match', revision=revision+1 WHERE id=?",
+                   (expense_id, key))
+        return
     options = review_choices(candidates(db, receipt, near, include_linked=True))
     available = {e["id"]: e for e in options["choices"]}
     linked = {e["id"]: e for e in options["linked_choices"]}
