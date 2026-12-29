@@ -487,6 +487,26 @@ class HistoryTests(HistoryCase):
                 self.assertFalse(self.post(accounts + [dict(record, **patch)])["ready"])
         self.assertFalse(self.post(accounts + [record, record])["ready"])
 
+    def test_activity_uses_time_and_source_positions_before_pagination_and_after_restore(self):
+        def activity(key, **fields):
+            return dict(id="activity:" + key, date=DAY, action="Edited", **fields)
+
+        events = [activity(str(i), time=DAY + "T10:00:00-07:00", source_order=i) for i in range(102, 0, -1)]
+        events.extend([activity("a", time=DAY + "T17:01:00Z"), activity("z", time=DAY + "T16:59:00Z"),
+                       activity("tie", time=DAY + "T17:00:00Z"), activity("local", time=DAY + "T20:00:00"),
+                       activity("unknown")])
+        self.save(events)
+        self.assertEqual(self.save(events)["counts"], {"unchanged": 107})
+        self.restore()
+        items = self.get("?type=activity")["items"] + self.get("?type=activity&offset=100")["items"]
+        expected = ["a", *map(str, range(1, 103)), "tie", "z", "local", "unknown"]
+        self.assertEqual([r["id"] for r in items], ["activity:" + k for k in expected])
+        self.assertEqual(items[1]["time"], DAY + "T10:00:00-07:00")
+        self.assertEqual(items[1]["source_order"], 1)
+        self.assertNotIn("time", items[-1])
+        for invalid in (0, -1, True, 1.5, "2"):
+            self.assertFalse(self.post([activity("bad", source_order=invalid)])["ready"])
+
     def test_bank_statement_states_cross_month_and_activity(self):
         rows = [account("card", "card"), account("bank", "bank"), account("moving", "asset"), account("cost", "expense"),
                 entry("kit", "cost", "card", 8000), entry("credit", "card", "cost", 1500, kind="refund"),

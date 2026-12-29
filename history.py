@@ -4,7 +4,7 @@ import base64
 import hashlib
 import json
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, datetime
 
 import billing
 import chart
@@ -455,6 +455,17 @@ def reconciliation_section(db, account):
     return sections.pop() if len(sections) == 1 else None
 
 
+def history_order(item):
+    """Keep dates and record types together. Only compare times on a common basis."""
+    key = item["id"]
+    prefix = (item["date"] or "", kind(key))
+    if kind(key) != "activity" or not item.get("time"):
+        return (*prefix, 0, key)
+    stamp = datetime.fromisoformat(item["time"].replace("Z", "+00:00"))
+    position = item.get("source_order")
+    return (*prefix, 2 if stamp.tzinfo else 1, stamp, position is not None, -(position or 0), key)
+
+
 def listing(db, query):
     bills = query.get("view") == "bills"
     start = query.get("start", "1000-01-01")
@@ -535,7 +546,12 @@ def listing(db, query):
                           status=state, party=names.get(str(row.get("customer") or row.get("party"))) or row.get("vendor"),
                           due=row.get("due"), category=row.get("category"), source=row.get("source"),
                           cents=row.get("cents") if type(row.get("cents")) is int else None))
-    found.sort(key=lambda r: (r["date"] or "", r["id"]), reverse=True)
+        if kind(key) == "activity" and row.get("time"):
+            found[-1]["time"] = row["time"]
+            position = row.get("source_order")
+            if type(position) is int and position > 0:
+                found[-1]["source_order"] = position
+    found.sort(key=history_order, reverse=True)
     offset = max(0, int(query.get("offset", 0)))
     sheets = sorted({r["report"] for key, r in records.items() if kind(key) == "timesheet"})
     report = reports(records, start, end) if records and not bills else None
