@@ -326,6 +326,7 @@ If the original stops at the statement date, omit `as_of`, `later_register`, `la
   "date": "2024-03-31", "reconciled_on": "2024-04-05", "closing": 8200,
   "detail": {
     "opening": 10000, "cleared_out": -2300, "cleared_in": 500,
+    "cleared_counts": {"cleared_out": 1, "cleared_in": 1},
     "outstanding": -200, "register": 8000,
     "later_cleared": 0, "later_uncleared": 300,
     "as_of": "2024-04-09", "later_register": 8300,
@@ -340,6 +341,10 @@ If the original stops at the statement date, omit `as_of`, `later_register`, `la
 ```
 
 Preview checks each signed group against its lines. Cleared payments and deposits take the opening $100 to the statement closing balance of $82. The outstanding $2 purchase brings the register to $80 at closing. Later activity through April 9 brings it to $83. A later cleared item belongs to `later_cleared`. Open the record and expand **Original report lines** to inspect both cutoffs. The arithmetic cannot confirm that every original document or transaction ID is present.
+
+When the original shows a count beside a cleared section, copy that number into `cleared_counts`. Use `cleared_out` for decreases and `cleared_in` for increases. Include a displayed zero. Omit an unknown count and leave out the whole object if neither count is available. Use the original counts even if your import has fewer lines. For example, preview rejects a single $25 expense when the report lists two $12.50 expenses.
+
+History shows each supplied count beside the corresponding cleared total. **Original report lines** and **Change report** label the reference and payee separately. **Blank** means the field was supplied as an empty string. **Not supplied** means the field was omitted. Quoted text is the original value.
 
 ### Read a card report
 

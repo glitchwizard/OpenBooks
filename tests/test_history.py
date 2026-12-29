@@ -339,6 +339,43 @@ class HistoryTests(HistoryCase):
         with closing(sqlite3.connect(self.server.db_path)) as db:
             self.assertIsNone(db.execute("SELECT 1 FROM journal").fetchone())
 
+    def test_original_cleared_counts_detect_merged_expenses_even_when_balanced(self):
+        expense = dict(group="cleared_out", date=DAY, type="Expense", cents=-1250)
+        lines = [dict(expense, reference="River", payee=""), dict(expense, reference="", payee="River")]
+        report = dict(opening=10000, register=7500, cleared_out=-2500, cleared_in=0, lines=lines,
+                      cleared_counts=dict(cleared_out=2, cleared_in=0))
+        row = dict(id="reconciliation:r", account="account:b", date=DAY, closing=7500,
+                   reconciled_on=DAY, detail=report)
+        records = [account("b", "bank"), row]
+        self.save(records)
+        self.assertEqual(self.save(records)["counts"], {"unchanged": 2})
+        self.restore()
+        merged = dict(report, lines=[dict(expense, cents=-2500)])
+        self.assertFalse(self.post([dict(row, detail=merged)])["ready"])
+        saved, = self.get("?ref=reconciliation:r")["versions"]
+        self.assertTrue(saved["checked_detail"])
+        self.assertEqual(saved["record"], row)
+
+    def test_cleared_counts_check_each_reported_direction_including_zero(self):
+        payment = dict(group="cleared_out", date=DAY, type="Credit Card Payment", cents=-2500)
+        charge = dict(group="cleared_in", date=DAY, type="Expense", cents=1250)
+        report = dict(opening=10000, register=10000, cleared_out=-2500, cleared_in=2500,
+                      lines=[payment, charge, charge])
+        row = dict(id="reconciliation:r", account="account:c", date=DAY, closing=10000,
+                   reconciled_on=DAY, detail=report)
+        self.save([account("c", "card"), row])
+        partial = dict(row, detail=dict(report, cleared_counts={"cleared_in": 2}))
+        self.save([partial], changed=True)
+        self.restore()
+        current, previous = self.get("?ref=reconciliation:r")["versions"]
+        self.assertEqual((current["record"], previous["record"]), (partial, row))
+        for counts in (None, [], {}, {"outstanding": 0}, {"cleared_out": True}, {"cleared_in": "2"},
+                       {"cleared_in": 2.0}, {"cleared_out": -1}, {"cleared_in": 0},
+                       {"cleared_out": 2, "cleared_in": 1}):
+            with self.subTest(counts=counts):
+                wrong = dict(report, cleared_counts=counts)
+                self.assertFalse(self.post([dict(row, detail=wrong)])["ready"])
+
     def test_statement_date_only_report_keeps_later_activity_unknown(self):
         report = dict(opening=10000, cleared_out=0, cleared_in=2300, outstanding=700, register=13000,
                       lines=[dict(group="cleared_in", date=DAY, type="Deposit", cents=2300),
