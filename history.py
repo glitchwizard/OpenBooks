@@ -221,6 +221,10 @@ def controls(report):
         label = row["id"] + " · " + row["customer"] + " · " + row["group"]
         values[label] = row["cents"]
         values[label + " · aging date"] = row["due"]
+        values[label + " · transaction date"] = row["date"]
+        values[label + " · reference"] = row["reference"]
+        values[label + " · original cents"] = row["original_cents"]
+        values[label + " · customer name"] = row["customer_name"]
     for item in report["allocations"]:
         prefix = item["payment"] + " · " + item["invoice"] + " · "
         for name in ("received", "applied", "unapplied", "cents"):
@@ -241,7 +245,10 @@ def aging_row(record, cutoff, day, cents):
         days = (date.fromisoformat(cutoff) - date.fromisoformat(day)).days
         group = next((label for limit, label in (
             (0, "Current"), (30, "1–30"), (60, "31–60"), (90, "61–90")) if days <= limit), "Over 90")
-    return dict(id=record["id"], customer=record["customer"], due=day, group=group, cents=cents)
+    reference = record.get("reference")
+    return dict(id=record["id"], customer=record["customer"], due=day, group=group, cents=cents,
+                date=record["date"], reference=str(reference) if type(reference) in (str, int) else None,
+                original_cents=-record["cents"] if kind(record["id"]) == "payment" else record["cents"])
 
 
 def reports(records, start, end, projection=None):
@@ -329,6 +336,7 @@ def reports(records, start, end, projection=None):
             aging.append(aging_row(r, end, r.get("due"), r["cents"] - paid[key]))
     aging.extend(credits)
     for row in aging:
+        row["customer_name"] = records[row["customer"]]["name"]
         customer[row["customer"]] += row["cents"]
     for a in accounts.values():
         sections["debits" if a["ending"] >= 0 else "credits"] += abs(a["ending"])

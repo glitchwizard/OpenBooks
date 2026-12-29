@@ -107,6 +107,34 @@ class CashHistoryTests(HistoryCase):
         self.assertEqual(report["totals"]["income"], 0)
         self.assertFalse(self.post(rows, "compare")["agrees"])
 
+    def test_aging_preserves_originals_when_partial_balances_match(self):
+        def example(extra):
+            rows = sale("2024-03-09" if extra else "2024-03-10", "partial")
+            rows[5].update(reference="INV-90" if extra else "INV-42", cents=4000 + extra)
+            rows[5]["lines"][0]["cents"] += extra
+            rows[6] = entry("bill", "ar", "work", 4000 + extra, rows[5]["date"], kind="Invoice", party="customer:a")
+            part = dict(invoice="invoice:A", cents=1500 + extra, applied_on="2024-03-12", unapplied="account:held")
+            return rows + receipt("early", "2024-03-03", 2500 + extra, allocations=[part], reference="CHK-3",
+                                  unallocated=dict(income="account:held", cents=1000))
+
+        rows = example(0)
+        self.save(rows)
+        self.restore()
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": len(rows)})
+        report = self.report("2024-03-13", "2024-03-13")
+        self.assertEqual(report["balances"], {"customer:a": 1500})
+        self.assertEqual(report["aging"], [
+            dict(id="invoice:A", customer="customer:a", customer_name="Example", date="2024-03-10",
+                 reference="INV-42", due="2024-03-31", group="Current", cents=2500, original_cents=4000),
+            dict(id="payment:early", customer="customer:a", customer_name="Example", date="2024-03-03",
+                 reference="CHK-3", due="2024-03-03", group="1–30", cents=-1000, original_cents=-2500)])
+        comparison = self.post(example(1500), "compare?start=2024-03-13&end=2024-03-13")
+        changes = {d["field"].split(" · ")[-1]: (d["stored"], d["expected"])
+                   for d in comparison["differences"] if d["field"].startswith("invoice:A · ")}
+        self.assertEqual(changes, {"transaction date": ("2024-03-10", "2024-03-09"),
+                                   "reference": ("INV-42", "INV-90"), "original cents": (4000, 5500)})
+        self.assertEqual(self.report("2024-03-13", "2024-03-13"), report)
+
     def test_customer_receipt_before_partial_application_and_unchanged_profit(self):
         part = dict(invoice="invoice:A", cents=1500, applied_on="2024-03-12", unapplied="account:held")
         rows = sale("2024-03-10", "partial") + receipt("p", "2024-03-03", 2500, allocations=[part],
@@ -116,7 +144,8 @@ class CashHistoryTests(HistoryCase):
         early = self.report(end="2024-03-08")
         self.assertEqual(early["totals"]["profit"], 2500)
         self.assertEqual(early["aging"], [dict(id="payment:p", customer="customer:a", due="2024-03-03",
-                                                group="1–30", cents=-2500)])
+                                                group="1–30", cents=-2500, original_cents=-2500,
+                                                customer_name="Example", date="2024-03-03", reference=None)])
         self.assertEqual(early["balances"], {"customer:a": -2500})
         self.assertEqual(accounts(early)["held"]["ending"], -2500)
         self.assertEqual(self.report(end="2024-03-10")["aging"][0]["cents"], 4000)
@@ -151,7 +180,8 @@ class CashHistoryTests(HistoryCase):
             result = self.report(start, end)
             credits = [r for r in result["aging"] if r["id"] == "payment:advance"]
             self.assertEqual(credits, [dict(id="payment:advance", customer="customer:a", due=DAY,
-                                            group=group, cents=-4000)])
+                                                  group=group, cents=-4000, original_cents=-4000,
+                                                  customer_name="Example", date=DAY, reference=None)])
             self.assertEqual(result["balances"], {"customer:a": 0 if end >= "2024-03-01" else -4000})
             self.assertEqual(result["totals"]["profit"], 4000 if start == DAY else 0)
         settled = self.report(start="2024-03-04")
