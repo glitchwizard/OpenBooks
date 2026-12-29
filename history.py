@@ -413,23 +413,28 @@ def spending_comparison(db, records, report, start, end):
                 funded=funded, remaining=difference - funded, entries=entries)
 
 
-def clearing_label(records, account):
+def unique_account_labels(records):
     """A journal label must identify just one account in the current chart."""
-    selected = records.get(account)
-    if not selected or not account.startswith("account:") or selected["section"] not in ("bank", "card"):
-        return None
-
-    def label(record):
+    labels = {}
+    for key, record in records.items():
+        if not key.startswith("account:"):
+            continue
         details = record.get("account_list")
-        if isinstance(details, dict) and "full_name" in details:
-            return details["full_name"]
-        return record["name"]
+        name = details.get("full_name", record["name"]) if isinstance(details, dict) else record["name"]
+        if isinstance(name, str) and name.strip():
+            labels[key] = name
+    counts = Counter(labels.values())
+    return {key: name for key, name in labels.items() if counts[name] == 1}
 
-    name = label(selected)
-    if isinstance(name, str) and name.strip() and not any(
-            key != account and key.startswith("account:") and label(r) == name for key, r in records.items()):
-        return name
-    return None
+
+def matches_posting(line, day, cents):
+    # A zero transfer can carry an explicit zero on either side of each line.
+    debit = cents > 0 or (cents == 0 and line.get("Debit") == "0.00")
+    amount, blank = ("Debit", "Credit") if debit else ("Credit", "Debit")
+    dollars, fraction = divmod(abs(cents), 100)
+    formatted = f"{dollars:,}.{fraction:02d}"
+    return (line.get("Transaction date") == day and line.get(blank) == ""
+            and line.get(amount) in (formatted, formatted.replace(",", "")))
 
 
 def clearing_status(entry, account, label):
@@ -445,19 +450,55 @@ def clearing_status(entry, account, label):
             return "other"
         if not selected:
             continue
-        cents = posting["cents"]
-        # A zero transfer can carry an explicit zero on either side of each line.
-        debit = cents > 0 or (cents == 0 and line.get("Debit") == "0.00")
-        amount, blank = ("Debit", "Credit") if debit else ("Credit", "Debit")
-        dollars, fraction = divmod(abs(cents), 100)
-        formatted = f"{dollars:,}.{fraction:02d}"
         status = line.get("Cleared")
-        if (line.get("Transaction date") != day or line.get(blank) != ""
-                or line.get(amount) not in (formatted, formatted.replace(",", ""))
+        if (not matches_posting(line, day, posting["cents"])
                 or status not in ("Cleared", "Reconciled", "Uncleared")):
             return "other"
         states.add(status.lower())
     return "mixed" if len(states) > 1 else next(iter(states), "other")
+
+
+def deposit_lines(entry, records, labels):
+    """Only project the two supported bank-first layouts from original journal lines."""
+    postings, source = entry["postings"], entry.get("source_lines")
+    if marked_deleted(entry) or len(postings) != 2 or not isinstance(source, list) or len(source) != 2:
+        return None
+    bank, offset = postings
+    deposit = entry["kind"] == "Deposit"
+    sections = ("income", "other_income", "equity") if deposit else ("asset",)
+    if (bank["cents"] <= 0 or offset["cents"] != -bank["cents"]
+            or records[bank["account"]]["section"] != "bank"
+            or records[offset["account"]]["section"] not in sections):
+        return None
+    day = date.fromisoformat(entry["date"]).strftime("%m/%d/%Y")
+    lines = []
+    for posting, line in zip(postings, source):
+        account = posting["account"]
+        if (not isinstance(line, dict) or account not in labels or line.get("Account Name") != labels[account]
+                or line.get("Transaction type") != entry["kind"] or not matches_posting(line, day, posting["cents"])
+                or line.get("Cleared") not in ("", "Cleared", "Reconciled", "Uncleared")
+                or not all(isinstance(line.get(field), str) for field in ("Num", "Name", "Description"))):
+            return None
+        # The detail report displays deposit credits as positive and payment credits as negative.
+        lines.append(dict(account=labels[account], number=line["Num"], name=line["Name"],
+                          description=line["Description"], cleared=line["Cleared"],
+                          display_cents=abs(posting["cents"]) if deposit else posting["cents"]))
+    return lines
+
+
+def deposit_detail(records, labels, start, end):
+    groups, review = defaultdict(list), []
+    entries = (r for key, r in records.items() if key.startswith("entry:") and start <= r["date"] <= end
+               and r["kind"].strip().casefold() in ("deposit", "payment"))
+    for entry in sorted(entries, key=lambda r: (r["date"], r["id"])):
+        lines = deposit_lines(entry, records, labels) if entry["kind"] in ("Deposit", "Payment") else None
+        if lines is None:
+            review.append(entry["id"])
+            continue
+        account = entry["postings"][0]["account"]
+        groups[account].append(dict(id=entry["id"], date=entry["date"], kind=entry["kind"], lines=lines))
+    return dict(groups=[dict(account=k, name=labels[k], items=groups[k]) for k in sorted(groups, key=labels.get)],
+                review=review)
 
 
 def reconciliation_section(db, account):
@@ -546,7 +587,8 @@ def listing(db, query):
                     restored=work[0] if work else None)
     found, counts = [], Counter()
     account = query.get("account")
-    label = clearing_label(records, account)
+    labels = unique_account_labels(records)
+    label = labels.get(account) if account in labels and records[account]["section"] in ("bank", "card") else None
     default_status = {"timesheet": "observed", "attachment_list": "observed", "cash_detail": "observed",
                       "statement_list": "observed",
                       "reviewed_receipts": "observed", "reconciliation": "summary", "deleted_entry": "deleted"}
@@ -624,6 +666,6 @@ def listing(db, query):
                     {field: source[field] for field in ("id", "start", "date", "row_count")})
     comparison = spending_comparison(db, records, report, start, end) if report else None
     return dict(source=identity(db), types=TYPES, names=names, counts=dict(counts), total=len(found), warnings=warnings,
-                timesheets=sheets,
+                timesheets=sheets, deposit_detail=deposit_detail(records, labels, start, end) if report else None,
                 bill_count=sum(kind(k) == "bill" for k in records),
                 items=found[offset:offset + 100], report=report, spending_comparison=comparison)

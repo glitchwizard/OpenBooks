@@ -561,6 +561,31 @@
     return group;
   }
 
+  function depositDetail({ groups, review }) {
+    if (!groups.length && !review.length) return null;
+    const count = groups.reduce((n, group) => n + group.items.length, 0);
+    const section = detail("Deposit detail · " + count + " paired · " + review.length + " to review");
+    section.ontoggle = () => {
+      if (!section.open || section.childElementCount > 1) return;
+      section.append(panel(small("Count the bank line once. Deposit offsets repeat the amount. Payment offsets show a credit. " +
+        "Check settlement and fees separately.")));
+      if (review.length) section.append(panel(strong("Review original entries"),
+        small("Missing, inconsistent or unsupported lines. These entries are outside the pairs below."),
+        review.map(key => row(view(key)))));
+      for (const group of groups) {
+        section.append(row(caption(group.name, group.items.length + " paired"), view(group.account)));
+        for (const item of group.items) {
+          section.append(panel(row(strong(item.date + " · " + item.kind), view(item.id)),
+            item.lines.map((line, i) => row(
+              caption((i ? "Offset" : "Bank") + " · " + line.account, line.cleared || "No clearing label"),
+              caption(line.name || "No name", "Number " + (line.number || "—")),
+              small(line.description || "No description"), strong(money(line.display_cents))))));
+        }
+      }
+    };
+    return section;
+  }
+
   function report(r) {
     const titles = { income: "Income", expense: "Expenses", operating: "Operating profit", other_income: "Other income",
       other_expense: "Other expenses", profit: "Net profit", assets: "Assets", liabilities: "Liabilities",
@@ -585,6 +610,7 @@
       r.boundaries.length ? detail("Retained earnings · year openings", r.boundaries.map(b =>
         row(caption(b.date, "Signed carry"), view(b.account), b.entry ? view(b.entry) : small("Calculated"),
           strong(money(b.cents))))) : null,
+      depositDetail(data.deposit_detail),
       detail("Account activity · debit positive", r.accounts.map(accountActivity)),
       detail("Customer aging · " + r.aging.length,
         Object.entries(r.balances).map(([key, cents]) => row(
