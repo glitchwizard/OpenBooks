@@ -68,17 +68,24 @@ def purchase_items(fields, total):
     return lines
 
 
-def with_items(db, rows):
+def with_items(db, rows, *, expense_key="id"):
     """Attach detail after selecting purchases so joins never multiply their totals."""
     purchases = [dict(row) for row in rows]
     for start in range(0, len(purchases), 500):
-        batch = {row["id"]: row for row in purchases[start:start + 500]}
+        batch = {}
+        for row in purchases[start:start + 500]:
+            # Several receipts can share a purchase. Pending receipts and refunds have no expense.
+            if row[expense_key] is not None:
+                batch.setdefault(row[expense_key], []).append(row)
+        if not batch:
+            continue
         marks = ",".join("?" for _ in batch)
         for key, description, cents in db.execute(f"""
             SELECT expense, description, cents FROM expense_items
             WHERE expense IN ({marks}) ORDER BY expense, position
         """, tuple(batch)):
-            batch[key].setdefault("items", []).append({"description": description, "cents": cents})
+            for row in batch[key]:
+                row.setdefault("items", []).append({"description": description, "cents": cents})
     return purchases
 
 

@@ -223,9 +223,9 @@ def review_choices(purchases):
 
 
 def listing(db):
-    rows = [dict(row) for row in db.execute("""
+    rows = with_items(db, db.execute("""
         SELECT r.id, r.vendor, r.cents, r.paid_on, r.extension, r.filename, r.expense_id,
-               r.revision, r.source_ref, r.link_origin, r.refund_id,
+               r.revision, r.source_ref, r.link_origin, r.refund_id, e.description,
                coalesce(e.payee, rd.refund_payee) AS payee, coalesce(e.category, rd.target) AS category,
                e.paid_on AS expense_date, e.cents AS expense_cents, rb.posted_on AS refund_date,
                coalesce(b.account, f.account, rb.account) AS account, s.payload AS original
@@ -235,7 +235,7 @@ def listing(db):
         LEFT JOIN source_revisions s ON s.version=r.source_version AND s.ref=r.source_ref
     """ + FUNDING + """
         ORDER BY r.paid_on DESC, r.id DESC
-    """)]
+    """), expense_key="expense_id")
     choices = {}
     matches = db.execute(PURCHASES + """
         WHERE EXISTS (SELECT 1 FROM receipts WHERE expense_id IS NULL AND refund_id IS NULL
