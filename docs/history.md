@@ -342,6 +342,8 @@ A pending receipt can include the original text labels `payment_account` and `ca
 
 Check the payment account and category on each possible match. **Review** and **Linked** show custom categories with their parent names and account codes. For example, look for **North / Supplies [ns]** or **Workshop / Supplies [ss]** when two purchases have the same amount. Linking or unlinking a receipt preserves the existing expense and its funding. For **Create a new expense**, select a local category and optionally a bank or card account. Choose **Leave unassigned** if the funding is uncertain. You can assign it later in Books.
 
+The new expense starts with the receipt vendor as its payee. Change it or clear it if the payee is unknown. The receipt keeps its vendor, date and total. Enter an optional purchase description and use **+ Add items** for individual lines. For example, a $25 receipt can include $10 of paper and $15 of folders. Items share the selected category and must add up to the receipt total. Review the item total before choosing **Create expense**.
+
 If a purchase already has a document, **Review** shows **Add to** with the expense number and the documents already linked. For example, you may have a store receipt and a card slip for the same $18. Check the payee, date, amount and existing document. Select **Add to** and confirm **Link another document**. Both files stay available and spending remains $18. Use **Search nearby dates** if the posting date differs by up to seven days.
 
 If the two documents cover separate purchases, choose the correct expense or **Create a new expense**. An equal amount alone cannot identify a purchase. **Unlink** returns only the selected document to review. The other links, expense and funding stay in place.

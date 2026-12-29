@@ -343,8 +343,11 @@ def link(db, fields):
         check_reviewed_matches({"reviewed_matches": fields.get("reviewed_refunds", [])},
                                [r["id"] for r in refund_choices(db, receipt, near)])
         whole, part = divmod(receipt["cents"], 100)
-        expense_id = record(db, {"payee": receipt["vendor"], "category": fields.get("category"),
-                                 "paid_on": receipt["paid_on"], "amount": f"{whole}.{part:02}"})
+        purchase = {"payee": fields.get("payee", receipt["vendor"]), "description": fields.get("description", ""),
+                    "category": fields.get("category"), "paid_on": receipt["paid_on"], "amount": f"{whole}.{part:02}"}
+        if "items" in fields:
+            purchase["items"] = fields["items"]
+        expense_id = record(db, purchase)
         if fields.get("account", "") != "":
             ledger.assign(db, {"id": expense_id, "account": fields["account"]})
     else:
