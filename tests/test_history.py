@@ -862,6 +862,51 @@ class HistoryTests(HistoryCase):
         self.assertEqual(prior, first)
         self.assertEqual(latest["record"], revised)
 
+    def test_independent_attachment_count_survives_identical_omissions_and_correction(self):
+        image = dict(uploaded=DAY, file_type="Image", size="7 KB")
+        rows = [dict(image, name=str(i)) for i in range(49)] + [image]
+        register = dict(id="attachment_list:sample", date=DAY, row_count=51, rows=rows)
+        key = register["id"]
+        note = "Independent count: 51. Listed rows: 50. Check for missing or repeated rows."
+        preview = self.save([register])
+        self.assertIn(note, preview["warnings"][key])
+        self.restore()
+        self.assertIn(note, self.get("?ref=" + key)["warnings"])
+        copied = self.post([register], "compare")
+        self.assertEqual(copied["counts"], {"unchanged": 1})
+        self.assertIn(note, copied["warnings"][key])
+        self.assertFalse(copied["agrees"])
+        self.assertFalse(copied["differences"])
+
+        corrected = dict(register, rows=rows + [image])
+        self.save([corrected], changed=True)
+        self.assertEqual(self.save([corrected])["counts"], {"unchanged": 1})
+        self.restore()
+        info = self.get("?ref=" + key)
+        self.assertEqual([v["record"] for v in info["versions"]], [corrected, register])
+        self.assertEqual(len(info["warnings"]), 1)
+        self.assertIn("unverified", info["warnings"][0])
+        self.assertFalse(self.post([corrected], "compare")["agrees"])
+        extra = self.post([dict(corrected, row_count=50)], "compare")
+        self.assertEqual(extra["items"][0]["fields"], ["row_count"])
+        self.assertIn("Independent count: 50. Listed rows: 51. Check for missing or repeated rows.",
+                      extra["warnings"][key])
+
+    def test_attachment_count_distinguishes_unknown_from_zero_and_invalid_values(self):
+        row = dict(uploaded=DAY, file_type="Image", size="7 KB")
+        register = dict(id="attachment_list:test", date=DAY, rows=[row])
+        for fields in ({}, {"row_count": None}, {"row_count": 1}):
+            result = self.post([dict(register, **fields)])
+            self.assertTrue(result["ready"])
+            self.assertEqual(len(result["warnings"][register["id"]]), 1)
+        zero = self.post([dict(register, row_count=0)])
+        self.assertTrue(zero["ready"])
+        self.assertIn("Independent count: 0.", " ".join(zero["warnings"][register["id"]]))
+        for bad in (False, -1, 0.5, "1", [], {}, 2**53):
+            result = self.post([dict(register, row_count=bad)])
+            self.assertFalse(result["ready"])
+            self.assertIn("row count", result["items"][0]["problem"])
+
     def test_attachment_list_tracks_observed_purchases_independently_of_file_identity(self):
         image = dict(uploaded="2024-02-12", file_type="Image", size="18 KB", link_label="Purchase")
         a = dict(image, transaction=dict(entry="entry:a", date=DAY, cents=1800))
