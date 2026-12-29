@@ -1143,6 +1143,83 @@ class HistoryTests(HistoryCase):
             self.assertFalse(self.post([dict(register, rows=[row])])["ready"], bad)
         self.assertEqual(self.get("?type=attachment_list")["total"], 0)
 
+    def attachment_references(self):
+        self.save([account("cash", "bank"), account("tools", "expense"),
+                   entry("elm", "tools", "cash", 2500, kind="Expense")])
+        image = dict(file_type="Image", uploaded=DAY, size="18 KB", thumbnail_ref="leaf")
+        tx = dict(entry="entry:elm", date=DAY, cents=2500, document_refs=["oak", "leaf", "oak"])
+        linked = dict(image, name="Lunch", link_label="Purchase", transaction=tx)
+        return dict(id="attachment_list:sample", date=DAY, row_count=2, rows=[image, linked])
+
+    def test_attachment_references_preserve_order_and_repetitions_after_restore(self):
+        register = self.attachment_references()
+        before = self.get()["report"]
+        saved = self.save([register])
+        self.assertEqual(len(saved["warnings"][register["id"]]), 1)
+        self.restore()
+        self.assertEqual(self.save([register])["counts"], {"unchanged": 1})
+        self.assertEqual(self.get()["report"], before)
+        detail = self.get("?ref=" + register["id"])
+        self.assertEqual(detail["versions"][0]["record"], register)
+        self.assertEqual(detail["related"], ["entry:elm"])
+        self.assertEqual(self.get("?type=attachment_list&q=oak")["total"], 1)
+        for refs in (["leaf", "oak", "oak"], ["oak", "leaf"], ["oak", "leaf", "new"]):
+            other = deepcopy(register)
+            other["rows"][1]["transaction"]["document_refs"] = refs
+            check = self.post([account("cash", "bank"), account("tools", "expense"),
+                               entry("elm", "tools", "cash", 2500, kind="Expense"), other], "compare")
+            self.assertEqual(check["counts"], {"unchanged": 3, "changed": 1})
+            self.assertFalse(check["differences"])
+            item = next(r for r in check["items"] if r["id"] == register["id"])
+            self.assertEqual(item["fields"], ["rows"])
+            self.assertEqual(item["state"], "changed")
+        revised = deepcopy(register)
+        revised["rows"][0]["thumbnail_ref"] = "other"
+        self.save([revised], changed=True)
+        self.restore()
+        self.assertEqual([v["record"] for v in self.get("?ref=" + register["id"])["versions"]], [revised, register])
+
+    def test_repeated_thumbnail_alone_never_links_or_creates_documents(self):
+        row = dict(file_type="Image", uploaded=DAY, size="18 KB", thumbnail_ref="elm")
+        reg = dict(id="attachment_list:images", date=DAY, rows=[row, row])
+        self.save([reg])
+        self.restore()
+        view = self.get("?ref=" + reg["id"])
+        self.assertEqual(view["related"], [])
+        self.assertEqual(view["versions"][0]["record"]["rows"], [row, row])
+        self.assertIn("unverified", view["warnings"][0])
+        for entity in ("attachment", "receipt", "entry"):
+            self.assertEqual(self.get("?type=" + entity)["total"], 0)
+
+    def test_thumbnail_disagreement_distinguishes_unchecked_and_empty_documents(self):
+        register = self.attachment_references()
+        linked = register["rows"][1]
+        del linked["transaction"]["document_refs"]
+        self.assertEqual(len(self.save([register])["warnings"][register["id"]]), 1)
+        for refs in ([], ["other"], ["Leaf"]):
+            linked["transaction"]["document_refs"] = refs
+            info = self.save([register], changed=True)
+            self.assertIn("Attachment row 2", " ".join(info["warnings"][register["id"]]))
+        self.restore()
+        self.assertIn("thumbnail reference differs", " ".join(self.get("?ref=" + register["id"])["warnings"]))
+        del linked["thumbnail_ref"]
+        self.assertEqual(len(self.post([register])["warnings"][register["id"]]), 1)
+
+    def test_attachment_reference_fields_reject_urls_and_unrelated_data(self):
+        register = self.attachment_references()
+        for value in ("", " a", "https://example.org/download?key=abc", "abc?key=abc", "a/b",
+                      "a#b", "attachment:elm", "a" * 181, 5, None, {}, []):
+            with self.subTest(value=value):
+                wrong = deepcopy(register)
+                wrong["rows"][0]["thumbnail_ref"] = value
+                self.assertFalse(self.post([wrong])["ready"])
+                wrong = deepcopy(register)
+                wrong["rows"][1]["transaction"]["document_refs"] = [value]
+                self.assertFalse(self.post([wrong])["ready"])
+        for refs in ("oak", None, {"ref": "oak"}):
+            register["rows"][1]["transaction"]["document_refs"] = refs
+            self.assertFalse(self.post([register])["ready"])
+
     def test_attachment_list_rejects_files_record_links_and_invalid_rows(self):
         image = dict(uploaded=DAY, file_type="Image", size="18 KB")
         register = dict(id="attachment_list:list", date=DAY, rows=[image])
