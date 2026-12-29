@@ -548,6 +548,7 @@ def listing(db, query):
     account = query.get("account")
     label = clearing_label(records, account)
     default_status = {"timesheet": "observed", "attachment_list": "observed", "cash_detail": "observed",
+                      "statement_list": "observed",
                       "reviewed_receipts": "observed", "reconciliation": "summary", "deleted_entry": "deleted"}
     needle = query.get("q", "").casefold()
     names = {k: v["name"] for k, v in records.items() if kind(k) in ("account", "customer", "vendor", "rule")}
@@ -584,6 +585,9 @@ def listing(db, query):
         if kind(key) == "reviewed_receipts":
             count = sum(len(v["rows"]) for v in row["visits"])
             found.append(dict(id=key, date=row["date"], label=f"Reviewed receipts · Appearances · {count}", status=state))
+            continue
+        if kind(key) == "statement_list":
+            found.append(dict(id=key, date=row["date"], label="Statement list · " + names[row["account"]], status=state))
             continue
         if kind(key) == "attachment_list":
             size = len(row["rows"])

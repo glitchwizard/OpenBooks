@@ -285,6 +285,80 @@ class HistoryTests(HistoryCase):
         self.assertFalse(self.post([dict(rows[5], code="Checking")])["ready"])
         self.assertFalse(self.post([dict(rows[1], code="Interest"), dict(rows[2], code="Interest")])["ready"])
 
+    def statement_list(self):
+        repeated = dict(downloaded=DAY, label="winter.pdf")
+        return dict(id="statement_list:winter", account="account:cash", date="2024-02-05",
+                    unreconciled=[repeated, deepcopy(repeated), dict(downloaded=DAY, label="2024-01-29 11:00:00")],
+                    reconciled=[dict(start=DAY, end=DAY, downloaded="2024-02-01")])
+
+    def test_statement_list_repeats_and_account_links_survive_restore_without_posting(self):
+        bank = account("cash", "bank")
+        report = dict(id="reconciliation:r", account=bank["id"], date=DAY, reconciled_on=DAY, closing=500)
+        self.save([bank, report])
+        before = self.get()["report"]
+        listing = self.statement_list()
+        self.save([listing])
+        self.restore()
+        self.assertEqual(self.save([listing])["counts"], {"unchanged": 1})
+        detail = self.get("?ref=" + listing["id"])
+        self.assertEqual(detail["versions"][0]["record"], listing)
+        self.assertEqual(detail["related"], [bank["id"]])
+        self.assertIn("unverified", " ".join(detail["warnings"]))
+        found = self.get("?type=statement_list&account=account:cash&q=winter.pdf")
+        self.assertEqual(found["items"][0]["status"], "observed")
+        self.assertEqual(self.get("?type=statement_list&end=" + DAY)["total"], 0)
+        self.assertEqual(self.get("?type=statement")["total"], 0)
+        self.assertEqual(self.get("?type=reconciliation")["total"], 1)
+        self.assertEqual(self.get()["report"], before)
+        for change in ("omit", "swap", "move", "date", "label", "period"):
+            other = deepcopy(listing)
+            a, b = other["unreconciled"], other["reconciled"]
+            if change == "omit":
+                a.pop(1)
+            elif change == "swap":
+                a.reverse()
+            elif change == "move":
+                b.append(a.pop())
+            elif change == "date":
+                a[1]["downloaded"] = "2024-02-02"
+            elif change == "label":
+                a[1]["label"] = "summer.pdf"
+            else:
+                b[0]["start"] = "2024-01-01"
+            check = self.post([bank, report, other], "compare")
+            self.assertEqual(check["counts"], {"unchanged": 2, "changed": 1}, change)
+            self.assertFalse(check["differences"])
+
+    def test_statement_list_distinguishes_empty_from_unchecked_categories(self):
+        listed = dict(id="statement_list:card", account="account:card", date=DAY, reconciled=[])
+        self.save([account("card", "card"), listed])
+        checked = dict(listed, unreconciled=[])
+        self.assertEqual(self.save([checked], changed=True)["items"][0]["fields"], ["unreconciled"])
+        self.restore()
+        versions = self.get("?ref=" + listed["id"])["versions"]
+        self.assertEqual([v["record"] for v in versions], [checked, listed])
+
+    def test_statement_list_checks_each_position_and_requires_a_bank_or_card(self):
+        bank = account("cash", "bank")
+        listing = self.statement_list()
+        self.assertFalse(self.post([account("cash", "income"), listing])["ready"])
+        self.assertFalse(self.post([listing])["ready"])
+        for row in (None, {}, dict(label="a"), dict(downloaded=DAY), dict(downloaded=DAY, label=" "),
+                    dict(downloaded=DAY, start=DAY), dict(downloaded=DAY, end=DAY),
+                    dict(downloaded=DAY, start=DAY, end="2024-01-01"),
+                    dict(downloaded=DAY, start=DAY, end=DAY, label="a"),
+                    dict(downloaded="2024-02-30", label="a"), dict(downloaded=DAY, label="a", closing=0),
+                    dict(downloaded=DAY, label="https://example.invalid/secret.pdf")):
+            bad = dict(listing, reconciled=listing["reconciled"] + [row])
+            data = self.post([bank, bad])
+            self.assertFalse(data["ready"], row)
+            self.assertIn("Reconciled row 2", next(i["problem"] for i in data["items"] if "problem" in i))
+        for bad in (dict(listing, unreconciled=None), dict(listing, reconciled={}),
+                    dict(listing, cleared=[]), dict(listing, opening=0),
+                    dict(id=listing["id"], account=bank["id"], date=DAY)):
+            self.assertFalse(self.post([bank, bad])["ready"])
+        self.assertEqual(self.get("?type=statement_list")["total"], 0)
+
     def test_reconciliation_labels_follow_each_versions_account_without_changing_signs(self):
         report = dict(opening=10000, cleared_in=2300, cleared_out=-700, register=11600,
                       later_cleared=0, later_uncleared=0, later_register=11600, as_of=DAY,

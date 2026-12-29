@@ -9,7 +9,7 @@ from fields import TIME_DESCRIPTION_LIMIT, required_text
 
 TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "bill", "attachment", "attachment_list",
          "reviewed_receipts", "rule", "time", "timesheet", "invoice", "payment", "deposit", "statement",
-         "reconciliation", "activity", "deleted_entry", "cash_detail")
+         "reconciliation", "activity", "deleted_entry", "cash_detail", "statement_list")
 SECTIONS = ("bank", "card", "income", "expense", "other_income", "other_expense", "asset", "liability", "equity")
 DOCUMENTS = ("receipt", "bill", "attachment")
 DELETED_POSTING = "This saved entry is marked deleted but still has postings. Check the archived balances."
@@ -315,6 +315,36 @@ def check_reviewed_receipts(record, link, warning):
         warning(f"Positions unseen within the largest displayed total · {missing}")
 
 
+def check_statement_list(record, link, warning):
+    """Preserve the viewer's lists without inferring file or reconciliation identities."""
+    groups = ("unreconciled", "reconciled")
+    require(set(record) <= {"id", "account", "date", *groups} and any(k in record for k in groups),
+            "Include at least one checked category and keep statement balances separate.")
+    link(record.get("account"), "account")
+    for group in groups:
+        if group not in record:
+            continue
+        rows = record[group]
+        require(isinstance(rows, list), f"Supply {group} statements in display order.")
+        for position, item in enumerate(rows, 1):
+            try:
+                require(isinstance(item, dict), "Expected a statement listing.")
+                validate_date(item.get("downloaded"))
+                if set(item) == {"downloaded", "label"}:
+                    label = required_text(item, "label", 255)
+                    require(label.isprintable() and "/" not in label and "\\" not in label,
+                            "Use a display label without an address or path.")
+                else:
+                    require(set(item) == {"downloaded", "start", "end"},
+                            "Supply either the displayed label or the complete statement period.")
+                    validate_date(item["start"])
+                    validate_date(item["end"])
+                    require(item["start"] <= item["end"], "Statement dates out of order.")
+            except ValueError as exc:
+                raise ValueError(f"{group.capitalize()} row {position}. {exc}") from exc
+    warning("Statement list only. Original files, balances and reconciliation links remain unverified.")
+
+
 def check_attachment_list(record, link, warning):
     """One ordered observation of the register. Displayed rows have no inferred file identity."""
     require(set(record) - {"row_count"} == {"id", "date", "rows"}, "Keep files and references separate from the list.")
@@ -402,6 +432,8 @@ def references(row, warning, *, incoming=True):
     many("links")
     require(not any(kind(ref) == "attachment_list" for ref in refs),
             "Use the original document reference for an attachment link.")
+    require(not any(kind(ref) == "statement_list" for ref in refs),
+            "Use an identified statement or document for a link.")
     require(not any(kind(ref) == "reviewed_receipts" for ref in refs),
             "Use an identified receipt for a document link.")
     require(not any(kind(ref) == "timesheet" for ref in refs),
@@ -632,6 +664,8 @@ def references(row, warning, *, incoming=True):
             link(row["bank"], "bank")
         else:
             warning("Bank posting unavailable.")
+    elif entity == "statement_list":
+        check_statement_list(row, link, warning)
     elif entity == "reconciliation":
         link(row.get("account"), "account")
         validate_date(row.get("reconciled_on"))
@@ -942,6 +976,8 @@ def check_links(records, refs, chart, problems, warnings):
                 bank = records[row["bank"]]
                 unique(settled, ("deposit", row["bank"]))
                 require(row["cents"] == bank["cents"], "Check deposit amount.")
+            elif entity == "statement_list":
+                require(records[row["account"]]["section"] in ("bank", "card"), "Check statement list account.")
             elif entity == "reconciliation":
                 require(records[row["account"]]["section"] in ("bank", "card"), "Check reconciliation account.")
             elif entity == "statement":

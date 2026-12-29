@@ -237,6 +237,7 @@ Use ISO dates such as `2024-02-01`. Monetary fields and hourly rates are integer
 | `receipt`, `attachment` | `date`, `filename` and original `file` as base64 data without a URL prefix. Up to 5 MB per PDF, JPEG or PNG. A receipt can carry `party` and `cents`. Use status `pending` or `reviewed` with an `entry` for reviewed items. Use `links` for other attachments. Missing originals are flagged. If a reviewed receipt has a verified purchase link but neither the file nor its name is available, omit both fields. History keeps the link and warns about both gaps. Comparison stays incomplete. When the original is recovered, supply the file and filename on the same receipt reference and review the change. A pending receipt may omit the date, amount and vendor. Supply a vendor name in `vendor` or a vendor ID in `party`. |
 | `reviewed_receipts` | Capture `date` and ordered page `visits` from a Reviewed list. See [Reviewed receipt pages](#reviewed-receipt-pages). |
 | `attachment_list` | Capture `date` and ordered `rows` from one attachment register. See [Attachment lists](#attachment-lists). |
+| `statement_list` | Preserve a bank or card account’s [statement lists](#statement-lists) as displayed on the capture date, even without balances. |
 | `bill` | Use status `pending`. Preserve the original `reference`, `source`, `vendor` or vendor ID in `party`, `category`, `date`, `due`, `cents`, `filename` and `file` where available. The same file limits apply. |
 | `reconciliation` | A summary from the reconciliation history list. Supply the bank or card `account`, statement ending `date`, `reconciled_on` work date and original `closing` balance in signed cents. Optional `changes` and `auto_adjustment` are signed cents. Set `attachments_listed` to true or false only when shown. Omit unknown values. |
 | `statement` | `account`, `start`, closing `date`, signed `opening` and `closing`, status `effective`, `superseded` or `unavailable`, and separate arrays of `cleared` and `outstanding` bank IDs. Keep missing detail explicit. |
@@ -378,6 +379,34 @@ A linked invoice line can include the original service `date`. It must match the
 Time descriptions retain their full text within the import size limit. Even verified unbilled work stays in History when the description exceeds the editor's 200-character limit. Search for a distinctive ending or open the record to review the complete text.
 
 To bill work that has never been invoiced, inspect an unbilled time record and select **Restore unbilled time**. This creates one editable time entry in Invoices. It preserves the customer ID in the label. It never sends an invoice. Repeating the import cannot restore that work a second time. Check the original before restoring it. A later change to its source record requires review outside this workflow.
+
+## Statement lists
+
+Choose **History → Find records → Record type → statement list**. Filter by account and capture date. Open a list to inspect **Unreconciled** and **Reconciled** separately. The categories record what the source displayed. Importing a list leaves balances, transactions and reconciliation status unchanged.
+
+Use a separate reference for each dated observation. Include the bank or card account in the package or save it first. Keep the rows in display order, including repeats. Include at least one category. Use `[]` for a category you checked and found empty. Omit a category you could not check.
+
+```json
+{
+  "source":"Example",
+  "records":[
+    {"id":"account:cash","name":"Checking","section":"bank","active":true},
+    {"id":"statement_list:pine","account":"account:cash","date":"2024-02-05",
+     "unreconciled":[
+       {"label":"winter.pdf","downloaded":"2024-02-02"},
+       {"label":"winter.pdf","downloaded":"2024-02-02"},
+       {"start":"2024-02-01","end":"2024-02-01","downloaded":"2024-02-03"}
+     ],
+     "reconciled":[
+       {"start":"2024-01-01","end":"2024-01-31","downloaded":"2024-02-01"}
+     ]}
+  ]
+}
+```
+
+Record the displayed download date in `downloaded`. Use `start` and `end` when both dates are shown. Otherwise use `label` for a displayed filename, timestamp or consistent private substitute. Keep paths, addresses and access credentials out of labels. A timestamp alone leaves the period unknown.
+
+In the example, both appearances of winter.pdf survive a restore. Removing one changes `unreconciled` in **Compare**. Verify original files and links independently, even when a period ends on the same date as a reconciliation report. Use a separate `statement` record when you have the opening and closing balances and can check the entries.
 
 ## Check past reconciliation summaries
 
