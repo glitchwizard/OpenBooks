@@ -250,16 +250,22 @@ Only add `transaction` to a labelled row if you followed that row’s link and c
 
 Include the entry in the package or save it in History first. Several rows can point to the same entry without changing spending. Open the entry from the row or return to the list through **Linked records**. History flags a date or amount discrepancy by row. **Compare** detects a different reference even if the totals match. The list alone cannot verify file identity, contents or receipt coverage. Keep identified documents and their original links in separate attachment records.
 
-If the register shows a thumbnail reference, add `thumbnail_ref` to that row. If you also checked a purchase or credit, preserve its document references in `transaction.document_refs` in the order shown. Keep every repetition. Use an empty list for a confirmed empty view and omit the list if you could not check it.
+Use `thumbnail_ref` for the thumbnail shown in the register and `preview_ref` for the document shown when you open a file. Record each independently. For example, a file with no thumbnail or purchase link can still have a preview.
+
+```json
+{"uploaded":"2024-02-13","file_type":"PDF","size":"15 KB","name":"Cafe","preview_ref":"cedar"}
+```
+
+If you also checked a purchase or credit, preserve its document references in `transaction.document_refs` in the order shown. Keep every repetition. Use an empty list for a confirmed empty view and omit the list if you could not check it.
 
 ```json
 {"uploaded":"2024-02-13","file_type":"Image","size":"18 KB","name":"Lunch",
- "link_label":"Purchase","thumbnail_ref":"leaf",
+ "link_label":"Purchase","thumbnail_ref":"leaf","preview_ref":"oak",
  "transaction":{"entry":"entry:101","date":"2024-01-31","cents":1900,
                 "document_refs":["leaf","oak","oak"]}}
 ```
 
-Use only a bare reference or a consistent private label. Start with a letter or digit and use up to 180 ASCII letters, digits, underscores or hyphens. Keep addresses, access tokens and file paths out of the register. In this example the transaction showed three document links. Two had the same reference. History keeps all three without assuming which file belongs to which row. It warns if the thumbnail is absent from the checked list. Matching references alone cannot verify original files, their contents or a purchase link.
+Use only a bare reference or a consistent private label. Start with a letter or digit and use up to 180 ASCII letters, digits, underscores or hyphens. Keep addresses, access tokens and file paths out of the register. In this example the transaction showed three document links. Two had the same reference. History keeps all three without assuming which file belongs to which row. It warns separately for each thumbnail or preview reference missing from the checked list. Matching references alone cannot verify original files, their contents or a purchase link.
 
 ### Reviewed receipt pages
 
