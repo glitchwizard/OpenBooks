@@ -13,7 +13,8 @@ function bankDescription(row) {
   return row.memo || "No description";
 }
 
-function purchaseReference(row) {
+function transactionReference(row) {
+  if (row.kind === "refund") return "Bank #" + row.id + " · Refund #" + row.decision_id;
   return row.expense_id ? "Bank #" + row.id + " · Expense #" + row.expense_id : "";
 }
 
@@ -60,7 +61,7 @@ function render() {
     const title = element("div");
     title.append(element("strong", bankDescription(row)), element("small", dateLabel(row.posted_on)));
     if (row.bank_text) title.append(element("small", row.bank_text));
-    const reference = purchaseReference(row);
+    const reference = transactionReference(row);
     if (reference) title.append(element("small", reference));
     if (row.payee && (row.kind === "income" || row.kind === "transfer")) {
       title.append(element("small", "Recorded name · " + row.payee));
@@ -260,7 +261,7 @@ function showUndo(row) {
     match: "The original expense stays in your records. The bank entry will return to review.",
     create: "This removes the expense created from this bank entry, including any category change. The bank entry will return to review.",
   };
-  const details = [bankDescription(row), row.account, amountLabel(row.cents), purchaseReference(row)];
+  const details = [bankDescription(row), row.account, amountLabel(row.cents), transactionReference(row)];
   $("#undo-text").textContent = details.filter(Boolean).join(" · ") + ". " +
     (explanation[row.kind] || "Reverse this decision and return the row to review.");
   $("#confirm-undo").textContent = row.kind === "create" ? "Remove expense" : "Undo review";
