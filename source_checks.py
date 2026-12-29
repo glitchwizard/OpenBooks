@@ -418,6 +418,9 @@ def references(row, warning, *, incoming=True):
         warning("Activity unavailable from " + row["start"] + " through " + row["date"] + ".")
     elif entity == "activity":
         required_text(row, "action", 200)
+        if incoming and "source_order" in row:
+            require(type(row["source_order"]) is int and row["source_order"] > 0,
+                    "Use a positive whole number for the original activity position.")
         if not row.get("actor"):
             warning("Unknown actor.")
         if row.get("time"):

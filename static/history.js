@@ -438,7 +438,8 @@
       const items = data.items.map(r => r.id.startsWith("reconciliation:") ? reconciliation(r)
         : row(caption(r.label, (bills
         ? [r.party || "Unknown vendor", r.date ? "Billed " + r.date : "Date unknown", r.due ? "Due " + r.due : "Due date unknown",
-          r.category, r.source] : [r.date, r.party, r.status]).filter(Boolean).join(" · ")),
+          r.category, r.source] : [r.time || r.date, r.source_order ? "Source row " + r.source_order : "",
+          r.party, r.status]).filter(Boolean).join(" · ")),
         data.warnings[r.id] ? small("Review") : "", r.cents != null ? strong(money(r.cents)) : "", view(r.id)));
       const move = delta => { criteria.offset += delta; return load(); };
       page.replaceChildren(importer());
