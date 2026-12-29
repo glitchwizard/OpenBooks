@@ -16,10 +16,14 @@ FORMATS = {b"%PDF-": "pdf", b"\xff\xd8\xff": "jpg", b"\x89PNG\r\n\x1a\n": "png"}
 
 
 def initialize(db):
-    # Older copies required three final values even for a document awaiting review.
-    # This migration runs inside the application's atomic startup transaction.
+    # Rebuild legacy and single-document tables inside the atomic startup transaction.
     old = {r[1] for r in db.execute("PRAGMA table_info(receipts)")}
-    upgrade = old and "revision" not in old
+    single = db.execute("""
+        SELECT 1 FROM pragma_index_list('receipts') AS idx
+        JOIN pragma_index_info(idx.name) AS col
+        WHERE idx."unique" AND col.name='expense_id'
+    """).fetchone()
+    upgrade = bool(old) and ("revision" not in old or single is not None)
     if upgrade:
         db.execute("ALTER TABLE receipts RENAME TO receipts_before_review")
     db.execute("""
@@ -27,22 +31,28 @@ def initialize(db):
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             paid_on TEXT, vendor TEXT, cents INTEGER CHECK (cents > 0),
             extension TEXT, attachment BLOB, file_hash BLOB UNIQUE,
-            expense_id INTEGER UNIQUE REFERENCES expenses(id),
+            expense_id INTEGER REFERENCES expenses(id),
             revision INTEGER NOT NULL DEFAULT 1, filename TEXT, source_ref TEXT UNIQUE,
             source_version INTEGER REFERENCES source_revisions(version),
             CHECK (expense_id IS NULL OR (paid_on IS NOT NULL AND vendor IS NOT NULL AND cents IS NOT NULL))
         )
     """)
-    if upgrade:
-        db.execute("""INSERT INTO receipts(id,paid_on,vendor,cents,extension,attachment,file_hash,expense_id)
-                      SELECT id,paid_on,vendor,cents,extension,attachment,file_hash,expense_id
-                      FROM receipts_before_review""")
-        db.execute("DROP TABLE receipts_before_review")
-    if "link_origin" not in old:
-        # Existing links have no reliable record of the action that made them.
+    if upgrade or "link_origin" not in old:
         db.execute("""ALTER TABLE receipts ADD COLUMN link_origin TEXT
                       CHECK (link_origin IS NULL OR
                              (expense_id IS NOT NULL AND link_origin IN ('match', 'create')))""")
+    if upgrade:
+        columns = "id,paid_on,vendor,cents,extension,attachment,file_hash,expense_id"
+        for name in ("revision", "filename", "source_ref", "source_version", "link_origin"):
+            if name in old:
+                columns += "," + name
+        db.execute(f"INSERT INTO receipts({columns}) SELECT {columns} FROM receipts_before_review")
+        # Keep retired receipt IDs reserved after copying the rows.
+        db.execute("""UPDATE sqlite_sequence SET seq = max(seq, coalesce(
+                          (SELECT seq FROM sqlite_sequence WHERE name='receipts_before_review'), 0))
+                      WHERE name='receipts'""")
+        db.execute("DROP TABLE receipts_before_review")
+    db.execute("CREATE INDEX IF NOT EXISTS receipt_expense ON receipts(expense_id)")
     db.execute("""
         CREATE TABLE IF NOT EXISTS category_rules (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -154,13 +164,28 @@ FUNDING = """
     LEFT JOIN bank_lines b ON b.decision_id=d.id
     LEFT JOIN funding f ON f.expense=e.id
 """
-AVAILABLE = """
+PURCHASES = """
     SELECT e.id, e.payee, e.category, e.paid_on, e.cents, e.description,
-           coalesce(b.account, f.account) AS account
+           coalesce(b.account, f.account) AS account,
+           (SELECT json_group_array(json_object('id', id, 'revision', revision, 'filename', filename))
+            FROM (SELECT id, revision, filename FROM receipts WHERE expense_id=e.id ORDER BY id)) AS documents
     FROM expenses e
-""" + FUNDING + """
-    WHERE NOT EXISTS (SELECT 1 FROM receipts WHERE expense_id = e.id)
-"""
+""" + FUNDING
+
+
+def purchase_details(db, rows):
+    # Collect linked documents without multiplying an expense or exposing file contents.
+    purchases = with_items(db, rows)
+    for purchase in purchases:
+        documents = json.loads(purchase.pop("documents"))
+        if documents:
+            purchase["documents"] = documents
+    return purchases
+
+
+def review_choices(purchases):
+    return {"choices": [p for p in purchases if "documents" not in p],
+            "linked_choices": [p for p in purchases if "documents" in p]}
 
 
 def listing(db):
@@ -174,12 +199,12 @@ def listing(db):
         ORDER BY r.paid_on DESC, r.id DESC
     """)]
     choices = {}
-    matches = db.execute(AVAILABLE + """
-          AND EXISTS (SELECT 1 FROM receipts WHERE expense_id IS NULL
+    matches = db.execute(PURCHASES + """
+        WHERE EXISTS (SELECT 1 FROM receipts WHERE expense_id IS NULL
                       AND paid_on = e.paid_on AND cents = e.cents)
         ORDER BY e.id
     """)
-    for item in with_items(db, matches):
+    for item in purchase_details(db, matches):
         choices.setdefault((item["paid_on"], item["cents"]), []).append(item)
     for row in rows:
         original = row.pop("original")
@@ -192,7 +217,8 @@ def listing(db):
                     row["suggested_" + name] = value
         if not row["expense_id"]:
             row["complete"] = bool(row["paid_on"] and row["cents"] and row["vendor"])
-            row["choices"] = choices.get((row["paid_on"], row["cents"]), []) if row["complete"] else []
+            purchases = choices.get((row["paid_on"], row["cents"]), []) if row["complete"] else []
+            row.update(review_choices(purchases))
     return {"receipts": rows}
 
 
@@ -210,26 +236,35 @@ def pending(db, key, revision):
     return receipt
 
 
-def candidates(db, receipt, near):
-    return with_items(db, db.execute(AVAILABLE + """
-          AND e.cents = ? AND abs(julianday(e.paid_on) - julianday(?)) <= ?
+def candidates(db, receipt, near, *, include_linked=False):
+    rows = purchase_details(db, db.execute(PURCHASES + """
+        WHERE e.cents = ? AND abs(julianday(e.paid_on) - julianday(?)) <= ?
         ORDER BY abs(julianday(e.paid_on) - julianday(?)), e.paid_on, e.id
     """, (receipt["cents"], receipt["paid_on"], 7 if near else 0, receipt["paid_on"])))
+    return rows if include_linked else review_choices(rows)["choices"]
 
 
 def link(db, fields):
     key = identifier(fields.get("id"))
     receipt = pending(db, key, identifier(fields.get("revision", 1)))
     near = fields.get("near") is True
-    available = {e["id"]: e for e in candidates(db, receipt, near)}
-    if fields.get("kind") == "match":
+    options = review_choices(candidates(db, receipt, near, include_linked=True))
+    available = {e["id"]: e for e in options["choices"]}
+    linked = {e["id"]: e for e in options["linked_choices"]}
+    kind = fields.get("kind")
+    if kind == "additional":
+        expense_id = identifier(fields.get("expense_id"))
+        if expense_id not in linked or fields.get("expected_expense") != linked[expense_id]:
+            raise ValueError("Refresh and check the purchase and its linked documents again.")
+    elif kind == "match":
         expense_id = identifier(fields.get("expense_id"))
         if expense_id not in available:
             raise ValueError("Choose an available purchase with the same amount in the dates reviewed.")
         if near and fields.get("expected_expense") != available[expense_id]:
             raise ValueError("Refresh and check the selected expense and both dates again.")
-    elif fields.get("kind") == "create":
+    elif kind == "create":
         check_reviewed_matches(fields, available)
+        check_reviewed_matches({"reviewed_matches": fields.get("reviewed_linked", [])}, linked)
         whole, part = divmod(receipt["cents"], 100)
         expense_id = record(db, {"payee": receipt["vendor"], "category": fields.get("category"),
                                  "paid_on": receipt["paid_on"], "amount": f"{whole}.{part:02}"})
@@ -238,7 +273,7 @@ def link(db, fields):
     else:
         raise ValueError("Choose a payment or create an expense.")
     db.execute("UPDATE receipts SET expense_id=?, link_origin=?, revision=revision+1 WHERE id=?",
-               (expense_id, fields["kind"], key))
+               (expense_id, "match" if kind == "additional" else kind, key))
 
 
 def unlink(db, fields):

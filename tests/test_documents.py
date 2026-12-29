@@ -429,7 +429,8 @@ class DocumentTests(LocalServer):
         self.post("receipts/add", vendor="Studio", amount="19", paid_on=DAY)
         self.post("receipts/add", vendor="Studio", amount="19", paid_on=DAY, file=FILE)
         self.post("receipts/link", id=1, revision=1, kind="match", expense_id=1, link_origin="create")
-        self.post("receipts/link", id=2, revision=1, kind="create", category="Other", link_origin="match")
+        self.post("receipts/link", id=2, revision=1, kind="create", category="Other", reviewed_linked=[1],
+                  link_origin="match")
         self.restore_receipts()
 
         def origins():
@@ -451,6 +452,78 @@ class DocumentTests(LocalServer):
         events = self.get("activity?entity=receipts&action=update")["events"]
         self.assertTrue(any(e["before_data"]["link_origin"] == "create"
                             and e["after_data"]["link_origin"] is None for e in events))
+
+    def test_two_documents_share_one_purchase_after_upgrade_and_restore(self):
+        self.package(dict(id="receipt:shop", status="pending", date=DAY, vendor="Studio",
+                          cents=1800, filename="store.pdf", file=FILE))
+        version = self.get("history?ref=receipt:shop")["versions"][0]["version"]
+        self.post("history/receipt", version=version)
+        self.post("bank/import", account="Checking", csv=f"date,description,amount\n{DAY},Card,-18")
+        self.post("bank/decide", kind="create", id=1, payee="Studio", category="Other")
+        self.post("receipts/link", kind="match", id=1, expense_id=1)
+        original, = self.get("receipts")["receipts"]
+        # Simulate the previous one-to-one constraint with a retired ID above the current maximum.
+        with closing(sqlite3.connect(self.server.db_path)) as db, db:
+            db.execute("CREATE UNIQUE INDEX one_receipt ON receipts(expense_id)")
+            db.execute("UPDATE sqlite_sequence SET seq=7 WHERE name='receipts'")
+            events = db.execute("SELECT count(*) FROM activity").fetchone()
+        self.restore_receipts()
+        self.assertEqual(self.get("receipts")["receipts"], [original])
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM activity").fetchone(), events)
+            self.assertEqual(db.execute("SELECT source_version FROM receipts").fetchone(), (version,))
+        slip = PDF.replace(b"document", b"card slip")
+        self.post("receipts/add", 400, file=FILE, filename="renamed.pdf")
+        self.post("receipts/add", file=base64.b64encode(slip).decode(), filename="card.pdf",
+                  paid_on=DAY, vendor="Studio", amount="18")
+        pending = next(r for r in self.get("receipts")["receipts"] if not r["expense_id"])
+        self.assertEqual(pending["id"], 8)
+        self.assertFalse(pending["choices"])
+        choice, = pending["linked_choices"]
+        self.assertEqual(choice["documents"], [{"id": 1, "revision": 2, "filename": "store.pdf"}])
+        self.assertEqual(choice["account"], "Checking")
+        self.post("receipts/link", 400, id=8, kind="match", expense_id=1)
+        self.post("receipts/link", 400, id=8, kind="create", category="Other")
+        self.post("receipts/link", 400, id=8, kind="additional", expense_id=1)
+        self.post("receipts/link", id=8, kind="additional", expense_id=1, expected_expense=choice)
+        self.restore_receipts()
+        rows = self.get("receipts")["receipts"]
+        self.assertEqual([(r["expense_id"], r["link_origin"]) for r in rows], [(1, "match"), (1, "match")])
+        self.assertEqual(self.original("receipts/file?id=1"), PDF)
+        self.assertEqual(self.original("receipts/file?id=8"), slip)
+        self.assertEqual(self.api("GET")["totals"], {"2024-01": 1800})
+        self.assertEqual(len(self.get("bank")["lines"]), 1)
+        self.post("receipts/unlink", id=1, revision=2, expense_id=1)
+        self.post("bank/undo", 400, decision_id=1)
+        self.assertEqual(next(r for r in self.get("receipts")["receipts"] if r["id"] == 8)["expense_id"], 1)
+        self.assertEqual(self.api("GET")["totals"], {"2024-01": 1800})
+        self.post("receipts/unlink", id=8, revision=2, expense_id=1)
+        self.post("bank/undo", decision_id=1)
+
+    def test_additional_document_rechecks_dates_expense_and_existing_links(self):
+        self.api("POST", expense(amount="18", paid_on=DAY), status=201)
+        for day in (DAY, "2024-01-10", "2024-01-03"):
+            self.post("receipts/add", vendor="Studio", amount="18", paid_on=day)
+        self.post("receipts/link", id=1, kind="match", expense_id=1)
+        query = "receipts?near=1&id=2&revision=1"
+        self.assertFalse(self.get("receipts?near=1&id=3&revision=1")["linked_choices"])
+        before, = self.get(query)["linked_choices"]
+        selection = dict(id=2, kind="additional", expense_id=1, near=True, expected_expense=before)
+        self.post("receipts/link", 400, **dict(selection, near=False))
+        self.api("PATCH", dict(id=1, category="Travel"))
+        self.post("receipts/link", 400, **selection)
+        selection["expected_expense"], = self.get(query)["linked_choices"]
+        self.post("receipts/unlink", id=1, expense_id=1)
+        self.post("receipts/link", 400, **selection)
+        self.post("receipts/link", id=1, revision=3, kind="match", expense_id=1)
+        self.post("receipts/link", 400, **selection)
+        selection["expected_expense"], = self.get(query)["linked_choices"]
+        self.post("receipts/link", **selection)
+        self.post("receipts/link", 400, **selection)
+        self.post("receipts/unlink", id=2, revision=2, expense_id=1)
+        self.assertEqual(self.get(query.replace("revision=1", "revision=3"))["linked_choices"],
+                         [selection["expected_expense"]])
+        self.assertEqual(self.api("GET")["totals"], {"2024-01": 1800})
 
     def test_upgrade_of_revisioned_receipts_does_not_guess_link_origin(self):
         path = self.server.db_path.with_suffix(".reviewed")

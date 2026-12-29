@@ -226,7 +226,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/receipts" and query.get("near") == "1":
                 receipt = receipts.pending(db, identifier(int(query.get("id", "0"))),
                                            identifier(int(query.get("revision", "0"))))
-                result = {"choices": receipts.candidates(db, receipt, near=True)}
+                result = receipts.review_choices(receipts.candidates(db, receipt, near=True, include_linked=True))
             elif path == "/activity":
                 result = activity.listing(db, query)
             elif path == "/books":
