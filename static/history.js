@@ -380,7 +380,10 @@
     rows.push(
       ["Section", "Total cents"], ...Object.entries(report.totals),
       ["Customer", "Net receivable cents"], ...Object.entries(report.balances),
-      ["Invoice or payment", "Customer", "Due or received", "Aging", "Cents"], ...report.aging.map(r => [r.id, r.customer, r.due || "", r.group, r.cents]));
+      ["Invoice or payment", "Customer", "Due or received", "Aging", "Cents",
+        "Transaction date", "Reference", "Original cents", "Customer name"],
+      ...report.aging.map(r => [r.id, r.customer, r.due || "", r.group, r.cents,
+        r.date, r.reference || "", r.original_cents, r.customer_name]));
     downloadCSV(rows, "OpenBooks-history.csv");
   }
 
@@ -542,9 +545,11 @@
       detail("Customer aging · " + r.aging.length,
         Object.entries(r.balances).map(([key, cents]) => row(
           caption(data.names[key] + " · " + key, "Net receivable"), strong(money(cents)))),
-        r.aging.map(a => row(caption(data.names[a.customer] + " · " + a.customer,
+        r.aging.map(a => row(caption(a.customer_name + " · " + a.customer,
           (a.cents < 0 ? "Credit received " + a.due : a.due ? "Due " + a.due : "Due date unknown") +
-          " · " + a.group), view(a.id), strong(money(a.cents))))));
+          " · " + a.group),
+          caption((a.reference ? a.reference + " · " : "") + a.date, "Original " + money(a.original_cents)),
+          view(a.id), strong("Open " + money(a.cents))))));
     details.className = "card";
     if (location.hash.startsWith("#spending?")) details.open = comparison.open = true;
     return details;

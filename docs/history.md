@@ -169,6 +169,10 @@ For money originally reported as unapplied, record the verified `unapplied` inco
 | March 10 | $40 | −$25 | $15 |
 | March 12 | $25 | −$10 | $15 |
 
+Each row shows the transaction date and available document number. **Original** is the full invoice or credit. **Open** is the portion outstanding through the selected date. On March 12, the original amounts above are $40 and −$25. The open amounts are $25 and −$10. Only the open amounts add up to the $15 net receivable.
+
+In the aging section of the CSV, the first five columns keep their order. **Cents** is the signed open amount. The next four columns are **Transaction date**, **Reference**, **Original cents** and **Customer name**. A missing document number leaves **Reference** blank. Use the source identifiers in the first two columns to distinguish records with the same name or number.
+
 Open the payment reference to check the credit. Credits age from the payment date, including payments received before the report period. Each receipt contributes one negative row for its remaining amount. Invoice rows age from their due dates. A missing posting or an unresolved application can leave a credit out of aging. Check **Review exclusions** before relying on the balance. The CSV includes net customer balances and uses **Invoice or payment** and **Due or received** for the aging reference and date.
 
 Keep the original invoice, payment and account records alongside this allocation. If the entire receipt remains unapplied, use an empty `allocations` array and the full amount in `unallocated`. A missing allocation date for an advance leaves aging unresolved. Unsupported splits hold the whole collection out of the cash calculation. Check **Payment allocations** and the CSV against the original dates and income categories even when profit agrees.
