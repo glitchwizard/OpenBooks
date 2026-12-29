@@ -686,6 +686,21 @@ def check_activity_count(activity, field, actual, label, linked_label, warnings)
                         "Check the original invoice activity.")
 
 
+def check_last_send_date(activity, dates, warnings):
+    recorded = activity.get("last_sent_date") if isinstance(activity, dict) else None
+    if recorded is None:
+        return
+    try:
+        validate_date(recorded)
+    except ValueError:
+        warnings.append("Check the recorded last send date. Use YYYY-MM-DD.")
+        return
+    latest = max(dates, default=None)
+    if latest != recorded:
+        evidence = f"Latest linked send: {latest}." if latest else "No linked send to verify this date."
+        warnings.append(f"Last send date recorded: {recorded}. {evidence} Check the original invoice activity.")
+
+
 def check_payment_details(activity, linked, warnings):
     """Compare the invoice's independent list with the portion of each payment received."""
     details = activity.get("payment_details") if isinstance(activity, dict) else None
@@ -759,7 +774,7 @@ def check_links(records, refs, chart, problems, warnings):
     used, mapped, effective, cleared, settled = {}, {}, {}, {}, {}
     positions, charges = {}, {}
     paid, deposited, payments = Counter(), Counter(), Counter()
-    invoice_payments, invoice_sends = defaultdict(dict), Counter()
+    invoice_payments, invoice_sends = defaultdict(dict), defaultdict(list)
     audit_events = defaultdict(list)
     for key, row in records.items():
         if key in problems:
@@ -868,7 +883,7 @@ def check_links(records, refs, chart, problems, warnings):
                             warnings[item["time"]].append(note)
             elif entity == "activity":
                 if "sent_invoice" in row:
-                    invoice_sends[row["sent_invoice"]] += 1
+                    invoice_sends[row["sent_invoice"]].append(row["date"])
                 for field in ("audit_payment", "audit_entry"):
                     if field in row:
                         audit_events[row[field]].append(row)
@@ -926,7 +941,9 @@ def check_links(records, refs, chart, problems, warnings):
             linked = invoice_payments[key]
             check_activity_count(activity, "payment_events", len(linked), "payment", "payments", warnings[key])
             check_payment_details(activity, linked, warnings[key])
-            check_activity_count(activity, "sent_count", invoice_sends[key], "send", "sends", warnings[key])
+            dates = invoice_sends[key]
+            check_activity_count(activity, "sent_count", len(dates), "send", "sends", warnings[key])
+            check_last_send_date(activity, dates, warnings[key])
             if paid[key] > row["cents"]:
                 problems[key] = "Payment exceeds invoice."
             if row["status"] != "void" and (row["status"] in ("paid", "deposited")) != (paid[key] == row["cents"]):

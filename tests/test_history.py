@@ -1787,6 +1787,49 @@ class HistoryTests(HistoryCase):
         self.assertFalse(self.save([extra])["warnings"])
         self.assertTrue(self.post(rows + [extra], "compare")["agrees"])
 
+    def test_last_send_dates_detect_swapped_links_after_restore_with_equal_counts(self):
+        early, late = "2024-02-01", "2024-02-03"
+        rows = [dict(id="customer:one", name="Example"),
+                invoice("A", "one", 2500, invoice_activity=dict(sent_count=1, last_sent_date=early)),
+                invoice("B", "one", 2500, invoice_activity=dict(sent_count=1, last_sent_date=late)),
+                dict(id="activity:early", action="Emailed", actor="Example", date=early,
+                     time=early + "T14:30:00Z", sent_invoice="invoice:B"),
+                dict(id="activity:late", action="Emailed", actor="Example", date=late,
+                     time=late + "T14:30:00Z", sent_invoice="invoice:A")]
+        notes = self.post(rows)["warnings"]
+        self.assertEqual(set(notes), {"invoice:A", "invoice:B"})
+        for key, recorded, linked in (("invoice:A", early, late), ("invoice:B", late, early)):
+            self.assertEqual(notes[key], [f"Last send date recorded: {recorded}. Latest linked send: {linked}. "
+                                          "Check the original invoice activity."])
+        self.assertEqual(self.save(rows)["warnings"], notes)
+        self.restore()
+        self.assertEqual(self.get("?ref=invoice:A")["warnings"], notes["invoice:A"])
+        compared = self.post(rows, "compare")
+        self.assertEqual(compared["counts"], {"unchanged": 5})
+        self.assertEqual(compared["warnings"], notes)
+        self.assertFalse(compared["agrees"])
+        rows[3]["sent_invoice"], rows[4]["sent_invoice"] = "invoice:A", "invoice:B"
+        self.assertEqual(self.save(rows, changed=True)["counts"], {"changed": 2, "unchanged": 3})
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": 5})
+        self.assertTrue(self.post(rows, "compare")["agrees"])
+
+    def test_last_send_uses_latest_explicit_calendar_date_and_tolerates_unknowns(self):
+        day = "2024-02-03"
+        sale = invoice("A", "one", 2500, invoice_activity=dict(last_sent_date=day))
+        edit = dict(id="activity:edit", action="Edited", actor="Example", date="2024-02-04",
+                    time="2024-02-04T11:00:00Z", links=["invoice:A"])
+        rows = [dict(id="customer:one", name="Example"), sale, edit]
+        self.assertIn("No linked send", self.post(rows)["warnings"]["invoice:A"][0])
+        rows.extend([dict(edit, id="activity:late", date=day, time=day + "T23:59:00-08:00", sent_invoice="invoice:A"),
+                     dict(edit, id="activity:early", date="2024-02-01", time="2024-02-01T12:00:00Z",
+                          sent_invoice="invoice:A")])
+        self.assertFalse(self.save(rows)["warnings"])
+        for value in ("2024-02-30", "2/3/24", True, [], ""):
+            changed = dict(sale, invoice_activity=dict(last_sent_date=value))
+            self.assertIn("YYYY-MM-DD", self.post([changed])["warnings"]["invoice:A"][0])
+        for summary in ({}, dict(last_sent_date=None), dict(sent_count=2, last_sent_date=day)):
+            self.assertFalse(self.post([dict(sale, invoice_activity=summary)])["warnings"])
+
     def test_invoice_payment_details_detect_a_swap_after_restore_even_when_totals_agree(self):
         def paid(ref, day):
             activity = dict(payment_events=1, payment_details=[dict(date=day, cents=2700)])
