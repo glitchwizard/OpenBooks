@@ -468,17 +468,76 @@ def clearing_status(entry, account, label):
     return "mixed" if len(states) > 1 else next(iter(states), "other")
 
 
-def received_document(records, key):
-    record = records[key]
+def transaction_fields(records, record):
     entry = records.get(record["entry"], {}) if isinstance(record.get("entry"), str) else {}
     source = entry.get("transaction_list")
-    source = source if isinstance(source, dict) else {}
+    return source if isinstance(source, dict) else {}
+
+
+def received_document(records, key):
+    record = records[key]
+    source = transaction_fields(records, record)
     invoice = key.startswith("invoice:")
     number = record["reference"] if invoice else source.get("Num")
     memo = source.get("Memo")
     return dict(id=key, date=record["date"], kind="Invoice" if invoice else "Payment",
                 number=number if isinstance(number, str) else None,
                 memo=memo if isinstance(memo, str) else None, cents=record["cents"])
+
+
+def invoice_review(invoice, balance, source, unknown_application):
+    status = invoice["status"]
+    if status in ("void", "disputed"):
+        return "Check the " + status + " invoice."
+    if unknown_application:
+        return "Check when the receipt was applied."
+    if ((status in ("paid", "deposited")) != (balance == 0)
+            or (status == "partial" and balance == invoice["cents"])):
+        return "Invoice status and available payments disagree."
+    if "Open balance" in source:
+        dollars, fraction = divmod(balance, 100)
+        amount = f"{dollars:,}.{fraction:02d}"
+        if source["Open balance"] not in (amount, amount.replace(",", "")):
+            return "Check the original open balance against the linked payments."
+    return None
+
+
+def invoice_lists(records, start, end):
+    """The dates select invoices. These two lists use all saved allocations, unlike aging."""
+    paid, unknown = Counter(), set()
+    for key, payment in records.items():
+        if key.startswith("payment:"):
+            for part in payment["allocations"]:
+                ref = part["invoice"]
+                paid[ref] += part["cents"]
+                if not history_cash.application_date(payment, part, records[ref]):
+                    unknown.add(ref)
+
+    items, review, groups = [], [], defaultdict(list)
+    invoices = (r for k, r in records.items() if k.startswith("invoice:") and r["date"] <= end)
+    for invoice in sorted(invoices, key=lambda r: (r["date"], r["reference"], r["id"])):
+        key, customer = invoice["id"], invoice["customer"]
+        balance = invoice["cents"] - paid[key]
+        reason = invoice_review(invoice, balance, transaction_fields(records, invoice), key in unknown)
+        if reason:
+            review.append(dict(id=key, date=invoice["date"], reason=reason))
+            continue
+        terms = invoice.get("terms")
+        item = received_document(records, key)
+        item.update(customer=customer, due=invoice.get("due"), balance=balance,
+                    terms=terms if isinstance(terms, str) else None)
+        if item["date"] >= start:
+            items.append(item)
+        if balance:
+            groups[customer].append(item)
+
+    def total(rows):
+        return sum(row["balance"] for row in rows)
+
+    opened = [dict(customer=k, items=groups[k], balance=total(groups[k]))
+              for k in sorted(groups, key=lambda k: (records[k]["name"].casefold(), k))]
+    return dict(items=items, amount=sum(row["cents"] for row in items), balance=total(items),
+                open_groups=opened, open_balance=total(opened), review=review)
 
 
 def received_payments(records, start, end):
@@ -731,5 +790,6 @@ def listing(db, query):
     return dict(source=identity(db), types=TYPES, names=names, counts=dict(counts), total=len(found), warnings=warnings,
                 timesheets=sheets, deposit_detail=deposit_detail(records, labels, start, end) if report else None,
                 received_payments=received_payments(records, start, end) if report else None,
+                invoice_lists=invoice_lists(records, start, end) if report else None,
                 bill_count=sum(kind(k) == "bill" for k in records),
                 items=found[offset:offset + 100], report=report, spending_comparison=comparison)

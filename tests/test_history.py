@@ -2044,6 +2044,64 @@ class HistoryTests(HistoryCase):
         self.assertFalse(self.get("?ref=invoice:Yellow")["warnings"])
         self.assertEqual(self.save(rows)["counts"], {"unchanged": 5})
 
+    def test_invoice_lists_show_current_balances_without_changing_historical_aging(self):
+        rows = [dict(id="customer:one", name="Pine"), dict(id="customer:two", name="Pine"),
+                invoice("Z", "one", 7000, status="paid"),
+                invoice("A", "one", 5000, status="partial", terms="Net 15", due="2024-02-15"),
+                invoice("B", "two", 2500, status="overdue", terms=""),
+                invoice("future", "one", 9000, date="2024-02-06", due=None),
+                payment("full", "one", "Z", 7000, day="2024-02-02"),
+                payment("part", "one", "A", 2000, day="2024-02-05")]
+        self.save(rows)
+        snapshot = self.get("?start=" + DAY + "&end=" + DAY)
+        result = snapshot["invoice_lists"]
+        self.assertFalse(result["review"])
+        self.assertEqual([(i["number"], i["balance"]) for i in result["items"]],
+                         [("A", 3000), ("B", 2500), ("Z", 0)])
+        self.assertEqual((result["amount"], result["balance"], result["open_balance"]), (14500, 5500, 5500))
+        one, two = result["open_groups"]
+        self.assertEqual((one["customer"], one["balance"], one["items"][0]["terms"]), ("customer:one", 3000, "Net 15"))
+        self.assertEqual((two["customer"], two["balance"], two["items"][0]["terms"]), ("customer:two", 2500, ""))
+        self.assertIsNone(result["items"][2]["terms"])
+        self.assertEqual({i["id"]: i["cents"] for i in snapshot["report"]["aging"]},
+                         {"invoice:A": 5000, "invoice:B": 2500, "invoice:Z": 7000})
+        before = self.get("?end=2024-01-30")["invoice_lists"]
+        self.assertFalse(before["items"] or before["open_groups"] or before["open_balance"])
+        payment_day = self.get("?start=2024-02-02&end=2024-02-02")["invoice_lists"]
+        self.assertEqual(payment_day["items"], [])
+        self.assertEqual(payment_day["open_groups"], result["open_groups"])
+        self.restore()
+        self.assertEqual(self.save(rows[::-1])["counts"], {"unchanged": len(rows)})
+        restored = self.get("?start=" + DAY + "&end=" + DAY + "&type=entry&q=unrelated&offset=100")
+        self.assertEqual(restored["invoice_lists"], result)
+        self.assertEqual(restored["report"], snapshot["report"])
+
+    def test_invoice_list_preserves_the_original_memo_and_checks_open_amounts_independently(self):
+        rows = [dict(id="customer:a", name="Elm"), account("Due", "asset"), account("Sales", "income")]
+        for ref, balance in [("A", "1,200.00"), ("B", "1200.01"), ("C", "1199.99"), ("D", None)]:
+            rows.extend([invoice(ref, "a", 120000, entry="entry:" + ref),
+                         entry(ref, "Due", "Sales", 120000, kind="Invoice", party="customer:a",
+                               transaction_list={"Memo": "Original " + ref, "Open balance": balance})])
+        self.save(rows)
+        result = self.get()["invoice_lists"]
+        item, = result["items"]
+        self.assertEqual((item["id"], item["memo"], result["open_balance"]), ("invoice:A", "Original A", 120000))
+        self.assertEqual([i["id"] for i in result["review"]], ["invoice:B", "invoice:C", "invoice:D"])
+        self.assertEqual(self.get("?start=2024-02-01")["invoice_lists"]["review"], result["review"])
+
+    def test_invoice_list_keeps_ambiguous_balances_out_of_both_totals(self):
+        rows = [dict(id="customer:a", name="Elm"), invoice("ok", "a", 6500),
+                invoice("advance", "a", 3200, status="paid"),
+                payment("early", "a", "advance", 3200, day="2024-01-15"),
+                invoice("fully", "a", 3300), payment("full", "a", "fully", 3300)]
+        for status in ("paid", "partial", "deposited", "disputed", "void"):
+            rows.append(invoice(status, "a", 2000, status=status))
+        self.save(rows)
+        result = self.get()["invoice_lists"]
+        self.assertEqual((result["amount"], result["balance"], result["open_balance"]), (6500, 6500, 6500))
+        self.assertEqual({i["id"] for i in result["review"]},
+                         {r["id"] for r in rows[2:] if r["id"].startswith("invoice:")})
+
     def test_received_payments_select_whole_documents_by_receipt_date_even_for_advances(self):
         rows = [dict(id="customer:a", name="Pine"),
                 invoice("A", "a", 4000, status="paid", received_order=2),
