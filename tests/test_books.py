@@ -59,6 +59,23 @@ class BooksTests(LocalServer):
             self.post("books/chart", 400, csv=text, token=bad["token"])
         self.post("books/chart", 400, csv=CHART, token=preview["token"])
 
+    def test_receipt_choices_and_links_keep_codes_when_parent_names_change(self):
+        self.mapping()
+        for category in ("ns", "ss"):
+            self.api("POST", expense(category=category, amount="16"), status=201)
+        self.post("receipts/add", vendor="Shop", paid_on=DAY, amount="16")
+        view = self.get("receipts")
+        pending, = view["receipts"]
+        self.assertEqual([view["labels"][e["category"]] for e in pending["choices"]],
+                         ["North / Supplies [ns]", "Workshop / Supplies [ss]"])
+        self.post("receipts/link", id=1, kind="match", expense_id=2)
+        self.mapping(CHART.replace("Workshop", "Studio").replace("store,yes", "store,no"))
+        view = self.get("receipts")
+        linked, = view["receipts"]
+        self.assertEqual((linked["expense_id"], linked["category"]), (2, "ss"))
+        self.assertNotIn("ss", view["categories"])
+        self.assertEqual(view["labels"]["ss"], "Studio / Supplies [ss]")
+
     def test_balance_reversal_and_lock(self):
         with closing(sqlite3.connect(self.server.db_path)) as db:
             with self.assertRaises(ValueError):

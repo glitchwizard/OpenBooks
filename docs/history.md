@@ -338,7 +338,7 @@ A refund can show a positive amount on the receipt. For example, keep `cents` at
 
 A pending receipt can include the original text labels `payment_account` and `category`. When you copy the receipt from History, review shows these suggestions from the version you copied. They stay separate from local account codes.
 
-Check the payment account and category on each possible match. Linking or unlinking a receipt preserves the existing expense and its funding. For **Create a new expense**, select a local category and optionally a bank or card account. Choose **Leave unassigned** if the funding is uncertain. You can assign it later in Books.
+Check the payment account and category on each possible match. **Review** and **Linked** show custom categories with their parent names and account codes. For example, look for **North / Supplies [ns]** or **Workshop / Supplies [ss]** when two purchases have the same amount. Linking or unlinking a receipt preserves the existing expense and its funding. For **Create a new expense**, select a local category and optionally a bank or card account. Choose **Leave unassigned** if the funding is uncertain. You can assign it later in Books.
 
 If a purchase already has a document, **Review** shows **Add to** with the expense number and the documents already linked. For example, you may have a store receipt and a card slip for the same $18. Check the payee, date, amount and existing document. Select **Add to** and confirm **Link another document**. Both files stay available and spending remains $18. Use **Search nearby dates** if the posting date differs by up to seven days.
 

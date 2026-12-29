@@ -248,6 +248,7 @@
   }
 
   const funding = r => r.account ? data.labels[r.account] : "Unassigned funding";
+  const receiptCategory = r => data.labels[r.category] || r.category;
   function receiptHints(r) {
     const hints = [];
     if (r.suggested_payment_account) hints.push("Payment account · " + r.suggested_payment_account);
@@ -284,7 +285,7 @@
         acknowledge.disabled = acknowledge.checked = false;
         submit.disabled = true;
       };
-      const details = [fmt(e.paid_on), data.labels[e.category] || e.category, funding(e), purchaseDetail(e),
+      const details = [fmt(e.paid_on), receiptCategory(e), funding(e), purchaseDetail(e),
         e.documents ? "Already linked · " + documentNames(e) : "No linked documents"];
       group.append(h("label", { className: "option" }, radio, box("caption",
         strong(payeeLabel(e) + " · Expense #" + e.id), strong(amountDifference(r, e.cents)),
@@ -395,7 +396,8 @@
       };
       group.append(h("label", { className: "option" }, radio, caption(title, hint)));
     };
-    const details = e => [near ? fmt(e.paid_on) : "", e.category, funding(e), purchaseDetail(e)].filter(Boolean).join(" · ");
+    const details = e => [near ? fmt(e.paid_on) : "", receiptCategory(e), funding(e), purchaseDetail(e)]
+      .filter(Boolean).join(" · ");
     for (const e of r.choices) {
       option(String(e.id), (r.refund_choices.length ? "Purchase · " : "") + payeeLabel(e) + " · #" + e.id, details(e));
     }
@@ -410,7 +412,7 @@
       group.append(note("These credits are already on the card. Linking a document leaves balances and spending unchanged."));
       for (const e of r.refund_choices) {
         option("refund-" + e.id, "Card refund · " + payeeLabel(e) + " · #" + e.id,
-          [fmt(e.paid_on), money(e.cents) + " credit", funding(e), data.labels[e.category] || e.category,
+          [fmt(e.paid_on), money(e.cents) + " credit", funding(e), receiptCategory(e),
             e.description, e.documents.length ? "Already linked · " + documentNames(e) : "No linked documents"]
             .filter(Boolean).join(" · "));
       }
@@ -428,7 +430,7 @@
     const origins = { match: "Matched existing expense", create: "Created expense from receipt" };
     const title = r.expense_cents !== r.cents ? "Amount difference · " + amountDifference(r, r.expense_cents)
       : origins[r.link_origin] || "Link origin unknown";
-    const details = payeeLabel(r) + " · " + r.category + " · " + funding(r) + " · #" + r.expense_id +
+    const details = payeeLabel(r) + " · " + receiptCategory(r) + " · " + funding(r) + " · #" + r.expense_id +
       (r.paid_on !== r.expense_date ? " · Expense " + fmt(r.expense_date) : "");
     return box("caption", strong(title), small(details), r.description ? small(r.description) : null,
       (r.items || []).map(item => small(itemLabel(item))));
@@ -445,7 +447,7 @@
           linked && "Receipt #" + r.id].filter(Boolean).join(" · ")),
         r.extension ? h("a", { href: "/api/receipts/file?id=" + r.id, download: "" },
           "Download " + r.extension.toUpperCase()) : null,
-        r.refund_id ? caption("Linked card refund", [payeeLabel(r), data.labels[r.category] || r.category,
+        r.refund_id ? caption("Linked card refund", [payeeLabel(r), receiptCategory(r),
           funding(r), "Refund #" + r.refund_id, fmt(r.refund_date)].join(" · "))
           : linked ? linkedPurchase(r)
           : receiptStatus(r),
