@@ -525,6 +525,83 @@ class DocumentTests(LocalServer):
                          [selection["expected_expense"]])
         self.assertEqual(self.api("GET")["totals"], {"2024-01": 1800})
 
+    def record_card_refund(self):
+        chart = "code,name,type,parent,active\ncard1,Company card,card,,yes"
+        self.post("books/chart", csv=chart, token=self.post("books/preview", csv=chart)["token"])
+        self.post("bank/import", account="card1", csv=f"date,description,amount\n{DAY},Return,18\n{DAY},Shop,-18")
+        self.post("bank/decide", kind="refund", id=1, account="Office supplies", payee="Shop")
+        self.post("bank/decide", kind="create", id=2, category="Office supplies", payee="Shop")
+
+    def test_two_receipts_link_to_one_card_refund_without_touching_equal_purchase(self):
+        self.record_card_refund()
+        slip = PDF.replace(b"document", b"card slip")
+        for day, content in [(DAY, PDF), ("2024-01-04", slip)]:
+            self.post("receipts/add", paid_on=day, vendor="Shop", amount="18",
+                      filename="return.pdf", file=base64.b64encode(content).decode())
+
+        def books():
+            with closing(sqlite3.connect(self.server.db_path)) as db:
+                return [db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+                        for table in ("journal", "postings", "bank_lines", "bank_decisions", "expenses")]
+
+        before = books()
+        first, second = self.get("receipts")["receipts"]
+        debit, = first["choices"]
+        credit, = first["refund_choices"]
+        self.assertEqual((debit["id"], credit["id"]), (1, 1))
+        self.assertEqual((credit["payee"], credit["paid_on"], credit["account"], credit["cents"],
+                          credit["category"], credit["documents"]), ("Shop", DAY, "card1", 1800, "Office supplies", []))
+        self.assertFalse(second["refund_choices"])
+        self.post("receipts/link", 400, kind="create", id=1, category="Other", reviewed_matches=[1])
+        link = dict(kind="refund", revision=1, refund_id=1, expected_refund=credit)
+        self.post("receipts/link", 400, id=1, expense_id=1, **link)
+        self.post("receipts/link", 400, id=2, **link)
+        self.post("receipts/link", id=1, **link)
+        self.post("receipts/correct", 400, id=1, revision=2, amount="19")
+        self.post("receipts/link", 400, id=1, revision=2, kind="match", expense_id=1)
+        self.post("receipts/link", 400, id=2, near=True, **link)
+        fresh, = self.get("receipts?near=1&id=2&revision=1")["refund_choices"]
+        self.assertEqual(fresh["documents"], [dict(id=1, revision=2, filename="return.pdf")])
+        self.post("receipts/link", id=2, near=True, **dict(link, expected_refund=fresh))
+        self.restore_receipts()
+        rows = self.get("receipts")["receipts"]
+        self.assertEqual([(r["expense_id"], r["refund_id"], r["paid_on"], r["refund_date"]) for r in rows],
+                         [(None, 1, DAY, DAY), (None, 1, "2024-01-04", DAY)])
+        self.assertEqual(self.original("receipts/file?id=1"), PDF)
+        self.assertEqual(self.original("receipts/file?id=2"), slip)
+        self.post("receipts/unlink", 400, id=1, expense_id=1, revision=2)
+        self.post("receipts/unlink", 400, id=1, refund_id=1, revision=1)
+        self.post("receipts/unlink", id=1, refund_id=1, revision=2)
+        self.post("bank/undo", 400, decision_id=1)
+        self.assertEqual(self.get("receipts")["receipts"][1]["refund_id"], 1)
+        self.post("receipts/unlink", id=2, refund_id=1, revision=2)
+        self.assertEqual(books(), before)
+        self.assertEqual(self.get("receipts")["receipts"][0]["choices"], [debit])
+        self.post("bank/undo", decision_id=1)
+
+    def test_recheck_refund_identity_account_amount_dates_and_receipt_revision(self):
+        self.record_card_refund()
+        self.post("bank/import", account="Checking", csv=f"date,description,amount\n{DAY},Return,18")
+        self.post("bank/decide", kind="refund", id=3, account="Office supplies", payee="Shop")
+        for day, amount in [(DAY, "18"), (DAY, "19"), ("2024-01-19", "18")]:
+            self.post("receipts/add", paid_on=day, vendor="Shop", amount=amount)
+        query = "receipts?near=1&id={}&revision=1"
+        credit, = self.get(query.format(1))["refund_choices"]
+        selection = dict(kind="refund", revision=1, refund_id=1, expected_refund=credit, near=True)
+        for key in (2, 3):
+            self.assertFalse(self.get(query.format(key))["refund_choices"])
+            self.post("receipts/link", 400, id=key, **selection)
+        self.post("receipts/link", 400, id=1, kind="refund", refund_id=1)
+        self.post("bank/undo", decision_id=1)
+        self.post("bank/decide", kind="refund", id=1, account="Office supplies", payee="Shop")
+        self.post("receipts/link", 400, id=1, **selection)
+        current, = self.get(query.format(1))["refund_choices"]
+        self.assertNotEqual(credit["id"], current["id"])
+        selection.update(refund_id=current["id"], expected_refund=current)
+        self.post("receipts/correct", id=1, revision=1, vendor="Shop", paid_on=DAY, amount="18")
+        self.post("receipts/link", 400, id=1, **selection)
+        self.post("receipts/link", id=1, **dict(selection, revision=2))
+
     def test_upgrade_of_revisioned_receipts_does_not_guess_link_origin(self):
         path = self.server.db_path.with_suffix(".reviewed")
         with closing(sqlite3.connect(path)) as db, db:

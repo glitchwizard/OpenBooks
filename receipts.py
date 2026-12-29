@@ -41,9 +41,13 @@ def initialize(db):
         db.execute("""ALTER TABLE receipts ADD COLUMN link_origin TEXT
                       CHECK (link_origin IS NULL OR
                              (expense_id IS NOT NULL AND link_origin IN ('match', 'create')))""")
+    if upgrade or "refund_id" not in old:
+        db.execute("""ALTER TABLE receipts ADD COLUMN refund_id INTEGER REFERENCES bank_decisions(id)
+                      CHECK (refund_id IS NULL OR (expense_id IS NULL AND paid_on IS NOT NULL
+                             AND vendor IS NOT NULL AND cents IS NOT NULL))""")
     if upgrade:
         columns = "id,paid_on,vendor,cents,extension,attachment,file_hash,expense_id"
-        for name in ("revision", "filename", "source_ref", "source_version", "link_origin"):
+        for name in ("revision", "filename", "source_ref", "source_version", "link_origin", "refund_id"):
             if name in old:
                 columns += "," + name
         db.execute(f"INSERT INTO receipts({columns}) SELECT {columns} FROM receipts_before_review")
@@ -52,6 +56,7 @@ def initialize(db):
                           (SELECT seq FROM sqlite_sequence WHERE name='receipts_before_review'), 0))
                       WHERE name='receipts'""")
         db.execute("DROP TABLE receipts_before_review")
+    db.execute("CREATE INDEX IF NOT EXISTS receipt_refund ON receipts(refund_id) WHERE refund_id IS NOT NULL")
     db.execute("CREATE INDEX IF NOT EXISTS receipt_expense ON receipts(expense_id)")
     db.execute("""
         CREATE TABLE IF NOT EXISTS category_rules (
@@ -125,7 +130,7 @@ def suggestion_source(db, fields):
     """Read a verified original. A manual correction, including a cleared field, wins."""
     row = db.execute("""
         SELECT vendor, paid_on, cents, attachment, extension, file_hash
-        FROM receipts WHERE id=? AND expense_id IS NULL AND revision=1 AND revision=?
+        FROM receipts WHERE id=? AND expense_id IS NULL AND refund_id IS NULL AND revision=1 AND revision=?
     """, (identifier(fields.get("id")), identifier(fields.get("revision")))).fetchone()
     if not row or not row["attachment"]:
         raise ValueError("Choose a new pending receipt with a file.")
@@ -152,7 +157,7 @@ def correct(db, fields):
     values = details(fields)
     if not db.execute("""
         UPDATE receipts SET paid_on=?,vendor=?,cents=?,revision=revision+1
-        WHERE id=? AND revision=? AND expense_id IS NULL
+        WHERE id=? AND revision=? AND expense_id IS NULL AND refund_id IS NULL
             AND (attachment IS NOT NULL OR source_ref IS NOT NULL OR ?)
     """, (*values, key, revision, any(values))).rowcount:
         raise ValueError("Refresh and check that this receipt is pending and has a file or proposed details.")
@@ -173,6 +178,35 @@ PURCHASES = """
 """ + FUNDING
 
 
+REFUNDS = """
+    SELECT d.id, d.refund_payee AS payee, d.target AS category, b.id AS line_id,
+           b.posted_on AS paid_on, b.cents, b.account, b.memo AS description,
+           (SELECT json_group_array(json_object('id', id, 'revision', revision, 'filename', filename))
+            FROM (SELECT id, revision, filename FROM receipts WHERE refund_id=d.id ORDER BY id)) AS documents
+    FROM bank_decisions d JOIN bank_lines b ON b.decision_id=d.id
+    JOIN chart c ON c.code=b.account
+    WHERE d.kind='refund' AND c.kind='card' AND b.cents>0
+"""
+
+
+def refund_choices(db, receipt=None, near=False):
+    if receipt is None:
+        # Fetch all same-day choices for pending receipts in one query.
+        condition = """
+            AND EXISTS (SELECT 1 FROM receipts WHERE expense_id IS NULL AND refund_id IS NULL
+                        AND paid_on=b.posted_on AND cents=b.cents)
+            ORDER BY d.id
+        """
+        params = ()
+    else:
+        condition = """
+            AND b.cents=? AND abs(julianday(b.posted_on)-julianday(?)) <= ?
+            ORDER BY abs(julianday(b.posted_on)-julianday(?)), b.posted_on, d.id
+        """
+        params = (receipt["cents"], receipt["paid_on"], 7 if near else 0, receipt["paid_on"])
+    return [dict(row, documents=json.loads(row["documents"])) for row in db.execute(REFUNDS + condition, params)]
+
+
 def purchase_details(db, rows):
     # Collect linked documents without multiplying an expense or exposing file contents.
     purchases = with_items(db, rows)
@@ -191,21 +225,28 @@ def review_choices(purchases):
 def listing(db):
     rows = [dict(row) for row in db.execute("""
         SELECT r.id, r.vendor, r.cents, r.paid_on, r.extension, r.filename, r.expense_id,
-               r.revision, r.source_ref, r.link_origin, e.payee, e.category, e.paid_on AS expense_date,
-               coalesce(b.account, f.account) AS account, s.payload AS original
+               r.revision, r.source_ref, r.link_origin, r.refund_id,
+               coalesce(e.payee, rd.refund_payee) AS payee, coalesce(e.category, rd.target) AS category,
+               e.paid_on AS expense_date, rb.posted_on AS refund_date,
+               coalesce(b.account, f.account, rb.account) AS account, s.payload AS original
         FROM receipts r LEFT JOIN expenses e ON r.expense_id = e.id
+        LEFT JOIN bank_decisions rd ON rd.id=r.refund_id
+        LEFT JOIN bank_lines rb ON rb.decision_id=rd.id
         LEFT JOIN source_revisions s ON s.version=r.source_version AND s.ref=r.source_ref
     """ + FUNDING + """
         ORDER BY r.paid_on DESC, r.id DESC
     """)]
     choices = {}
     matches = db.execute(PURCHASES + """
-        WHERE EXISTS (SELECT 1 FROM receipts WHERE expense_id IS NULL
+        WHERE EXISTS (SELECT 1 FROM receipts WHERE expense_id IS NULL AND refund_id IS NULL
                       AND paid_on = e.paid_on AND cents = e.cents)
         ORDER BY e.id
     """)
     for item in purchase_details(db, matches):
         choices.setdefault((item["paid_on"], item["cents"]), []).append(item)
+    refunds = {}
+    for item in refund_choices(db):
+        refunds.setdefault((item["paid_on"], item["cents"]), []).append(item)
     for row in rows:
         original = row.pop("original")
         if original:
@@ -215,20 +256,21 @@ def listing(db):
                 value = source.get(name)
                 if isinstance(value, str) and value.strip() and "\x00" not in value:
                     row["suggested_" + name] = value
-        if not row["expense_id"]:
+        if not row["expense_id"] and not row["refund_id"]:
             row["complete"] = bool(row["paid_on"] and row["cents"] and row["vendor"])
-            purchases = choices.get((row["paid_on"], row["cents"]), []) if row["complete"] else []
-            row.update(review_choices(purchases))
+            key = (row["paid_on"], row["cents"])
+            row.update(review_choices(choices.get(key, []) if row["complete"] else []))
+            row["refund_choices"] = refunds.get(key, []) if row["complete"] else []
     return {"receipts": rows}
 
 
 def pending(db, key, revision):
     receipt = db.execute("""SELECT paid_on,vendor,cents,revision,source_ref,source_version
-                         FROM receipts WHERE id=? AND expense_id IS NULL""", (key,)).fetchone()
+                         FROM receipts WHERE id=? AND expense_id IS NULL AND refund_id IS NULL""", (key,)).fetchone()
     if not receipt or receipt["revision"] != revision:
         raise ValueError("This receipt changed. Refresh and review the current details.")
     if not all(receipt[k] for k in ("paid_on", "cents", "vendor")):
-        raise ValueError("Complete the vendor, payment date and amount before linking a purchase.")
+        raise ValueError("Complete the vendor, payment date and amount before linking a transaction.")
     if receipt["source_ref"] and not db.execute(
         "SELECT 1 FROM source_latest WHERE version=?", (receipt["source_version"],)
     ).fetchone():
@@ -248,10 +290,19 @@ def link(db, fields):
     key = identifier(fields.get("id"))
     receipt = pending(db, key, identifier(fields.get("revision", 1)))
     near = fields.get("near") is True
+    kind = fields.get("kind")
+    if kind == "refund":
+        refund_id = identifier(fields.get("refund_id"))
+        refunds = {r["id"]: r for r in refund_choices(db, receipt, near)}
+        if "expense_id" in fields or refund_id not in refunds or fields.get("expected_refund") != refunds[refund_id]:
+            raise ValueError("Refresh and check the card refund, dates and linked documents again.")
+        db.execute("UPDATE receipts SET refund_id=?, revision=revision+1 WHERE id=?", (refund_id, key))
+        return
+    if "refund_id" in fields:
+        raise ValueError("Choose either a refund or a purchase.")
     options = review_choices(candidates(db, receipt, near, include_linked=True))
     available = {e["id"]: e for e in options["choices"]}
     linked = {e["id"]: e for e in options["linked_choices"]}
-    kind = fields.get("kind")
     if kind == "additional":
         expense_id = identifier(fields.get("expense_id"))
         if expense_id not in linked or fields.get("expected_expense") != linked[expense_id]:
@@ -265,6 +316,8 @@ def link(db, fields):
     elif kind == "create":
         check_reviewed_matches(fields, available)
         check_reviewed_matches({"reviewed_matches": fields.get("reviewed_linked", [])}, linked)
+        check_reviewed_matches({"reviewed_matches": fields.get("reviewed_refunds", [])},
+                               [r["id"] for r in refund_choices(db, receipt, near)])
         whole, part = divmod(receipt["cents"], 100)
         expense_id = record(db, {"payee": receipt["vendor"], "category": fields.get("category"),
                                  "paid_on": receipt["paid_on"], "amount": f"{whole}.{part:02}"})
@@ -277,9 +330,12 @@ def link(db, fields):
 
 
 def unlink(db, fields):
-    if not db.execute("""UPDATE receipts SET expense_id=NULL,link_origin=NULL,revision=revision+1
-                         WHERE id=? AND expense_id=? AND revision=?""",
-                      (identifier(fields.get("id")), identifier(fields.get("expense_id")),
+    if ("refund_id" in fields) == ("expense_id" in fields):
+        raise ValueError("Choose one receipt link to remove.")
+    column = "refund_id" if "refund_id" in fields else "expense_id"
+    if not db.execute(f"""UPDATE receipts SET {column}=NULL,link_origin=NULL,revision=revision+1
+                          WHERE id=? AND {column}=? AND revision=?""",
+                      (identifier(fields.get("id")), identifier(fields.get(column)),
                        identifier(fields.get("revision", 2)))).rowcount:
         raise ValueError("This receipt link has changed. Refresh the list.")
 
