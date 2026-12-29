@@ -226,11 +226,17 @@ def check_reviewed_receipts(record, link, warning):
         warning(f"Positions unseen within the largest displayed total · {missing}")
 
 
-def check_attachment_list(record, link):
+def check_attachment_list(record, link, warning):
     """One ordered observation of the register. Displayed rows have no inferred file identity."""
-    require(set(record) == {"id", "date", "rows"}, "Keep files and references separate from the list.")
+    require(set(record) - {"row_count"} == {"id", "date", "rows"}, "Keep files and references separate from the list.")
     rows = record["rows"]
     require(isinstance(rows, list) and rows, "Supply the observed attachment rows in order.")
+    expected = record.get("row_count")
+    if expected is not None:
+        require(type(expected) is int and 0 <= expected < 2**53,
+                "Use a nonnegative whole number for the independent row count.")
+        if expected != len(rows):
+            warning(f"Independent count: {expected}. Listed rows: {len(rows)}. Check for missing or repeated rows.")
     for position, row in enumerate(rows, 1):
         try:
             require(isinstance(row, dict), "Expected attachment details.")
@@ -346,7 +352,7 @@ def references(row, warning, *, incoming=True):
     elif entity == "reviewed_receipts":
         check_reviewed_receipts(row, link, warning)
     elif entity == "attachment_list":
-        check_attachment_list(row, link)
+        check_attachment_list(row, link, warning)
         warning("Attachment list only. Original file identities, contents and receipt coverage remain unverified.")
     elif entity in DOCUMENTS:
         if (entity == "receipt" and row.get("status") == "reviewed"

@@ -208,7 +208,7 @@ Use one reference for a dated copy of the register when the original document id
 {
   "source": "Example",
   "records": [
-    {"id":"attachment_list:example","date":"2024-02-29","rows":[
+    {"id":"attachment_list:example","date":"2024-02-29","row_count":3,"rows":[
       {"uploaded":"2024-02-12","file_type":"Image","size":"18 KB"},
       {"uploaded":"2024-02-12","file_type":"Image","size":"18 KB"},
       {"uploaded":"2024-02-13","file_type":"PDF","size":"20 KB","name":"Lunch","link_label":"Purchase"}
@@ -216,6 +216,10 @@ Use one reference for a dated copy of the register when the original document id
   ]
 }
 ```
+
+Use `row_count` only when you counted the same register independently, for example on a separate pass through every page. Count each appearance, including unnamed and repeated rows. Omit the field or use `null` if the count is unknown. Zero means you confirmed there were no rows.
+
+In this example the two images look identical. If one disappears from both copies, the independent count of three still flags the two supplied rows in preview, saved History and **Compare**. Keep the original count when correcting the list. Matching counts cannot identify the files or rule out one row replacing another.
 
 In **History → Find records**, select **attachment list** and open the reference to inspect each range of rows. **Compare** flags an omitted appearance, a changed label or a different sequence of displayed values under the same list reference. Two equal rows could represent different originals. A link label alone cannot establish a purchase relationship.
 

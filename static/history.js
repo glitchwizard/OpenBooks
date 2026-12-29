@@ -137,11 +137,12 @@
       }));
   }
 
-  function attachmentList(list) {
+  function attachmentList(list, expected) {
     const unnamed = list.filter(r => !r.name).length;
     const unlinked = list.filter(r => !r.link_label).length;
     const total = list.length === 1 ? "1 row" : list.length + " rows";
     const pages = [small(total + " · " + unnamed + " without names · " + unlinked + " without link labels")];
+    if (expected != null) pages.push(small("Independent count · " + expected));
     for (let start = 0; start < list.length; start += 50) {
       const end = Math.min(start + 50, list.length);
       const group = detail(end === start + 1 ? "Row " + end : "Rows " + (start + 1) + "–" + end);
@@ -195,7 +196,7 @@
       }) : null;
       let values;
       if (key.startsWith("attachment_list:")) {
-        values = [small("Captured " + record.date), attachmentList(record.rows)];
+        values = [small("Captured " + record.date), attachmentList(record.rows, record.row_count)];
       } else if (key.startsWith("reviewed_receipts:")) {
         values = [small("Captured " + record.date), reviewedReceipts(record.visits, saved.position_changes)];
       } else {
