@@ -550,6 +550,36 @@ class HistoryTests(HistoryCase):
         totals = self.get()["report"]["totals"]
         self.assertEqual((totals["expense"], totals["liabilities"]), (6500, 1500))
 
+    def test_reviewed_receipt_and_bank_match_must_share_a_purchase(self):
+        rows = [account("bank", "bank"), account("tools", "expense"),
+                entry("x", "tools", "bank", 900), entry("y", "tools", "bank", 900)]
+        bank = dict(id="bank:debit", account="account:bank", date="2024-02-01", cents=-900,
+                    status="matched", entry="entry:x")
+        receipt = document("ticket", b"Sample", date="2024-01-30", status="reviewed", cents=900,
+                           entry="entry:x", matched_bank=bank["id"])
+        package = rows + [bank, receipt]
+        self.save(package)
+        self.assertEqual(self.save(package)["counts"], {"unchanged": len(package)})
+        self.restore()
+        self.assertTrue(self.post(package, "compare")["agrees"])
+        self.assertIn(bank["id"], self.get("?ref=receipt:ticket")["related"])
+        self.assertIn(receipt["id"], self.get("?ref=bank:debit")["related"])
+        self.assertTrue(self.post([dict(bank, status="posted")])["ready"])
+
+        for item in (dict(bank, entry="entry:y"), dict(receipt, entry="entry:y")):
+            plan = self.post([item])
+            self.assertFalse(plan["ready"])
+            self.assertTrue(any("same purchase" in r.get("problem", "") for r in plan["items"]))
+        self.assertFalse(self.post(rows + [dict(bank, entry="entry:y"), receipt], "compare")["agrees"])
+        for state in ("pending", "excluded"):
+            unlinked = {k: v for k, v in bank.items() if k != "entry"}
+            self.assertFalse(self.post([dict(unlinked, status=state)])["ready"])
+        for ref in ("entry:x", "bank:missing", None):
+            self.assertFalse(self.post([dict(receipt, matched_bank=ref)])["ready"])
+        self.assertFalse(self.post([document("open", b"Other", matched_bank=bank["id"])])["ready"])
+        self.assertTrue(self.post([dict(bank, entry="entry:y"),
+                                   {k: v for k, v in receipt.items() if k != "matched_bank"}])["ready"])
+
     def test_documents_names_links_and_independent_comparison(self):
         vendor = dict(id="vendor:a", name="Lake")
         rows = [vendor, account("cash", "bank"), account("cost", "expense"),
