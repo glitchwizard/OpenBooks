@@ -97,7 +97,9 @@
         list.slice(start, end).forEach((r, i) => group.append(block("source-line",
           strong((start + i + 1) + " · " + (r.name || "Name unavailable")),
           small([r.uploaded, r.file_type, r.size].join(" · ")),
-          small(r.link_label ? "Displayed link · " + r.link_label : "No link label shown"))));
+          small(r.link_label ? "Displayed link · " + r.link_label : "No link label shown"),
+          r.transaction ? row(small("Observed " + r.transaction.date + " · " + money(r.transaction.cents)),
+            view(r.transaction.entry)) : null)));
       };
       pages.push(group);
     }

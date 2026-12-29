@@ -142,7 +142,7 @@ def check_reconciliation_detail(row):
         require(total == row["changes"], "The change rows do not add up to this reconciliation's changes.")
 
 
-def check_attachment_list(record):
+def check_attachment_list(record, link):
     """One ordered observation of the register. Displayed rows have no inferred file identity."""
     require(set(record) == {"id", "date", "rows"}, "Keep files and references separate from the list.")
     rows = record["rows"]
@@ -150,7 +150,7 @@ def check_attachment_list(record):
     for position, row in enumerate(rows, 1):
         try:
             require(isinstance(row, dict), "Expected attachment details.")
-            require(not set(row) - {"uploaded", "file_type", "size", "name", "link_label"},
+            require(not set(row) - {"uploaded", "file_type", "size", "name", "link_label", "transaction"},
                     "Use only the displayed attachment details.")
             try:
                 validate_date(row.get("uploaded"))
@@ -161,6 +161,14 @@ def check_attachment_list(record):
             for field in ("name", "link_label"):
                 if field in row:
                     required_text(row, field, 255)
+            if "transaction" in row:
+                observed = row["transaction"]
+                require("link_label" in row and isinstance(observed, dict)
+                        and set(observed) == {"entry", "date", "cents"},
+                        "Include the displayed link and the observed transaction reference, date and amount.")
+                link(observed["entry"], "entry")
+                validate_date(observed["date"])
+                amount(observed["cents"])
         except ValueError as exc:
             raise ValueError(f"Attachment row {position}. {exc}") from exc
 
@@ -257,8 +265,8 @@ def references(row, warning, *, incoming=True):
                 or type(row.get("enabled")) is not bool or not row.get("pattern") or "conditions" in row):
             warning("Unsupported rule. Preserved for review only.")
     elif entity == "attachment_list":
-        check_attachment_list(row)
-        warning("Attachment list only. File identities, contents and purchase links remain unverified.")
+        check_attachment_list(row, link)
+        warning("Attachment list only. Original file identities, contents and receipt coverage remain unverified.")
     elif entity in DOCUMENTS:
         if (entity == "receipt" and row.get("status") == "reviewed"
                 and "filename" not in row and not row.get("sha256")):
@@ -554,6 +562,18 @@ def check_links(records, refs, chart, problems, warnings):
             elif entity == "entry" and len({p["account"] for p in row["postings"]}) == 1:
                 require(records[row["postings"][0]["account"]]["section"] == "card",
                         "Offsetting lines require the original card account.")
+            elif entity == "attachment_list":
+                for position, item in enumerate(row["rows"], 1):
+                    if "transaction" not in item:
+                        continue
+                    observed = item["transaction"]
+                    purchase = records[observed["entry"]]
+                    require(purchase["kind"].strip().casefold() in ("purchase", "expense", "credit card credit"),
+                            f"Attachment row {position}. Link a purchase or credit card credit.")
+                    if observed["date"] != purchase["date"]:
+                        warnings[key].append(f"Attachment row {position}. Check the linked transaction date.")
+                    if not receipt_amount_matches(purchase, records, observed["cents"]):
+                        warnings[key].append(f"Attachment row {position}. Check the linked transaction amount.")
             elif entity == "bank":
                 require(records[row["account"]]["section"] in ("bank", "card"), "Check bank account.")
                 if "entry" in row:
