@@ -349,9 +349,16 @@
       ...report.adjustments.map(a => [a.invoice, a.id, a.date, a.unapplied, a.income, a.cents, a.reversed_by || "", a.reversed_on || ""]),
       ["Payment", "Invoice", "Received", "Applied", "Unapplied account", "Amount cents"],
       ...report.allocations.map(a => [a.payment, a.invoice, a.received, a.applied || "", a.unapplied || "", a.cents]),
+      ["Account", "Cash report date", "Movement", "Signed cents", "Balance cents", "Source entry"]];
+    for (const account of report.accounts) {
+      for (const line of account.activity) {
+        rows.push([account.id, line.date, movementLabel(line), line.cents, line.balance, line.entry || "Calculated"]);
+      }
+    }
+    rows.push(
       ["Section", "Total cents"], ...Object.entries(report.totals),
       ["Customer", "Net receivable cents"], ...Object.entries(report.balances),
-      ["Invoice or payment", "Customer", "Due or received", "Aging", "Cents"], ...report.aging.map(r => [r.id, r.customer, r.due || "", r.group, r.cents])];
+      ["Invoice or payment", "Customer", "Due or received", "Aging", "Cents"], ...report.aging.map(r => [r.id, r.customer, r.due || "", r.group, r.cents]));
     downloadCSV(rows, "OpenBooks-history.csv");
   }
 
@@ -464,6 +471,27 @@
     return comparison;
   }
 
+  function movementLabel(line) {
+    if (line.cents === 0) return "No change";
+    const side = line.cents > 0 ? "Debit" : "Credit";
+    return line.carry ? "Year carry · " + side : side;
+  }
+
+  function accountActivity(a) {
+    const group = detail(caption(a.name + " · " + a.id + " · " + a.section,
+      "Opening " + money(a.opening) + " · Debits " + money(a.debit) + " · Credits " + money(a.credit) +
+      (a.carry ? " · Year carry " + money(a.carry) : "") + " · Ending " + money(a.ending)));
+    group.ontoggle = () => {
+      if (!group.open || group.childElementCount > 1) return;
+      group.append(row(view(a.id), small("Cash report dates can differ from the original entry date.")));
+      for (const line of a.activity) {
+        group.append(row(caption(line.date, movementLabel(line) + " " + money(Math.abs(line.cents))),
+          line.entry ? view(line.entry) : small("Calculated"), strong("Balance " + money(line.balance))));
+      }
+    };
+    return group;
+  }
+
   function report(r) {
     const titles = { income: "Income", expense: "Expenses", operating: "Operating profit", other_income: "Other income",
       other_expense: "Other expenses", profit: "Net profit", assets: "Assets", liabilities: "Liabilities",
@@ -488,10 +516,7 @@
       r.boundaries.length ? detail("Retained earnings · year openings", r.boundaries.map(b =>
         row(caption(b.date, "Signed carry"), view(b.account), b.entry ? view(b.entry) : small("Calculated"),
           strong(money(b.cents))))) : null,
-      detail("Account activity · debit positive", r.accounts.map(a => detail(caption(a.name + " · " + a.id + " · " + a.section,
-        "Opening " + money(a.opening) + " · Debits " + money(a.debit) + " · Credits " + money(a.credit) +
-        (a.carry ? " · Year carry " + money(a.carry) : "") + " · Ending " + money(a.ending)),
-        row(view(a.id), ...[...new Set(a.entries)].map(view))))),
+      detail("Account activity · debit positive", r.accounts.map(accountActivity)),
       detail("Customer aging · " + r.aging.length,
         Object.entries(r.balances).map(([key, cents]) => row(
           caption(data.names[key] + " · " + key, "Net receivable"), strong(money(cents)))),
