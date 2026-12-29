@@ -1318,6 +1318,50 @@ class HistoryTests(HistoryCase):
         del linked["thumbnail_ref"]
         self.assertEqual(len(self.post([register])["warnings"][register["id"]]), 1)
 
+    def test_thumbnail_display_checks_survive_restore_and_comparison(self):
+        image = dict(uploaded=DAY, file_type="Image", size="7 KB")
+        register = dict(id="attachment_list:sample", date=DAY, rows=[
+            dict(image, thumbnail_shown=False), image, dict(image, thumbnail_shown=True),
+            dict(image, thumbnail_shown=False, preview_ref="pine"),
+            dict(image, thumbnail_shown=True, thumbnail_ref="elm"),
+        ])
+        cash = account("cash", "bank")
+        self.save([cash])
+        before = self.get()["report"]
+        self.save([register])
+        self.restore()
+        self.assertEqual(self.save([register])["counts"], {"unchanged": 1})
+        detail = self.get("?ref=" + register["id"])
+        self.assertEqual(detail["versions"][0]["record"], register)
+        self.assertEqual(detail["related"], [])
+        self.assertEqual(self.get()["report"], before)
+        for change in ("omit", "fill", "flip", "swap"):
+            other = deepcopy(register)
+            rows = other["rows"]
+            if change == "omit":
+                del rows[0]["thumbnail_shown"]
+            elif change == "fill":
+                rows[1]["thumbnail_shown"] = False
+            elif change == "flip":
+                rows[2]["thumbnail_shown"] = False
+            else:
+                rows[0], rows[1] = rows[1], rows[0]
+            check = self.post([cash, other], "compare")
+            self.assertEqual(check["counts"], {"unchanged": 1, "changed": 1})
+            item = next(r for r in check["items"] if r["state"] == "changed")
+            self.assertEqual(item["fields"], ["rows"])
+
+    def test_thumbnail_display_rejects_non_booleans_and_contradictory_references(self):
+        image = dict(uploaded=DAY, file_type="Image", size="7 KB")
+        invalid = [dict(image, thumbnail_shown=v) for v in (None, 0, 1, "false", [], {})]
+        invalid.append(dict(image, thumbnail_shown=False, thumbnail_ref="elm"))
+        for row in invalid:
+            register = dict(id="attachment_list:sample", date=DAY, rows=[image, row])
+            check = self.post([register])
+            self.assertFalse(check["ready"], row)
+            self.assertIn("Attachment row 2.", check["items"][0]["problem"])
+        self.assertEqual(self.get("?type=attachment_list")["total"], 0)
+
     def test_opened_attachment_previews_survive_restore_without_assigning_a_purchase(self):
         row = dict(uploaded=DAY, file_type="PDF", name="Cafe", size="15 KB", preview_ref="cedar")
         register = dict(id="attachment_list:cafe", date=DAY, rows=[row, dict(row, preview_ref="pine"), row])

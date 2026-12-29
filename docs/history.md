@@ -282,8 +282,10 @@ Include the entry in the package or save it in History first. Several rows can p
 
 Use `thumbnail_ref` for the thumbnail shown in the register and `preview_ref` for the document shown when you open a file. Record each independently. For example, a file with no thumbnail or purchase link can still have a preview.
 
+If you checked the thumbnail, set `thumbnail_shown` to `true` if the picture appeared or `false` if loading finished without a picture. Omit the field when you did not check or loading was still in progress. Existing lists can keep their references without adding a display result. A row with `thumbnail_shown: false` cannot have a `thumbnail_ref`. It can still have a `preview_ref`. A missing thumbnail tells you nothing about whether the original file is available.
+
 ```json
-{"uploaded":"2024-02-13","file_type":"PDF","size":"15 KB","name":"Cafe","preview_ref":"cedar"}
+{"uploaded":"2024-02-13","file_type":"Image","size":"15 KB","name":"Cafe","thumbnail_shown":false,"preview_ref":"cedar"}
 ```
 
 If you also checked a purchase or credit, preserve its document references in `transaction.document_refs` in the order shown. Keep every repetition. Use an empty list for a confirmed empty view and omit the list if you could not check it.
