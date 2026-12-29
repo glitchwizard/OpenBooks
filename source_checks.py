@@ -232,7 +232,10 @@ def references(row, warning, *, incoming=True):
                 or type(row.get("enabled")) is not bool or not row.get("pattern") or "conditions" in row):
             warning("Unsupported rule. Preserved for review only.")
     elif entity in DOCUMENTS:
-        if entity != "bill" or row.get("sha256") or "filename" in row:
+        if (entity == "receipt" and row.get("status") == "reviewed"
+                and "filename" not in row and not row.get("sha256")):
+            warning("Original filename unknown.")
+        elif entity != "bill" or row.get("sha256") or "filename" in row:
             required_text(row, "filename", 255)
         if entity == "bill":
             status("pending")
