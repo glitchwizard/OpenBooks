@@ -74,6 +74,12 @@ For example, add accounts `account:ar` (asset), `account:bank` (bank) and `accou
 
 At January 31 the customer owes $40. This sale adds zero cash assets and income. In February it adds $40 to both. A collection already credited to income counts once. An unlinked `Invoice` or `Payment` with a receivable posting stays available in History but is excluded from cash activity. Other journal kinds keep their original treatment. Check nonstandard labels, missing links, taxes, discounts, fees and other unsupported splits against the original report before relying on the totals.
 
+### Check how many payments an invoice received
+
+If an independent activity list shows two payments on one invoice, add `"invoice_activity": {"payment_events": 2}` to that invoice. Preview and saved History flag a mismatch even if a single linked payment covers the full balance. One payment applied to two invoices counts once on each. Include zero only when the source confirms no payments. Leave an unknown count absent or null.
+
+Check a warning against the original payment references. Matching counts alone cannot establish the identity of each payment, delivery of an invoice or settlement at the bank.
+
 ### Allocations and unapplied cash
 
 Ordinary allocations take effect on receipt. For a partial payment against several income accounts, supply `categories` on the allocation, an array of original `income` account IDs and positive `cents` in separate objects. They must add to the allocation and stay within the invoice amounts. History never prorates an unknown split.

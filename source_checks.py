@@ -437,6 +437,7 @@ def check_links(records, refs, chart, problems, warnings):
     used, mapped, effective, cleared, settled = {}, {}, {}, {}, {}
     positions, charges = {}, {}
     paid, deposited, payments = Counter(), Counter(), Counter()
+    invoice_payments = Counter()
     for key, row in records.items():
         if key in problems:
             continue
@@ -527,6 +528,7 @@ def check_links(records, refs, chart, problems, warnings):
                         require(p["applied_on"] >= max(invoice["date"], row["date"]),
                                 "Application precedes payment or invoice.")
                     paid[p["invoice"]] += p["cents"]
+                    invoice_payments[p["invoice"]] += 1
                 if row.get("deposit"):
                     require(records[row["deposit"]]["date"] >= row["date"], "Deposit precedes payment.")
                     deposited[row["deposit"]] += row["cents"]
@@ -562,6 +564,14 @@ def check_links(records, refs, chart, problems, warnings):
         if kind(key) == "time" and "invoice" in row and key not in used:
             problems[key] = "Unlinked · missing billed invoice line."
         if kind(key) == "invoice":
+            activity = row.get("invoice_activity")
+            expected = activity.get("payment_events") if isinstance(activity, dict) else None
+            if expected is not None:
+                if type(expected) is not int or expected < 0:
+                    warnings[key].append("Check the recorded payment count. Use a nonnegative whole number.")
+                elif expected != invoice_payments[key]:
+                    warnings[key].append(f"Payment events recorded: {expected}. Linked payments: {invoice_payments[key]}. "
+                                         "Check the original invoice activity.")
             if paid[key] > row["cents"]:
                 problems[key] = "Payment exceeds invoice."
             if row["status"] != "void" and (row["status"] in ("paid", "deposited")) != (paid[key] == row["cents"]):
