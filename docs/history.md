@@ -120,6 +120,8 @@ Open **History → Cash reports**. Choose the view that matches your question.
 
 For example, a $70 invoice issued January 31 and paid February 2 appears in the January invoice list with $70 invoiced and $0 open. It disappears from the current open list. January 31 aging still shows the full $70. Selecting only February 2 in the invoice list excludes that January invoice.
 
+**Open invoices** shows the original and remaining amounts for each invoice, each customer and the whole list. The running balance adds only what remains open, in issue date and reference order. It starts over for each customer, even when two customers have the same name. A $50 invoice with $20 paid followed by a $14 unpaid invoice shows $64 originally invoiced and a running balance of $30, then $44. Check unapplied customer credits separately in **Customer aging**.
+
 The two invoice lists use the latest imported records. Check coverage before relying on the totals. Open any reference to review the source. The invoice list reads the memo from the original journal entry's `transaction_list` when available. The open list uses the saved `terms` on the invoice. A missing term stays unknown even when a due date is available.
 
 Review links identify void or disputed invoices, unknown application dates and inconsistent balances. These items stay outside the two lists' totals. If a linked journal entry supplies `Open balance` in `transaction_list`, use two decimal places with optional thousands separators. A mismatch on one invoice needs review even if another invoice offsets it. The lists never change aging or post a payment.
