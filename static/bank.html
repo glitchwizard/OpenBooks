@@ -104,6 +104,9 @@
       <div id="create-fields" hidden>
         <label>Payee (optional)<input id="payee" maxlength="100" placeholder="Leave blank if unknown"></label>
         <label id="category-field">Category<select id="category" required><option value="">Select a category</option></select></label>
+        <label id="expense-fields" hidden>Expense line description (optional)
+          <textarea id="expense-description" rows="2" disabled placeholder="Up to 2,000 characters"></textarea>
+        </label>
       </div>
       <p class="error" role="alert" hidden></p>
       <footer>

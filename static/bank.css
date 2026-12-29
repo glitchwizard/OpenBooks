@@ -61,7 +61,7 @@ textarea {
   font: 13px/1.6 ui-monospace, monospace; background: white; display: block; border: 1px solid #cfd9dc;
   border-radius: 8px; width: 100%; margin-top: 7px; padding: 11px; resize: vertical; color: inherit;
 }
-#income-description { font: inherit; font-weight: 400; }
+#income-description, #expense-description { font: inherit; font-weight: 400; }
 #summary {
   justify-content: space-between; gap: 14px; background: #f3f7f7; border-radius: 10px;
   padding: 15px; font-weight: 600; overflow-wrap: anywhere;
