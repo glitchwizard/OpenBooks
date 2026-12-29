@@ -90,6 +90,10 @@ In History and **Linked records**, **Invoice send recorded** appears beside the 
 
 History warns when the supplied count differs from the linked sends. Leave an unknown count absent or null. Two separate sends can share a timestamp. An edit can repeat the previous send time. Use ordinary `links` for related activity without evidence of a new send. A matching count cannot establish receipt, identify a reminder or prove the service is still used. Importing history never sends email.
 
+When the invoice independently shows the latest send date, include it in the same summary, for example `"invoice_activity": {"sent_count": 2, "last_sent_date": "2024-05-01"}`. Use the calendar date displayed by the source. Leave an unknown date absent or null.
+
+Preview and saved History warn when the date is invalid, there is no linked send to check, or the latest linked send falls on another day. For example, swapping two invoices’ sends can leave both counts correct. Different send dates reveal that swap. Sends on the same day still require checking the original references.
+
 ### Check how many payments an invoice received
 
 If an independent activity list shows two payments on one invoice, add `"invoice_activity": {"payment_events": 2}` to that invoice. Preview and saved History flag a mismatch even if a single linked payment covers the full balance. One payment applied to two invoices counts once on each. Include zero only when the source confirms no payments. Leave an unknown count absent or null.
