@@ -1260,6 +1260,61 @@ class HistoryTests(HistoryCase):
         self.assertFalse(self.save([extra])["warnings"])
         self.assertTrue(self.post(rows + [extra], "compare")["agrees"])
 
+    def test_invoice_payment_details_detect_a_swap_after_restore_even_when_totals_agree(self):
+        def paid(ref, day):
+            activity = dict(payment_events=1, payment_details=[dict(date=day, cents=2700)])
+            return invoice(ref, "one", 2700, status="paid", invoice_activity=activity)
+
+        rows = [dict(id="customer:one", name="Example"),
+                paid("Blue", "2024-02-02"), paid("Yellow", "2024-02-07"),
+                payment("early", "one", "Yellow", 2700, day="2024-02-02"),
+                payment("late", "one", "Blue", 2700, day="2024-02-07")]
+        notes = self.post(rows)["warnings"]
+        for key in ("invoice:Blue", "invoice:Yellow"):
+            self.assertIn("Check the payment dates and amounts", notes[key][0])
+        self.assertEqual(self.save(rows)["warnings"], notes)
+        self.restore()
+        self.assertEqual(self.get("?ref=invoice:Blue")["warnings"], notes["invoice:Blue"])
+        compared = self.post(rows, "compare")
+        self.assertEqual(compared["counts"], {"unchanged": 5})
+        self.assertEqual(compared["warnings"], notes)
+        self.assertFalse(compared["agrees"])
+        rows[3]["allocations"], rows[4]["allocations"] = rows[4]["allocations"], rows[3]["allocations"]
+        fixed = self.save(rows, changed=True)
+        self.assertEqual(fixed["counts"], {"changed": 2, "unchanged": 3})
+        self.assertFalse(self.get("?ref=invoice:Blue")["warnings"])
+        self.assertFalse(self.get("?ref=invoice:Yellow")["warnings"])
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": 5})
+
+    def test_payment_details_check_each_portion_on_receipt_date_with_optional_reference(self):
+        early = dict(date="2024-01-15", cents=400, payment="payment:early")
+        same = dict(date=DAY, cents=300)
+        sale = invoice("A", "one", 1000, status="paid", invoice_activity=dict(
+            payment_details=[same, early, dict(same, payment="payment:second")]))
+        rows = [dict(id="customer:one", name="Example"), sale,
+                invoice("B", "one", 600, status="paid", invoice_activity=dict(
+                    payment_details=[dict(date=early["date"], cents=600)])),
+                payment("early", "one", "A", 1000, day=early["date"], allocations=[
+                    dict(invoice="invoice:A", cents=400, applied_on=DAY),
+                    dict(invoice="invoice:B", cents=600, applied_on=DAY)]),
+                payment("second", "one", "A", 300), payment("third", "one", "A", 300)]
+        warnings = self.save(rows)["warnings"]
+        self.assertNotIn("invoice:A", warnings)
+        self.assertNotIn("invoice:B", warnings)
+
+        def check(details):
+            return self.post([dict(sale, invoice_activity=dict(payment_details=details))])["warnings"]
+
+        for details in (None, [early, same, same]):
+            self.assertNotIn("invoice:A", check(details))
+        for details in ([], [early, same], [early, dict(same, cents=250), dict(same, cents=350)],
+                        [dict(early, payment="payment:third"), same, same],
+                        [early, dict(same, payment="payment:second"), dict(same, payment="payment:second")]):
+            self.assertIn("invoice:A", check(details))
+        for bad in (False, {}, [None], [dict(same, date="2024-02-31")], [dict(same, cents=True)],
+                    [dict(same, cents=0)], [dict(same, payment=[])], [dict(same, payment="invoice:B")]):
+            self.assertIn("Check the recorded payment details", check(bad)["invoice:A"][0])
+
     def test_payment_event_count_checks_each_invoice_even_when_paid_in_full(self):
         sale = invoice("A", "one", 1200, status="paid", invoice_activity=dict(payment_events=2))
         rows = [dict(id="customer:one", name="Example"), sale,
@@ -1392,6 +1447,21 @@ class HistoryTests(HistoryCase):
         complete = rows + events[2:]
         self.assertEqual(self.save(complete)["counts"], {"unchanged": len(complete)})
         self.assertTrue(self.post(complete, "compare")["agrees"])
+
+    def test_identical_copies_disagree_when_original_payment_reference_differs(self):
+        rows = self.collection_history()
+        detail = dict(date=DAY, cents=4000, payment="payment:other")
+        rows[4]["invoice_activity"] = dict(payment_events=1, payment_details=[detail])
+        self.save(rows)
+        mismatch = self.post(rows, "compare")
+        self.assertEqual(set(mismatch["warnings"]), {"invoice:A"})
+        self.assertFalse(mismatch["differences"])
+        self.assertFalse(mismatch["agrees"])
+        self.assertNotIn("payment:other", self.get("?ref=invoice:A")["related"])
+        detail["payment"] = "payment:p"
+        self.save(rows, changed=True)
+        self.restore()
+        self.assertTrue(self.post(rows, "compare")["agrees"])
 
     def test_invoice_collection_deposit_and_activity_chain(self):
         rows = self.collection_history()

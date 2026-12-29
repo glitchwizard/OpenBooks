@@ -96,6 +96,26 @@ If an independent activity list shows two payments on one invoice, add `"invoice
 
 Check a warning against the original payment references. Matching counts alone cannot establish the identity of each payment, delivery of an invoice or settlement at the bank.
 
+### Check payment dates and amounts
+
+When the original invoice activity lists every payment, keep those details separately from the links on the payment records. For example, a customer paid $27 toward this invoice on February 2 and another $15 on February 7.
+
+```json
+{
+  "invoice_activity": {
+    "payment_events": 2,
+    "payment_details": [
+      {"date": "2024-02-02", "cents": 2700, "payment": "payment:early"},
+      {"date": "2024-02-07", "cents": 1500}
+    ]
+  }
+}
+```
+
+Use the date received, even for an advance applied later. For a payment split across invoices, enter only the portion applied to this invoice. Include the original payment reference when known. Keep repeated dates and amounts as separate items. Order does not matter.
+
+Preview, comparison and saved History flag differences for review. The check leaves the links unchanged. Use an empty list only for a confirmed absence of payments. Omit `payment_details` or use `null` for an incomplete or unknown list. Without references, payments with identical dates and amounts remain indistinguishable. These details cannot establish delivery or settlement.
+
 ### Check every page of a payment or journal entry history
 
 Expand the original history to its oldest available event before counting. Recheck the last row on each page after loading the next one. A previous value may appear only when the earlier version becomes visible.
