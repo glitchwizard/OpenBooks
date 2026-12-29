@@ -710,6 +710,48 @@ class HistoryTests(HistoryCase):
         result = self.post([dict(record, visits=[outside])])
         self.assertTrue(any("largest displayed total · 1" in w for w in result["warnings"][record["id"]]))
 
+    def test_reviewed_positions_distinguish_reordering_from_an_identical_reread(self):
+        a = dict(date=DAY, cents=1800)
+        b = dict(date=DAY, cents=2600)
+        first = dict(first=1, last=3, total=3, rows=[a, b, a])
+        again = dict(first=2, last=3, total=3, rows=[b, a])
+        stable = dict(id="reviewed_receipts:example", date=DAY, visits=[first, again])
+        result = self.save([stable])
+        self.assertTrue(any("Repeated positions" in w for w in result["warnings"][stable["id"]]))
+        self.assertFalse(any("Positions with different" in w for w in result["warnings"][stable["id"]]))
+        blank = dict(again, rows=[])
+        moved = dict(stable, visits=[first, blank, again, dict(again, rows=[a, b])])
+        result = self.save([moved], changed=True)
+        self.assertIn("Positions with different dates, amounts or checked purchases · 2",
+                      result["warnings"][stable["id"]])
+        self.restore()
+        latest, prior = self.get("?ref=reviewed_receipts:example")["versions"]
+        self.assertEqual(latest["position_changes"], [dict(position=n, visits=[1, 3, 4]) for n in (2, 3)])
+        self.assertEqual(prior["position_changes"], [])
+        self.assertEqual(latest["record"], moved)
+        self.assertEqual(prior["record"], stable)
+        self.assertFalse(self.post([moved], "compare")["agrees"])
+        self.assertEqual(self.get("?type=receipt")["total"], 0)
+
+    def test_reviewed_positions_only_compare_explicit_purchase_references(self):
+        source = [account("bank", "bank"), account("cost", "expense"),
+                  entry("a", "cost", "bank", 1800), entry("b", "cost", "bank", 1800)]
+        row = dict(date=DAY, cents=1800, link_label="Expense")
+        a = dict(row, transaction=dict(entry="entry:a", date=DAY, cents=1800))
+        b = dict(row, transaction=dict(entry="entry:b", date=DAY, cents=1800))
+        page = dict(first=1, last=3, total=3, rows=[row, row, row])
+        visits = [page, dict(page, rows=[a, a, row]), dict(page, rows=[a, b, dict(row, date="2024-01-29")])]
+        capture = dict(id="reviewed_receipts:linked", date=DAY, visits=visits)
+        self.save(source + [capture])
+        self.restore()
+        info = self.get("?ref=reviewed_receipts:linked")
+        self.assertEqual(info["versions"][0]["position_changes"],
+                         [dict(position=2, visits=[1, 2, 3]), dict(position=3, visits=[1, 2, 3])])
+        self.assertEqual(info["related"], ["entry:a", "entry:b"])
+        self.assertEqual(self.get()["report"]["totals"]["expense"], 3600)
+        too_large = dict(page, first=2**53 - 1)
+        self.assertFalse(self.post([dict(capture, visits=[too_large])])["ready"])
+
     def test_reviewed_visits_reject_malformed_rows_and_invented_document_links(self):
         row = dict(date=DAY, cents=1800, link_label="Expense")
         visit = dict(first=1, last=1, total=1, rows=[row])
