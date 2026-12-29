@@ -8,9 +8,14 @@ from fields import TIME_DESCRIPTION_LIMIT, required_text
 
 TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "bill", "attachment", "attachment_list",
          "reviewed_receipts", "rule", "time", "timesheet", "invoice", "payment", "deposit", "statement",
-         "reconciliation", "activity")
+         "reconciliation", "activity", "deleted_entry")
 SECTIONS = ("bank", "card", "income", "expense", "other_income", "other_expense", "asset", "liability", "equity")
 DOCUMENTS = ("receipt", "bill", "attachment")
+DELETED_POSTING = "This saved entry is marked deleted but still has postings. Check the archived balances."
+
+
+def marked_deleted(row):
+    return row.get("status", "").strip().casefold() == "deleted"
 
 
 def kind(key):
@@ -319,7 +324,17 @@ def references(row, warning, *, incoming=True):
             link(row["parent"], "account")
         if "code" in row:
             required_text(row, "code", 80)
+    elif entity == "deleted_entry":
+        required_text(row, "kind", 80)
+        validate_date(row.get("deleted_on"))
+        require("postings" not in row and row.get("status", "deleted") == "deleted",
+                "Keep a deleted transaction without postings or an active status.")
+        if "cents" in row:
+            amount(row["cents"], True)
     elif entity == "entry":
+        if marked_deleted(row):
+            require(not incoming, "Use a deleted_entry record without postings for a deleted transaction.")
+            warning(DELETED_POSTING)
         required_text(row, "description", 500)
         required_text(row, "kind", 80)
         if row.get("party") is not None:
@@ -576,12 +591,11 @@ def references(row, warning, *, incoming=True):
                     "Identify one invoice for a recorded send.")
         require("audit_payment" not in row or "audit_entry" not in row,
                 "Use one source history per audit event.")
-        for target in ("payment", "entry"):
-            field = "audit_" + target
+        for field, targets in (("audit_payment", ("payment",)), ("audit_entry", ("entry", "deleted_entry"))):
             if field in row:
-                owner = link(row[field], target)
-                require(row.get("status") != "unavailable" and all(k == owner or kind(k) != target for k in refs),
-                        f"Identify one {target} for an audit event.")
+                owner = link(row[field], *targets)
+                require(row.get("status") != "unavailable" and all(k == owner or kind(k) not in targets for k in refs),
+                        f"Identify one {targets[0]} for an audit event.")
         if not refs:
             warning("Event references unknown.")
     return sorted(refs)
@@ -638,6 +652,20 @@ def check_audit_history(label, expected, positions, warnings):
         warnings.append(f"Check {label} history positions. Include each source row from 1 to {expected} once.")
 
 
+def check_deleted_history(row, events, warnings):
+    """Count the deletion itself, even if the source shows no posting table for it."""
+    expected = row.get("audit_event_count")
+    if expected is None:
+        warnings.append("Visible event count unknown. Check the original deleted transaction history.")
+    deleted = [e for e in events if e["action"].strip().casefold() == "deleted"]
+    # An edit and a deletion can share a minute, with the edit shown first.
+    if len(deleted) != 1 or deleted[0]["date"] != row["deleted_on"]:
+        warnings.append("Check the deletion event and its date against the original history.")
+    added = [e for e in events if e["action"].strip().casefold() == "added"]
+    if len(added) != 1 or added[0].get("source_order") != len(events):
+        warnings.append("Original addition unverified. Earlier history may be unavailable.")
+
+
 def receipt_amount_matches(purchase, records, cents):
     postings = [(records[p["account"]]["section"], p["cents"]) for p in purchase["postings"]]
     expenses = [value for section, value in postings if section in ("expense", "other_expense")]
@@ -658,7 +686,7 @@ def check_links(records, refs, chart, problems, warnings):
     positions, charges = {}, {}
     paid, deposited, payments = Counter(), Counter(), Counter()
     invoice_payments, invoice_sends = defaultdict(dict), Counter()
-    audit_positions = defaultdict(list)
+    audit_events = defaultdict(list)
     for key, row in records.items():
         if key in problems:
             continue
@@ -689,6 +717,9 @@ def check_links(records, refs, chart, problems, warnings):
                     require(code in chart and chart[code]["section"] == row["section"]
                             and chart[code]["source_id"] in (None, key.partition(":")[2]),
                             "Unmapped or incompatible local account.")
+            elif entity == "deleted_entry":
+                require("entry:" + key.partition(":")[2] not in records,
+                        "The same source transaction has both a journal entry and a deleted history.")
             elif entity == "entry" and len({p["account"] for p in row["postings"]}) == 1:
                 require(records[row["postings"][0]["account"]]["section"] == "card",
                         "Offsetting lines require the original card account.")
@@ -766,7 +797,7 @@ def check_links(records, refs, chart, problems, warnings):
                     invoice_sends[row["sent_invoice"]] += 1
                 for field in ("audit_payment", "audit_entry"):
                     if field in row:
-                        audit_positions[row[field]].append(row.get("source_order"))
+                        audit_events[row[field]].append(row)
             elif entity == "payment":
                 for p in row["allocations"]:
                     invoice = records[p["invoice"]]
@@ -811,8 +842,11 @@ def check_links(records, refs, chart, problems, warnings):
             continue
         if kind(key) == "time" and "invoice" in row and key not in used:
             problems[key] = "Unlinked · missing billed invoice line."
-        if kind(key) in ("payment", "entry") and "audit_event_count" in row:
-            check_audit_history(kind(key), row["audit_event_count"], audit_positions[key], warnings[key])
+        if kind(key) in ("payment", "entry", "deleted_entry") and "audit_event_count" in row:
+            positions = [event.get("source_order") for event in audit_events[key]]
+            check_audit_history(kind(key).replace("_", " "), row["audit_event_count"], positions, warnings[key])
+        if kind(key) == "deleted_entry":
+            check_deleted_history(row, audit_events[key], warnings[key])
         if kind(key) == "invoice":
             activity = row.get("invoice_activity")
             linked = invoice_payments[key]

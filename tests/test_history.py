@@ -1521,6 +1521,100 @@ class HistoryTests(HistoryCase):
                      actor="System", action="recorded deposit", changes={"status": "cleared"})]
         return rows
 
+    def deleted_history(self):
+        owner = dict(id="deleted_entry:old", kind="Expense", date=DAY, cents=2500,
+                     deleted_on="2024-02-12", audit_event_count=3)
+        events = [dict(id="activity:" + name, audit_entry=owner["id"], action=action, source_order=i,
+                       actor="Reviewer", date=owner["deleted_on"], time="2024-02-12T11:00:00-08:00")
+                  for i, (name, action) in enumerate([("a", "Deleted"), ("b", "Edited"), ("z", "Added")], 1)]
+        return owner, events
+
+    def test_deleted_entry_restores_its_history_without_recreating_postings(self):
+        owner, events = self.deleted_history()
+        live = [account("bank", "bank"), account("card", "card"),
+                entry("paid", "card", "bank", 2500, kind="Credit Card Payment")]
+        self.save(live)
+        before = self.get()["report"]
+        records = [owner, *reversed(events)]
+        self.assertFalse(self.save(records)["warnings"])
+        self.restore()
+        self.assertEqual(self.save(records)["counts"], {"unchanged": 4})
+        self.assertTrue(self.post(live + records, "compare")["agrees"])
+        result = self.get("?type=deleted_entry&status=deleted")
+        self.assertEqual(result["report"], before)
+        self.assertEqual([item["id"] for item in result["items"]], [owner["id"]])
+        detail = self.get("?ref=deleted_entry:old")
+        self.assertEqual(detail["versions"][0]["record"], owner)
+        self.assertEqual(detail["related"], [e["id"] for e in events])
+        self.assertEqual(self.get("?ref=activity:a")["related"], [owner["id"]])
+        altered = self.post(live + [owner, events[0], dict(events[1], changes={"date": DAY}), events[2]], "compare")
+        self.assertFalse(altered["agrees"])
+        self.assertFalse(altered["differences"])
+        self.assertEqual(altered["counts"]["changed"], 1)
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM journal").fetchone())
+
+    def test_same_minute_edit_can_appear_above_the_deletion(self):
+        owner, events = self.deleted_history()
+        events[0]["source_order"] = 2
+        events[1]["source_order"] = 1
+        self.assertFalse(self.save([owner, *events])["warnings"])
+        self.restore()
+        self.assertEqual(self.get("?ref=deleted_entry:old")["related"], ["activity:b", "activity:a", "activity:z"])
+        duplicate = self.post([dict(events[1], action="Deleted")])
+        self.assertIn("deletion", " ".join(duplicate["warnings"][owner["id"]]))
+
+    def test_deleted_history_checks_missing_events_and_the_visible_endpoints(self):
+        owner, events = self.deleted_history()
+        partial = [dict(owner, audit_event_count=2), *events[:2]]
+        self.assertIn("addition", " ".join(self.save(partial)["warnings"][owner["id"]]))
+        self.restore()
+        self.assertFalse(self.post(partial, "compare")["agrees"])
+        self.assertIn("addition", " ".join(self.get("?ref=deleted_entry:old")["warnings"]))
+        for changes, message in [
+            ([owner], "expects 3"),
+            ([dict(owner, audit_event_count=None)], "count"),
+            ([dict(events[1], source_order=1)], "positions"),
+            ([dict(events[0], action="Edited")], "deletion"),
+            ([dict(partial[0], deleted_on=DAY)], "deletion"),
+        ]:
+            with self.subTest(message=message):
+                self.assertIn(message, " ".join(self.post(changes)["warnings"][owner["id"]]))
+        self.assertFalse(self.save([owner, events[2]], changed=True)["warnings"])
+
+    def test_deleted_history_rejects_postings_and_conflicting_entry_identities(self):
+        owner, events = self.deleted_history()
+        active = entry("old", "tools", "cash", 2500)
+        self.save([account("tools", "expense"), account("cash", "bank")])
+        for bad in (dict(owner, postings=[]), dict(owner, status="active"), dict(owner, deleted_on="bad"),
+                    dict(owner, cents=True), dict(owner, kind=""), dict(active, status=" DELETED ")):
+            with self.subTest(bad=bad):
+                self.assertFalse(self.post([bad])["ready"])
+        self.assertFalse(self.post([owner, active])["ready"])
+        other = entry("other", "tools", "cash", 2500)
+        self.assertFalse(self.post([owner, other, dict(events[0], links=["entry:other"])])["ready"])
+        self.assertFalse(self.post([owner, dict(events[0], audit_payment="payment:x")])["ready"])
+        self.save([owner, *events])
+        self.assertFalse(self.post([active])["ready"])
+        self.assertTrue(self.post([entry("new", "tools", "cash", 2500)])["ready"])
+
+    def test_previously_saved_deleted_label_stays_readable_with_report_warning(self):
+        import json
+        item = entry("old", "tools", "cash", 2500)
+        self.save([account("tools", "expense"), account("cash", "bank"), item])
+        original = self.get()["report"]["accounts"]
+        legacy = dict(item, status="Deleted")
+        with closing(sqlite3.connect(self.server.db_path)) as db, db:
+            db.execute("UPDATE source_revisions SET payload=? WHERE ref=?", (json.dumps(legacy), item["id"]))
+        self.restore()
+        data = self.get()
+        self.assertEqual(data["report"]["accounts"], original)
+        self.assertIn("deleted", data["report"]["review"]["entry:old"].lower())
+        self.assertIn("entry:old", data["warnings"])
+        self.assertFalse(self.post([legacy])["ready"])
+        self.assertEqual(self.get("?ref=entry:old")["versions"][0]["record"], legacy)
+        self.save([account("other", "bank")])
+
     def test_entry_history_requires_its_own_events_even_when_copies_match(self):
         buy = entry("x", "tools", "cash", 900, audit_event_count=1)
         rows = [account("tools", "expense"), account("cash", "bank"), buy,

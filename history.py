@@ -13,8 +13,8 @@ import receipts
 import statements
 from expenses import validate_date
 from fields import required_text
-from source_checks import (DOCUMENTS, TYPES, check_links, check_reconciliation_detail, kind,
-                           references, require, reviewed_position_changes, timesheet_key)
+from source_checks import (DELETED_POSTING, DOCUMENTS, TYPES, check_links, check_reconciliation_detail,
+                           kind, marked_deleted, references, require, reviewed_position_changes, timesheet_key)
 
 LIMIT = 16 * 1024 * 1024
 
@@ -257,6 +257,8 @@ def reports(records, start, end, projection=None):
         if kind(key) == "account":
             accounts[key] = dict(id=key, name=r["name"], section=r["section"], opening=0, debit=0,
                                  credit=0, carry=0, ending=0, entries=[], activity=[])
+        elif kind(key) == "entry" and marked_deleted(r):
+            review[key] = (review.get(key, "") + " " + DELETED_POSTING).strip()
         elif kind(key) == "payment" and r["date"] <= end:
             # Credits are as-of balances, even for receipts before the period start.
             outstanding = r.get("unallocated", {}).get("cents", 0)
@@ -537,7 +539,7 @@ def listing(db, query):
     account = query.get("account")
     label = clearing_label(records, account)
     default_status = {"timesheet": "observed", "attachment_list": "observed",
-                      "reviewed_receipts": "observed", "reconciliation": "summary"}
+                      "reviewed_receipts": "observed", "reconciliation": "summary", "deleted_entry": "deleted"}
     needle = query.get("q", "").casefold()
     names = {k: v["name"] for k, v in records.items() if kind(k) in ("account", "customer", "vendor", "rule")}
     aliases = defaultdict(list)
@@ -574,6 +576,10 @@ def listing(db, query):
             size = len(row["rows"])
             label_text = "1 row" if size == 1 else f"{size} rows"
             found.append(dict(id=key, date=row["date"], label="Attachment list · " + label_text, status=state))
+            continue
+        if kind(key) == "deleted_entry":
+            found.append(dict(id=key, date=row["date"], label=row["kind"] + " · Deleted " + row["deleted_on"],
+                              status=state, cents=row.get("cents")))
             continue
         if kind(key) == "reconciliation":
             found.append(dict(id=key, date=row["date"], label=names[row["account"]], status=state,
