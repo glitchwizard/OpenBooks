@@ -102,13 +102,13 @@
     const details = [];
     if (receipt.action_label) details.push(small("Displayed action · " + receipt.action_label));
     if (receipt.preview_ref) details.push(small("Preview reference · " + receipt.preview_ref));
-    return details;
+    return details.concat(transactionDocuments(receipt));
   }
 
   function changedPositions(visits, changes) {
     if (!changes.length) return null;
     return detail("Changed positions · " + changes.length,
-      small("The same position showed different receipt dates, amounts, descriptions, actions, preview references or checked purchases. Check the original links."),
+      small("The same position showed different receipt dates, amounts, descriptions, actions, previews, purchases or purchase documents. Check the original links."),
       changes.map(({ position, visits: numbers }) => {
         const group = detail("Position " + position);
         group.ontoggle = () => {
@@ -149,14 +149,11 @@
       }));
   }
 
-  function attachmentReferences(r) {
+  function transactionDocuments(r) {
     const docs = r.transaction?.document_refs;
-    const refs = r.thumbnail_ref ? [small("Thumbnail reference · " + r.thumbnail_ref)] : [];
-    if (docs) {
-      if (!docs.length) refs.push(small("No documents observed on transaction"));
-      docs.forEach((ref, i) => refs.push(small("Document " + (i + 1) + " · " + ref)));
-    }
-    return refs;
+    if (!docs) return [];
+    if (!docs.length) return [small("No documents observed on transaction")];
+    return docs.map((ref, i) => small("Document " + (i + 1) + " · " + ref));
   }
 
   function attachmentList(list, expected) {
@@ -174,7 +171,8 @@
           strong((start + i + 1) + " · " + (r.name || "Name unavailable")),
           small([r.uploaded, r.file_type, r.size].join(" · ")),
           small(r.link_label ? "Displayed link · " + r.link_label : "No link label shown"),
-          ...attachmentReferences(r), observedTransaction(r))));
+          r.thumbnail_ref ? small("Thumbnail reference · " + r.thumbnail_ref) : null,
+          ...transactionDocuments(r), observedTransaction(r))));
       };
       pages.push(group);
     }

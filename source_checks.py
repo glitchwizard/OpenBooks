@@ -193,7 +193,7 @@ def check_document_reference(value):
             "Supply a short document reference without a URL or file path.")
 
 
-def check_observation(row, link, *, attachment=False):
+def check_observation(row, link):
     if "transaction" not in row:
         return
     observed = row["transaction"]
@@ -204,10 +204,11 @@ def check_observation(row, link, *, attachment=False):
     validate_date(observed["date"])
     amount(observed["cents"])
     if "document_refs" in observed:
-        require(attachment and isinstance(observed["document_refs"], list),
-                "Use an ordered list of document references on an attachment transaction.")
+        require(isinstance(observed["document_refs"], list),
+                "Use an ordered list of document references on a checked transaction.")
         for value in observed["document_refs"]:
             check_document_reference(value)
+        return observed["document_refs"]
 
 
 def reviewed_position_changes(visits):
@@ -225,7 +226,9 @@ def reviewed_position_changes(visits):
         actions = {row["action_label"] for _, row in readings if "action_label" in row}
         descriptions = {row["description"] for _, row in readings if "description" in row}
         previews = {row["preview_ref"] for _, row in readings if "preview_ref" in row}
-        if any(len(observed) > 1 for observed in (values, purchases, actions, descriptions, previews)):
+        documents = {tuple(row["transaction"]["document_refs"]) for _, row in readings
+                     if "document_refs" in row.get("transaction", {})}
+        if any(len(observed) > 1 for observed in (values, purchases, actions, descriptions, previews, documents)):
             changes.append(dict(position=position, visits=[number for number, _ in readings]))
     return changes
 
@@ -262,7 +265,9 @@ def check_reviewed_receipts(record, link, warning):
                         required_text(row, name, 500)
                 if "preview_ref" in row:
                     check_document_reference(row["preview_ref"])
-                check_observation(row, link)
+                documents = check_observation(row, link)
+                if "preview_ref" in row and documents is not None and row["preview_ref"] not in documents:
+                    warning(f"Visit {number}, row {index}. The preview reference differs from the observed documents.")
             except ValueError as exc:
                 raise ValueError(f"Visit {number}, row {index}. {exc}") from exc
             positions.add(first + index - 1)
@@ -277,7 +282,7 @@ def check_reviewed_receipts(record, link, warning):
         warning(f"Repeated positions · {appearances - len(positions)} additional appearances.")
         changes = reviewed_position_changes(record["visits"])
         if changes:
-            warning(f"Positions with different dates, amounts, descriptions, actions, preview references or checked purchases · {len(changes)}")
+            warning(f"Positions with different dates, amounts, descriptions, actions, previews, purchases or purchase documents · {len(changes)}")
     largest = max(totals)
     missing = largest - sum(position <= largest for position in positions)
     if missing:
@@ -312,8 +317,7 @@ def check_attachment_list(record, link, warning):
                     required_text(row, field, 255)
             if "thumbnail_ref" in row:
                 check_document_reference(row["thumbnail_ref"])
-            check_observation(row, link, attachment=True)
-            documents = row.get("transaction", {}).get("document_refs")
+            documents = check_observation(row, link)
             if "thumbnail_ref" in row and documents is not None and row["thumbnail_ref"] not in documents:
                 warning(f"Attachment row {position}. The thumbnail reference differs from the observed documents.")
         except ValueError as exc:
