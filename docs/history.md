@@ -280,6 +280,10 @@ A pending receipt can include the original text labels `payment_account` and `ca
 
 Check the payment account and category on each possible match. Linking or unlinking a receipt preserves the existing expense and its funding. For **Create a new expense**, select a local category and optionally a bank or card account. Choose **Leave unassigned** if the funding is uncertain. You can assign it later in Books.
 
+If a purchase already has a document, **Review** shows **Add to** with the expense number and the documents already linked. For example, you may have a store receipt and a card slip for the same $18. Check the payee, date, amount and existing document. Select **Add to** and confirm **Link another document**. Both files stay available and spending remains $18. Use **Search nearby dates** if the posting date differs by up to seven days.
+
+If the two documents cover separate purchases, choose the correct expense or **Create a new expense**. An equal amount alone cannot identify a purchase. **Unlink** returns only the selected document to review. The other links, expense and funding stay in place.
+
 In **Receipts → Linked**, each receipt shows **Matched existing expense** or **Created expense from receipt**. Earlier links without a recorded action show **Link origin unknown**. **Unlink** returns the receipt to review and keeps the expense. If you match it again, the label describes the new link. Activity retains the earlier recorded change.
 
 Start with **Receipts → Add receipt**. Attach a PDF, JPEG or PNG up to 5 MB or enter the details you have. Leave uncertain values blank. For a pending receipt already in **History**, open its record and choose **Copy for receipt review**. This copies the available document and proposed fields once. Changes in Receipts leave the source version intact.

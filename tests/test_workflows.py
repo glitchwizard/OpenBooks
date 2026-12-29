@@ -73,7 +73,8 @@ class WorkflowTests(LocalServer):
         self.post("receipts/link", id=1, kind="match", expense_id=2)
         self.post("receipts/add", vendor="Workshop", paid_on=DAY, amount="12.50")
         self.post("receipts/link", id=2, kind="match", expense_id=2, status=400)
-        self.post("receipts/link", id=2, kind="create", category="Other", reviewed_matches=[1])
+        self.post("receipts/link", id=2, kind="create", category="Other", reviewed_matches=[1], status=400)
+        self.post("receipts/link", id=2, kind="create", category="Other", reviewed_matches=[1], reviewed_linked=[2])
         self.assertEqual(self.api("GET")["totals"], {"2024-02": 3750})
 
     def test_receipt_created_while_bank_review_is_open(self):
