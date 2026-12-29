@@ -92,13 +92,15 @@ If an independent activity list shows two payments on one invoice, add `"invoice
 
 Check a warning against the original payment references. Matching counts alone cannot establish the identity of each payment, delivery of an invoice or settlement at the bank.
 
-### Check every page of a payment history
+### Check every page of a payment or journal entry history
 
 Expand the original history to its oldest available event before counting. Recheck the last row on each page after loading the next one. A previous value may appear only when the earlier version becomes visible.
 
 If you independently counted four events, add `"audit_event_count": 4` to the payment. On each corresponding activity record, include `"audit_payment": "payment:p"` and its original `source_order` from 1 through 4, newest first. Keep the original event references separate from their positions. For related activity outside this payment history, use ordinary `links`.
 
-History warns about count differences and missing, repeated or out-of-range positions. This also checks two identical copies against the supplied total. Leave the total absent or null if unknown. Use zero only for a confirmed empty history. Check the original fields separately, since correct positions alone cannot prove the payment’s identity or settlement.
+For a journal entry, put the count on the entry. If the purchase history shows just one event, add `"audit_event_count": 1` to the purchase and include `"audit_entry": "entry:101", "source_order": 1` on the activity. Give each activity one source history. Use ordinary `links` for other related records, such as a bank match. A match label on a purchase alone cannot establish how a receipt was captured or linked.
+
+History warns about count differences and missing, repeated or out-of-range positions. This also checks two identical copies against the supplied total. Leave the total absent or null if unknown. Use zero only for a confirmed empty history. Check the original fields separately, since correct positions alone cannot prove identity, receipt linkage or settlement.
 
 ### Allocations and unapplied cash
 

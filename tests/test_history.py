@@ -973,6 +973,35 @@ class HistoryTests(HistoryCase):
                      actor="System", action="recorded deposit", changes={"status": "cleared"})]
         return rows
 
+    def test_entry_history_requires_its_own_events_even_when_copies_match(self):
+        buy = entry("x", "tools", "cash", 900, audit_event_count=1)
+        rows = [account("tools", "expense"), account("cash", "bank"), buy,
+                entry("y", "tools", "cash", 900, audit_event_count=0),
+                dict(id="activity:related", action="Other", links=["entry:x"], source_order=1,
+                     actor="Example", date=DAY, time=DAY + "T09:00:00Z")]
+        note = "Entry history expects 1 event and has 0. Check all original pages."
+        self.assertEqual(self.save(rows)["warnings"], {"entry:x": [note]})
+        self.restore()
+        self.assertEqual(self.get("?ref=entry:x")["warnings"], [note])
+        self.assertFalse(self.post(rows, "compare")["agrees"])
+        added = dict(id="activity:add", action="Added", audit_entry="entry:x", source_order=1,
+                     actor="Example", date=DAY, time=DAY + "T08:30:00Z")
+        wrong = dict(added, audit_entry="entry:y")
+        self.assertEqual(set(self.post([wrong])["warnings"]), {"entry:x", "entry:y"})
+        for patch in (dict(audit_entry="entry:missing"), dict(audit_entry="account:cash"),
+                      dict(links=["entry:y"]), dict(status="unavailable")):
+            self.assertFalse(self.post([dict(added, **patch)])["ready"])
+        gap = dict(id="activity:gap", status="unavailable", date=DAY, start=DAY, audit_entry="entry:x")
+        self.assertFalse(self.post([gap])["ready"])
+        duplicate = dict(added, id="activity:edit", action="Edited")
+        repeated = self.post([dict(buy, audit_event_count=2), added, duplicate])
+        self.assertIn("positions", repeated["warnings"]["entry:x"][0])
+        self.assertFalse(self.save([added])["warnings"])
+        self.restore()
+        self.assertIn("entry:x", self.get("?ref=activity:add")["related"])
+        self.assertIn("activity:add", self.get("?ref=entry:x")["related"])
+        self.assertTrue(self.post(rows + [added], "compare")["agrees"])
+
     def test_payment_history_compares_positions_against_independent_count(self):
         rows = self.collection_history()
         receipt = next(row for row in rows if row["id"] == "payment:p")
@@ -1001,7 +1030,7 @@ class HistoryTests(HistoryCase):
             self.assertFalse(self.post([dict(receipt, audit_event_count=count)])["warnings"])
         self.assertIn("payment:p", self.post([dict(receipt, audit_event_count=0)])["warnings"])
         for patch in (dict(audit_payment="invoice:A"), dict(audit_payment="payment:missing"),
-                      dict(links=["payment:other"]), dict(status="unavailable")):
+                      dict(links=["payment:other"]), dict(status="unavailable"), dict(audit_entry="entry:collect")):
             self.assertFalse(self.post([dict(events[-1], **patch)])["ready"])
         self.assertFalse(self.save(events[2:])["warnings"])
         complete = rows + events[2:]
