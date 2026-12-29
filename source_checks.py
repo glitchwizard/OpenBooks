@@ -411,7 +411,7 @@ def references(row, warning, *, incoming=True):
     elif entity == "activity" and row.get("status") == "unavailable" and "action" not in row:
         validate_date(row.get("start"))
         require(row["start"] <= row["date"], "Check missing activity dates.")
-        require(not any(k in row for k in ("actor", "time", "changes")),
+        require(not any(k in row for k in ("actor", "time", "changes", "sent_invoice")),
                 "An unavailable period is separate from an event.")
         if "reason" in row:
             required_text(row, "reason", 500)
@@ -428,16 +428,31 @@ def references(row, warning, *, incoming=True):
             require(stamp.date().isoformat() == row["date"], "Check event date.")
         else:
             warning("Event time unknown.")
-        if not row.get("links"):
+        if "sent_invoice" in row:
+            sent = link(row["sent_invoice"], "invoice")
+            require(row.get("status") != "unavailable" and all(k == sent or kind(k) != "invoice" for k in refs),
+                    "Identify one invoice for a recorded send.")
+        if not refs:
             warning("Event references unknown.")
     return sorted(refs)
+
+
+def check_activity_count(activity, field, actual, label, linked_label, warnings):
+    expected = activity.get(field) if isinstance(activity, dict) else None
+    if expected is None:
+        return
+    if type(expected) is not int or expected < 0:
+        warnings.append(f"Check the recorded {label} count. Use a nonnegative whole number.")
+    elif expected != actual:
+        warnings.append(f"{label.capitalize()} events recorded: {expected}. Linked {linked_label}: {actual}. "
+                        "Check the original invoice activity.")
 
 
 def check_links(records, refs, chart, problems, warnings):
     used, mapped, effective, cleared, settled = {}, {}, {}, {}, {}
     positions, charges = {}, {}
     paid, deposited, payments = Counter(), Counter(), Counter()
-    invoice_payments = Counter()
+    invoice_payments, invoice_sends = Counter(), Counter()
     for key, row in records.items():
         if key in problems:
             continue
@@ -519,6 +534,8 @@ def check_links(records, refs, chart, problems, warnings):
                                     f'({delta:+d} cents difference). Review both originals.')
                             warnings[key].append(note)
                             warnings[item["time"]].append(note)
+            elif entity == "activity" and "sent_invoice" in row:
+                invoice_sends[row["sent_invoice"]] += 1
             elif entity == "payment":
                 for p in row["allocations"]:
                     invoice = records[p["invoice"]]
@@ -565,13 +582,8 @@ def check_links(records, refs, chart, problems, warnings):
             problems[key] = "Unlinked · missing billed invoice line."
         if kind(key) == "invoice":
             activity = row.get("invoice_activity")
-            expected = activity.get("payment_events") if isinstance(activity, dict) else None
-            if expected is not None:
-                if type(expected) is not int or expected < 0:
-                    warnings[key].append("Check the recorded payment count. Use a nonnegative whole number.")
-                elif expected != invoice_payments[key]:
-                    warnings[key].append(f"Payment events recorded: {expected}. Linked payments: {invoice_payments[key]}. "
-                                         "Check the original invoice activity.")
+            check_activity_count(activity, "payment_events", invoice_payments[key], "payment", "payments", warnings[key])
+            check_activity_count(activity, "sent_count", invoice_sends[key], "send", "sends", warnings[key])
             if paid[key] > row["cents"]:
                 problems[key] = "Payment exceeds invoice."
             if row["status"] != "void" and (row["status"] in ("paid", "deposited")) != (paid[key] == row["cents"]):

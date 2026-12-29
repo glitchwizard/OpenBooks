@@ -74,6 +74,16 @@ For example, add accounts `account:ar` (asset), `account:bank` (bank) and `accou
 
 At January 31 the customer owes $40. This sale adds zero cash assets and income. In February it adds $40 to both. A collection already credited to income counts once. An unlinked `Invoice` or `Payment` with a receivable posting stays available in History but is excluded from cash activity. Other journal kinds keep their original treatment. Check nonstandard labels, missing links, taxes, discounts, fees and other unsupported splits against the original report before relying on the totals.
 
+### Check how often an invoice was sent
+
+If the original invoice summary shows two sends, add `"invoice_activity": {"sent_count": 2}` to the invoice. For each confirmed send, keep one distinct activity record with the original action and a `sent_invoice` reference. For example, this event records a historical email.
+
+```json
+{"id":"activity:send7","date":"2024-05-01","action":"Emailed","time":"2024-05-01T10:01:00Z","sent_invoice":"invoice:sale"}
+```
+
+History warns when the supplied count differs from the linked sends. Leave an unknown count absent or null. Two separate sends can share a timestamp. An edit can repeat the previous send time. Use ordinary `links` for related activity without evidence of a new send. A matching count cannot establish receipt, identify a reminder or prove the service is still used. Importing history never sends email.
+
 ### Check how many payments an invoice received
 
 If an independent activity list shows two payments on one invoice, add `"invoice_activity": {"payment_events": 2}` to that invoice. Preview and saved History flag a mismatch even if a single linked payment covers the full balance. One payment applied to two invoices counts once on each. Include zero only when the source confirms no payments. Leave an unknown count absent or null.
