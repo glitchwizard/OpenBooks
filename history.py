@@ -14,7 +14,7 @@ import statements
 from expenses import validate_date
 from fields import required_text
 from source_checks import (DELETED_POSTING, DOCUMENTS, TYPES, check_links, check_reconciliation_detail,
-                           kind, marked_deleted, references, require, reviewed_position_changes, timesheet_key)
+                           kind, marked_deleted, received_layout, references, require, reviewed_position_changes, timesheet_key)
 
 LIMIT = 16 * 1024 * 1024
 
@@ -62,6 +62,16 @@ def validate(records, db, problems, incoming=()):
             refs[key] = references(row, warnings[key].append, incoming=key in incoming)
         except ValueError as exc:
             problems[key] = str(exc)
+    parents, _, layout_errors = received_layout(records)
+    for child, parent in parents.items():
+        if child in refs and parent not in refs[child]:
+            refs[child].append(parent)
+    for key, message in layout_errors.items():
+        parent = records[key].get("received_parent")
+        if key in incoming or (isinstance(parent, str) and parent in incoming):
+            problems.setdefault(key, message)
+        else:
+            warnings[key].append(message)
     check_links(records, refs, chart.records(db), problems, warnings)
     if not problems:
         try:
@@ -458,6 +468,59 @@ def clearing_status(entry, account, label):
     return "mixed" if len(states) > 1 else next(iter(states), "other")
 
 
+def received_document(records, key):
+    record = records[key]
+    entry = records.get(record["entry"], {}) if isinstance(record.get("entry"), str) else {}
+    source = entry.get("transaction_list")
+    source = source if isinstance(source, dict) else {}
+    invoice = key.startswith("invoice:")
+    number = record["reference"] if invoice else source.get("Num")
+    memo = source.get("Memo")
+    return dict(id=key, date=record["date"], kind="Invoice" if invoice else "Payment",
+                number=number if isinstance(number, str) else None,
+                memo=memo if isinstance(memo, str) else None, cents=record["cents"])
+
+
+def received_payments(records, start, end):
+    """Select by receipt date alone. Each linked invoice appears in full once."""
+    documents = defaultdict(dict)
+    children = defaultdict(set)
+    parents, positions, _ = received_layout(records)
+    for key, payment in records.items():
+        if not key.startswith("payment:") or not start <= payment["date"] <= end:
+            continue
+        customer = payment["customer"]
+        group = documents[customer]
+        group[key] = payment["date"]
+        for part in payment["allocations"]:
+            ref = part["invoice"]
+            group[ref] = min(group.get(ref, payment["date"]), payment["date"])
+        if customer in parents:
+            children[parents[customer]].add(customer)
+
+    def by_name(key):
+        return records[key]["name"].casefold(), key
+
+    def section(customer, prefix=""):
+        docs = documents[customer]
+
+        def position(key):
+            if key in positions:
+                return (0, positions[key], key)
+            return (1, docs[key], key)
+
+        name = records[customer]["name"]
+        return dict(customer=customer, name=name.removeprefix(prefix) or name,
+                    items=[received_document(records, k) for k in sorted(docs, key=position)])
+
+    groups = []
+    for parent in sorted((documents.keys() - parents.keys()) | children.keys(), key=by_name):
+        group = section(parent)
+        group["children"] = [section(child, group["name"] + ":") for child in sorted(children[parent], key=by_name)]
+        groups.append(group)
+    return groups
+
+
 def deposit_lines(entry, records, labels):
     """Only project the two supported bank-first layouts from original journal lines."""
     postings, source = entry["postings"], entry.get("source_lines")
@@ -667,5 +730,6 @@ def listing(db, query):
     comparison = spending_comparison(db, records, report, start, end) if report else None
     return dict(source=identity(db), types=TYPES, names=names, counts=dict(counts), total=len(found), warnings=warnings,
                 timesheets=sheets, deposit_detail=deposit_detail(records, labels, start, end) if report else None,
+                received_payments=received_payments(records, start, end) if report else None,
                 bill_count=sum(kind(k) == "bill" for k in records),
                 items=found[offset:offset + 100], report=report, spending_comparison=comparison)

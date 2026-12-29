@@ -108,6 +108,16 @@ For example, add accounts `account:ar` (asset), `account:bank` (bank) and `accou
 
 At January 31 the customer owes $40. This sale adds zero cash assets and income. In February it adds $40 to both. A collection already credited to income counts once. An unlinked `Invoice` or `Payment` with a receivable posting stays available in History but is excluded from cash activity. Other journal kinds keep their original treatment. Check nonstandard labels, missing links, taxes, discounts, fees and other unsupported splits against the original report before relying on the totals.
 
+### Find the invoices behind payments received
+
+In **History → Cash reports → Invoices and received payments**, choose dates by when the money came in. The report includes each saved payment in the period and each invoice it links to, even if the invoice was issued outside the period. An invoice can appear before its issue date in this view when a customer paid in advance. This does not change the balance on that date.
+
+For example, a $60 payment on February 2 pays a $40 invoice and $20 of a $50 invoice. Another $30 on February 5 pays the rest. February 2 shows the $60 payment and both invoices at their full amounts. February 5 shows $30 and the $50 invoice. A range covering both days lists the $50 invoice once. Use **Payment allocations** for each portion applied. Adding the document amounts would count money twice.
+
+The invoice number comes from `reference`. A linked journal entry's `transaction_list` can supply the payment number (`Num`) and either document's `Memo`. An empty string preserves a blank. Missing fields appear as unknown.
+
+To retain the original order within each customer, add `received_order` to each invoice and payment using its unique positive position in the complete report. Unnumbered documents follow in order of first selected receipt date and then record reference. For an observed subgroup, add e.g. `"received_parent": "customer:pine"` to its customer record. Only one level is supported. A matching name alone never creates a link. The parent counts each subgroup heading as one row and the subgroup counts its documents separately.
+
 ### Check how often an invoice was sent
 
 If the original invoice summary shows two sends, add `"invoice_activity": {"sent_count": 2}` to the invoice. For each confirmed send, keep one distinct activity record with the original action and a `sent_invoice` reference. For example, this event records a historical email.

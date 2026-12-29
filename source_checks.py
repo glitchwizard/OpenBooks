@@ -836,6 +836,33 @@ def receipt_amount_matches(purchase, records, cents):
             and all(value < 0 for value in expenses) and sum(expenses) == -cents)
 
 
+def received_layout(records):
+    """Older copies can have arbitrary extra fields. Use only unambiguous report hints."""
+    parents, positions, errors = {}, {}, {}
+    places = defaultdict(list)
+    for key, row in records.items():
+        if key.startswith("customer:") and "received_parent" in row:
+            parent = row["received_parent"]
+            if (isinstance(parent, str) and parent.startswith("customer:") and parent in records
+                    and "received_parent" not in records[parent]):
+                parents[key] = parent
+            else:
+                errors[key] = "Use a top-level customer as the received payments report parent."
+        if key.startswith(("invoice:", "payment:")) and "received_order" in row:
+            position = row["received_order"]
+            if type(position) is int and position > 0:
+                places[position].append(key)
+            else:
+                errors[key] = "Use a positive whole number for the received payments report position."
+    for number, keys in places.items():
+        if len(keys) == 1:
+            positions[keys[0]] = number
+        else:
+            for key in keys:
+                errors[key] = "Repeated received payments report position."
+    return parents, positions, errors
+
+
 def check_links(records, refs, chart, problems, warnings):
     used, mapped, effective, cleared, settled = {}, {}, {}, {}, {}
     positions, charges = {}, {}
