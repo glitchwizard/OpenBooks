@@ -161,6 +161,7 @@ function choice(kind, id, title, hint, repayment = false) {
       ...destinations.map(code => new Option(accounts.labels[code], code)));
     $("#create-fields").hidden = $("#payee").disabled = kind !== "create" && kind !== "refund";
     $("#category-field").hidden = $("#category").disabled = kind !== "create";
+    $("#expense-fields").hidden = $("#expense-description").disabled = kind !== "create";
     $("#apply").textContent = { match: "Match expense", transfer: "Link transfer", create: "Create expense",
       payment: "Match deposit", carry: "Clear item", owner: "Confirm equity", income: "Record income", refund: "Record refund" }[kind];
     $("#apply").disabled = false;
@@ -190,6 +191,7 @@ async function showReview(row, near = false) {
   $("#choices").replaceChildren();
   $("#warning").hidden = $("#create-fields").hidden = $("#apply").disabled = true;
   $("#payee").disabled = $("#category").disabled = true;
+  $("#expense-fields").hidden = $("#expense-description").disabled = true;
   $("#payee").value = "";
   $("#apply").textContent = "Confirm";
   $("#reason").textContent = "Checking for matches…";
@@ -323,6 +325,7 @@ $("#review-form").onsubmit = event => {
   if (body.kind === "create" || body.kind === "refund") body.payee = $("#payee").value;
   if (body.kind === "create") {
     body.category = $("#category").value;
+    body.expense_description = $("#expense-description").value;
     if (active.suggested_rule_id && body.category === active.suggested) {
       body.category_rule_id = active.suggested_rule_id;
     }

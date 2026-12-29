@@ -365,6 +365,46 @@ class BankReviewTests(LocalServer):
         purchase, = self.api("GET")["expenses"]
         self.assertEqual(purchase["description"], "Paper for proofs")
 
+    def test_bank_creation_keeps_expense_line_separate_after_link_and_restore(self):
+        csv = "date,description,amount,id,bank_text\n2024-02-29,,-15.50,order,Counter sale"
+        self.upload(csv)
+        self.decide(1, "create", payee="", category="Office supplies", expense_description="Paper order")
+        receipt = dict(vendor="Shop", amount="15.50", paid_on="2024-02-29")
+        self.api("POST", receipt, path="/api/receipts/add")
+        self.api("POST", dict(id=1, kind="match", expense_id=1), path="/api/receipts/link")
+        self.restore_bank_copy()
+        self.assertEqual(self.upload(csv), {"added": 0, "skipped": 1})
+        linked, = self.api("GET", path="/api/receipts")["receipts"]
+        self.assertEqual(linked["description"], "")
+        self.assertEqual(linked["items"], [dict(description="Paper order", cents=1550)])
+        self.assertEqual(linked["bank_entry"], dict(id=1, kind="create", posted_on="2024-02-29",
+                                                    memo="", bank_text="Counter sale", cents=-1550))
+        self.assertEqual(self.api("GET")["totals"], {"2024-02": 1550})
+        self.undo(1, status=400)
+        self.api("POST", dict(id=1, revision=2, expense_id=1), path="/api/receipts/unlink")
+        self.undo(1)
+        self.assertFalse(self.api("GET")["expenses"])
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM expense_items").fetchone())
+        row, = self.lines()
+        self.assertEqual((row["memo"], row["bank_text"], row["kind"]), ("", "Counter sale", None))
+
+    def test_optional_bank_creation_line_uses_item_validation_and_the_full_debit(self):
+        self.upload("date,description,amount\n2024-02-29,Store,-12\n2024-02-29,Shop,-8")
+        ids = {line["memo"]: line["id"] for line in self.lines()}
+        for invalid in (None, 0, "   ", "a\x00b", "x" * 2001):
+            self.decide(ids["Store"], "create", payee="Shop", category="Other", expense_description=invalid, status=400)
+        self.assertFalse(self.api("GET")["expenses"])
+        self.assertTrue(all(row["kind"] is None for row in self.lines()))
+        description = "Paper\n" + "x" * 1994
+        self.decide(ids["Store"], "create", payee="Shop", category="Other", expense_description=description)
+        self.decide(ids["Shop"], "create", payee="", category="Other", expense_description="")
+        report = self.api("GET", path="/api/reports?start=2024-02-01&end=2024-02-29")
+        self.assertEqual(report["total"], 2000)
+        by_memo = {e["description"]: e for e in report["expenses"]}
+        self.assertEqual(by_memo["Store"]["items"], [dict(description=description, cents=1200)])
+        self.assertNotIn("items", by_memo["Shop"])
+
     def test_blank_debit_requires_both_stable_id_and_original_text(self):
         self.upload("date,description,amount,bank_text\n2024-02-29,,-20,Raw text", status=400)
         header = "date,description,amount,id,bank_text\n"

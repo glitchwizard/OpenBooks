@@ -308,10 +308,14 @@ def decide(db, fields):
         matches = candidates(db, line["id"], near)["match"]
         check_reviewed_matches(fields, (item["id"] for item in matches))
         dollars, cents = divmod(-line["cents"], 100)
-        expense_id = record(db, {
+        purchase = {
             "paid_on": line["posted_on"], "amount": f"{dollars}.{cents:02d}",
             "payee": fields.get("payee"), "category": fields.get("category"), "description": line["memo"],
-        })
+        }
+        description = fields.get("expense_description", "")
+        if description != "":
+            purchase["items"] = [{"description": description, "amount": purchase["amount"]}]
+        expense_id = record(db, purchase)
     else:
         raise ValueError("Choose an available review action.")
     refund_payee = validated_payee(fields.get("payee", "")) if kind == "refund" else ""
