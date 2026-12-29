@@ -87,6 +87,35 @@ def check_report_line(item):
         require(isinstance(label, str) and "\x00" not in label, "Check the reconciliation line text.")
 
 
+def check_changed_lines(report, warning):
+    """Compare visible rows within this session without assigning transaction identities."""
+    def key(row, signed, original):
+        return (row["date"], row["type"], row.get("reference"), row.get("payee"), signed, abs(original))
+
+    changes = defaultdict(list)
+    for position, row in enumerate(report.get("change_lines", []), 1):
+        if row["change"].strip().casefold() in ("deleted", "moved"):
+            # Removing a cleared amount reverses its direction, even when it was moved intact.
+            changes[key(row, -row["amount_change"], row["original"])].append(position)
+    if not changes:
+        return
+    cleared = Counter(key(row, row["cents"], row["cents"]) for row in report["lines"]
+                      if row["group"] in ("cleared_in", "cleared_out"))
+    for fields, positions in changes.items():
+        available = cleared[fields]
+        if available == len(positions) == 1:
+            continue
+        numbers = ", ".join(map(str, positions))
+        subject = "Change row " if len(positions) == 1 else "Change rows "
+        if not available:
+            warning(f"{subject}{numbers} · no cleared line matches the original details in this report.")
+        elif available < len(positions):
+            noun = "line" if available == 1 else "lines"
+            warning(f"{subject}{numbers} · only {available} cleared {noun} with matching details in this report.")
+        else:
+            warning(f"{subject}{numbers} · multiple cleared lines match. Check the original transaction references.")
+
+
 def check_reconciliation_detail(row):
     """Compare a report snapshot without assigning source rows to bank entries."""
     report = row["detail"]
@@ -552,6 +581,7 @@ def references(row, warning, *, incoming=True):
                 warning("Unverified report detail. " + str(exc))
             else:
                 warning("Report arithmetic checked. Original bank references and statement files remain unverified.")
+                check_changed_lines(row["detail"], warning)
         else:
             warning("Summary only. Statement detail and file coverage remain unverified.")
     elif entity == "statement":

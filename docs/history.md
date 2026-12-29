@@ -372,16 +372,20 @@ Keep the signs from a report that shows the amount owed. A $23 charge adds `2300
 
 When the source shows a separate change report, keep its rows under `detail.change_lines` and the signed session total in `changes` on the reconciliation. Preserve the displayed transaction dates, action text and signed amounts in cents. Leave an absent change report out. An empty list means a known empty report with a zero total.
 
-For example, a reconciliation with `"changes": 500` might include this field inside its detail object.
+For example, a reconciliation with `"changes": -500` might include this field inside its detail object.
 
 ```json
 {"change_lines": [
   {"date":"2024-03-27","type":"Deposit","reference":"","payee":"",
-   "original":500,"current":0,"change":"Deleted","amount_change":500}
+   "original":500,"current":0,"change":"Deleted","amount_change":-500}
 ]}
 ```
 
 Open **Change report** in the record to compare the original and current amounts. Preview checks that the signed **Amount change** column adds up to the session total. These historical rows never update a transaction or change the register balances.
+
+For **Moved** and **Deleted** rows, History also checks the cleared lines in that same report. The date, type, reference and payee must match as recorded. The original amount must match in size and the signed change must reverse the cleared amount. Blank and omitted labels stay distinct. Outstanding items and entries from other sessions cannot fill a gap.
+
+For example, suppose $25 cleared for Elm and $25 for Oak. Two $25 deletions for Elm still total $50. History flags the two change rows because only one cleared line matches. If both original lines say Elm, History flags the multiple possible matches. Review the numbered rows against the original transaction references. The report remains available in either case. Even one matching row cannot establish the transaction’s identity.
 
 ## Check a reviewed receipt against a bank match
 
