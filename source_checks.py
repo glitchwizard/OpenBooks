@@ -258,8 +258,11 @@ def references(row, warning, *, incoming=True):
         elif entity == "receipt":
             if status("pending", "reviewed") == "reviewed":
                 link(row.get("entry"), "entry")
+                if "matched_bank" in row:
+                    link(row["matched_bank"], "bank")
             else:
                 require("entry" not in row, "Pending receipt cannot have a confirmed purchase.")
+                require("matched_bank" not in row, "Pending receipt cannot have a confirmed bank match.")
             if row.get("party"):
                 link(row["party"], "vendor")
             if "cents" in row:
@@ -511,6 +514,10 @@ def check_links(records, refs, chart, problems, warnings):
                     require(total == row["cents"], "Bank amount differs from the linked account posting.")
             elif entity == "receipt" and row.get("entry"):
                 purchase = records[row["entry"]]
+                if "matched_bank" in row:
+                    bank = records[row["matched_bank"]]
+                    require(bank.get("entry") == row["entry"],
+                            "The receipt and bank match must link to the same purchase.")
                 if row.get("party") and purchase.get("party") != row["party"]:
                     raise ValueError("Check the vendor on the linked purchase.")
                 total = sum(p["cents"] for p in purchase["postings"]

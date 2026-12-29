@@ -266,6 +266,12 @@ For example, a reconciliation with `"changes": 500` might include this field ins
 
 Open **Change report** in the record to compare the original and current amounts. Preview checks that the signed **Amount change** column adds up to the session total. These historical rows never update a transaction or change the register balances.
 
+## Check a reviewed receipt against a bank match
+
+When the original receipt and bank record both identify the same purchase, include `"matched_bank": "bank:42"` on the reviewed receipt alongside its `entry`. The bank row must be matched or posted to that entry. Open **Linked records** from either side to follow the reference.
+
+The receipt, purchase and posting dates can differ. Two purchases can have identical amounts on the same day. Leave `matched_bank` absent when the original bank reference is uncertain. A matching purchase reference alone cannot prove file identity or settlement.
+
 ## Correct a pending receipt
 
 A pending receipt can include the original text labels `payment_account` and `category`. When you copy the receipt from History, review shows these suggestions from the version you copied. They stay separate from local account codes.
