@@ -475,6 +475,33 @@ class HistoryTests(HistoryCase):
             for table in ("statements", "cleared", "journal", "bank_lines"):
                 self.assertIsNone(db.execute("SELECT 1 FROM " + table).fetchone())
 
+    def test_repeated_reconciliations_sort_by_end_then_work_day_then_original_position(self):
+        base = dict(account="account:bank", date=DAY, reconciled_on="2024-02-06", closing=5000)
+        earlier = dict(base, id="reconciliation:z", reconciled_on="2024-02-01", source_order=1)
+        later_end = dict(base, id="reconciliation:next", date="2024-02-02", reconciled_on="2024-02-03")
+        unknown = dict(base, id="reconciliation:unknown")
+        same_day = [dict(base, id=f"reconciliation:{i}", source_order=i, changes=i)
+                    for i in range(102, 0, -1)]
+        records = [account("bank", "bank"), unknown, earlier, later_end, *same_day]
+        self.save(records)
+        self.assertEqual(self.save(records[::-1])["counts"], {"unchanged": len(records)})
+        self.restore()
+        query = "?type=reconciliation&account=account:bank"
+        rows = self.get(query)["items"] + self.get(query + "&offset=100")["items"]
+        expected = [later_end, *reversed(same_day), unknown, earlier]
+        self.assertEqual([r["id"] for r in rows], [r["id"] for r in expected])
+        self.assertEqual([r["source_order"] for r in rows[1:103]], list(range(1, 103)))
+        self.assertEqual(self.get(query + "&end=" + DAY)["items"][0]["id"], "reconciliation:1")
+        self.assertEqual(self.get("?ref=reconciliation:100")["versions"][0]["record"], same_day[2])
+
+    def test_reconciliation_positions_must_be_positive_whole_numbers(self):
+        self.save([account("bank", "bank")])
+        record = dict(id="reconciliation:r", account="account:bank", date=DAY,
+                      reconciled_on=DAY, closing=5000)
+        for position in (None, 0, -1, True, 1.5, "1"):
+            with self.subTest(position=position):
+                self.assertFalse(self.post([dict(record, source_order=position)])["ready"])
+
     def test_summary_cannot_claim_statement_detail_or_use_an_expense_account(self):
         record = dict(id="reconciliation:r", date=DAY, reconciled_on=DAY, closing=500, account="account:bank")
         accounts = [account("bank", "bank"), account("cost", "expense")]

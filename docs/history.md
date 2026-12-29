@@ -304,6 +304,10 @@ To bill work that has never been invoiced, inspect an unbilled time record and s
 
 Choose **History → Find records** and select **reconciliation**. Filter by account and statement ending date. Open each reference to compare versions. A reconciliation can happen after the ending date. Use a separate stable source ID for each session, even when both dates repeat. A change to the same session keeps its existing ID.
 
+History shows the latest statement ending date first. For the same ending date, it shows the most recent reconciliation first. For example, if you reconciled the April 30 statement on May 1 and again on May 6, the May 6 report appears first.
+
+When both dates match, use `source_order` to preserve the original list order. Count from 1 across all pages of the account history. Omit the field if the position is unknown. Known positions come first, in ascending order. Ties and missing positions use descending record ID order. The position never replaces the session ID.
+
 ```json
 {"id":"reconciliation:session42","account":"account:bank","date":"2024-03-31","reconciled_on":"2024-04-05","closing":5000,"changes":-100,"attachments_listed":true}
 ```
