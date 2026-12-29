@@ -531,13 +531,18 @@ def invoice_lists(records, start, end):
         if balance:
             groups[customer].append(item)
 
-    def total(rows):
-        return sum(row["balance"] for row in rows)
-
-    opened = [dict(customer=k, items=groups[k], balance=total(groups[k]))
-              for k in sorted(groups, key=lambda k: (records[k]["name"].casefold(), k))]
-    return dict(items=items, amount=sum(row["cents"] for row in items), balance=total(items),
-                open_groups=opened, open_balance=total(opened), review=review)
+    opened = []
+    for customer in sorted(groups, key=lambda k: (records[k]["name"].casefold(), k)):
+        original = running = 0
+        lines = []
+        for item in groups[customer]:
+            original += item["cents"]
+            running += item["balance"]
+            lines.append(dict(item, running=running))
+        opened.append(dict(customer=customer, items=lines, original=original, balance=running))
+    return dict(items=items, amount=sum(row["cents"] for row in items), balance=sum(row["balance"] for row in items),
+                open_groups=opened, open_original=sum(group["original"] for group in opened),
+                open_balance=sum(group["balance"] for group in opened), review=review)
 
 
 def received_payments(records, start, end):

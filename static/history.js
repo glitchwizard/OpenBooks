@@ -577,11 +577,16 @@
       items.map(item => row(caption(item.number + " · " + data.names[item.customer], item.date + " · " + due(item)),
         small(item.memo == null ? "Memo unknown" : item.memo || "No memo"), view(item.id),
         strong(money(item.cents)), amount(item))));
+    const original = cents => small("Original " + money(cents));
     const opened = detail("Open invoices · issued through " + end,
-      note(), issues(review), row(strong("Total open " + money(report.open_balance))),
-      groups.map(group => panel(row(strong(data.names[group.customer]), view(group.customer), amount(group)),
+      note(), issues(review),
+      row(caption("Open invoices only", "Running balances restart per customer. Check credits in Customer aging."),
+        original(report.open_original), strong("Total open " + money(report.open_balance))),
+      groups.map(group => panel(row(strong(data.names[group.customer]), view(group.customer),
+        original(group.original), amount(group)),
         group.items.map(item => row(caption(item.number, item.date + " · " + due(item)),
-          small(item.terms == null ? "Terms unknown" : item.terms || "No terms"), view(item.id), amount(item))))));
+          small(item.terms == null ? "Terms unknown" : item.terms || "No terms"), view(item.id),
+          original(item.cents), amount(item), strong("Running " + money(item.running)))))));
     opened.className = "open-invoices";
     return [list, opened];
   }

@@ -2076,6 +2076,37 @@ class HistoryTests(HistoryCase):
         self.assertEqual(restored["invoice_lists"], result)
         self.assertEqual(restored["report"], snapshot["report"])
 
+    def test_open_invoice_running_balances_restart_by_customer_and_keep_original_totals(self):
+        rows = [dict(id="customer:a", name="Oak"), dict(id="customer:b", name="Oak"),
+                invoice("A", "a", 5000, status="partial"),
+                payment("part", "a", "A", 2000, day="2024-02-03"),
+                invoice("B", "a", 1400, date="2024-02-01"),
+                invoice("C", "b", 1600, date="2024-02-01"),
+                invoice("D", "a", 1000, status="paid"), payment("settle", "a", "D", 1000),
+                invoice("review", "b", 900, status="paid"),
+                invoice("future", "a", 400, date="2024-02-02")]
+        self.save(rows)
+        query = "?start=2024-02-01&end=2024-02-01"
+        original = self.get(query)
+        result = original["invoice_lists"]
+        self.assertEqual((result["amount"], result["balance"]), (3000, 3000))
+        self.assertTrue(all("running" not in item for item in result["items"]))
+        self.assertEqual((result["open_original"], result["open_balance"]), (8000, 6000))
+        self.assertEqual([item["id"] for item in result["review"]], ["invoice:review"])
+        first, second = result["open_groups"]
+        self.assertEqual((first["customer"], first["original"], first["balance"]), ("customer:a", 6400, 4400))
+        self.assertEqual([(i["id"], i["cents"], i["balance"], i["running"]) for i in first["items"]],
+                         [("invoice:A", 5000, 3000, 3000), ("invoice:B", 1400, 1400, 4400)])
+        self.assertEqual((second["customer"], second["original"], second["balance"]), ("customer:b", 1600, 1600))
+        self.assertEqual(second["items"][0]["running"], 1600)
+        self.assertEqual(original["report"]["balances"]["customer:a"], 6400)
+        self.assertEqual(self.get("?end=2024-01-30")["invoice_lists"]["open_original"], 0)
+        self.restore()
+        self.assertEqual(self.save(rows[::-1])["counts"], {"unchanged": len(rows)})
+        restored = self.get(query + "&q=unrelated&offset=100")
+        self.assertEqual(restored["invoice_lists"], result)
+        self.assertEqual(restored["report"], original["report"])
+
     def test_invoice_list_preserves_the_original_memo_and_checks_open_amounts_independently(self):
         rows = [dict(id="customer:a", name="Elm"), account("Due", "asset"), account("Sales", "income")]
         for ref, balance in [("A", "1,200.00"), ("B", "1200.01"), ("C", "1199.99"), ("D", None)]:
