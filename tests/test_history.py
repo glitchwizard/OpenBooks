@@ -898,7 +898,7 @@ class HistoryTests(HistoryCase):
         blank = dict(again, rows=[])
         moved = dict(stable, visits=[first, blank, again, dict(again, rows=[a, b])])
         result = self.save([moved], changed=True)
-        self.assertIn("Positions with different dates, amounts, descriptions, actions, preview references or checked purchases · 2",
+        self.assertIn("Positions with different dates, amounts, descriptions, actions, previews, purchases or purchase documents · 2",
                       result["warnings"][stable["id"]])
         self.restore()
         latest, prior = self.get("?ref=reviewed_receipts:example")["versions"]
@@ -908,6 +908,73 @@ class HistoryTests(HistoryCase):
         self.assertEqual(prior["record"], stable)
         self.assertFalse(self.post([moved], "compare")["agrees"])
         self.assertEqual(self.get("?type=receipt")["total"], 0)
+
+    def reviewed_purchase(self):
+        self.save([account("cash", "bank"), account("tools", "expense"),
+                   entry("elm", "tools", "cash", 2500, kind="Expense")])
+        tx = dict(entry="entry:elm", date=DAY, cents=2500, document_refs=["oak", "birch", "oak"])
+        row = dict(date=DAY, cents=2500, link_label="Expense", preview_ref="birch", transaction=tx)
+        visit = dict(first=1, last=1, total=1, rows=[row])
+        return dict(id="reviewed_receipts:lunch", date=DAY, visits=[visit])
+
+    def test_reviewed_documents_survive_restore_without_creating_receipts(self):
+        record = self.reviewed_purchase()
+        before = self.get()["report"]
+        saved = self.save([record])
+        self.assertEqual(len(saved["warnings"][record["id"]]), 1)
+        self.restore()
+        self.assertEqual(self.save([record])["counts"], {"unchanged": 1})
+        detail = self.get("?ref=" + record["id"])
+        self.assertEqual(detail["versions"][0]["record"], record)
+        self.assertEqual(detail["related"], ["entry:elm"])
+        self.assertEqual(self.get()["report"], before)
+        self.assertEqual(self.get("?type=receipt")["total"], 0)
+        for refs in (["oak", "oak", "birch"], ["oak", "birch"], ["oak", "birch", "pine"]):
+            other = deepcopy(record)
+            other["visits"][0]["rows"][0]["transaction"]["document_refs"] = refs
+            check = self.post([account("cash", "bank"), account("tools", "expense"),
+                               entry("elm", "tools", "cash", 2500, kind="Expense"), other], "compare")
+            self.assertEqual(check["counts"], {"unchanged": 3, "changed": 1})
+            self.assertEqual(check["differences"], [])
+
+    def test_reviewed_documents_warn_only_for_checked_disagreements(self):
+        record = self.reviewed_purchase()
+        row = record["visits"][0]["rows"][0]
+        tx = row["transaction"]
+        for refs in ([], ["oak", "oak"]):
+            tx["document_refs"] = refs
+            warnings = self.post([record])["warnings"][record["id"]]
+            self.assertIn("Visit 1, row 1. The preview reference differs from the observed documents.", warnings)
+        del tx["document_refs"]
+        self.assertEqual(len(self.post([record])["warnings"][record["id"]]), 1)
+        del row["preview_ref"]
+        tx["document_refs"] = []
+        self.assertEqual(len(self.post([record])["warnings"][record["id"]]), 1)
+
+    def test_reviewed_documents_compare_known_lists_at_the_same_position(self):
+        record = self.reviewed_purchase()
+        visit, = record["visits"]
+        unchecked = deepcopy(visit)
+        del unchecked["rows"][0]["transaction"]["document_refs"]
+        record["visits"] += [unchecked, deepcopy(visit)]
+        self.save([record])
+        changed = deepcopy(record)
+        changed["visits"][-1]["rows"][0]["transaction"]["document_refs"] = ["birch", "oak", "oak"]
+        self.save([changed], changed=True)
+        self.restore()
+        current, prior = self.get("?ref=" + record["id"])["versions"]
+        self.assertEqual(current["position_changes"], [dict(position=1, visits=[1, 2, 3])])
+        self.assertEqual(prior["position_changes"], [])
+
+    def test_reviewed_documents_require_a_checked_transaction_and_bare_references(self):
+        record = self.reviewed_purchase()
+        row = record["visits"][0]["rows"][0]
+        for bad in (None, "oak", {}, ["https://example.com/oak"], ["../file"], [False], [[]]):
+            row["transaction"]["document_refs"] = bad
+            self.assertFalse(self.post([record])["ready"])
+        del row["transaction"]
+        row["document_refs"] = ["oak"]
+        self.assertFalse(self.post([record])["ready"])
 
     def test_reviewed_previews_reveal_same_amount_swaps_after_restore(self):
         row = dict(date=DAY, cents=2500, description="Lunch", action_label="Undo match", link_label="Expense")
@@ -996,7 +1063,7 @@ class HistoryTests(HistoryCase):
         last = dict(first=1, last=3, total=3, rows=[ink, ink, paper])
         capture = dict(id=key, date=DAY, visits=[first, again, last])
         result = self.save([capture])
-        self.assertIn("Positions with different dates, amounts, descriptions, actions, preview references or checked purchases · 1",
+        self.assertIn("Positions with different dates, amounts, descriptions, actions, previews, purchases or purchase documents · 1",
                       result["warnings"][key])
         self.restore()
         detail = self.get("?ref=" + key)

@@ -285,6 +285,10 @@ When the Reviewed list changes as you turn the page, keep each visit under one d
 
 Use the receipt date and positive amount in cents. Keep any displayed `description`, `amount_text` (including separate tax text) and `link_label`. Only include a [transaction observation](#attachment-lists) after checking that row’s destination. Its date and amount can differ from the receipt.
 
+When you follow a receipt to its purchase, you can include `document_refs` inside that row's `transaction`. Keep the document references in the order shown, including repeats. Omit the list if you did not check it. Use `[]` when you looked and saw no documents. Two different observed lists at the same position appear under **Changed positions**.
+
+For example, a receipt preview may show `slip-B` while the purchase lists `["slip-A", "slip-B"]`. History keeps both documents. If the checked list contains only `slip-A`, History warns about the mismatch and preserves both readings. Use consistent references for the preview and the purchase.
+
 If you checked the document in a row's preview, keep its short reference in `preview_ref`. For example, two $25 receipts can show identical text. When `slip-A` and `slip-B` trade places, **Changed positions** flags both rows. Omit the field for an unchecked preview. Seeing a reference for the first time leaves that position unchanged. **Compare** still detects a missing reference in a copy of the same visit.
 
 Use up to 180 letters, digits, underscores or hyphens, starting with a letter or digit. Keep the same labels within the list. Never include a URL, file path or access token. A preview reference alone cannot establish an original receipt ID, a purchase link or the contents of a file.
