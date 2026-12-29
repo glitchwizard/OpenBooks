@@ -192,7 +192,16 @@ Use one reference for a dated copy of the register when the original document id
 }
 ```
 
-In **History → Find records**, select **attachment list** and open the reference to inspect each range of rows. **Compare** flags an omitted appearance, a changed label or a different sequence of displayed values under the same list reference. Two equal rows could represent different originals. A link label alone cannot establish a purchase relationship. The list stays unverified even when it matches. Keep identified documents and their original links in separate attachment records.
+In **History → Find records**, select **attachment list** and open the reference to inspect each range of rows. **Compare** flags an omitted appearance, a changed label or a different sequence of displayed values under the same list reference. Two equal rows could represent different originals. A link label alone cannot establish a purchase relationship.
+
+Only add `transaction` to a labelled row if you followed that row’s link and checked the source transaction. Use its original entry reference, transaction date and positive amount in cents, including for a credit card credit. For example, a row pointing to the purchase at the start of this guide could read
+
+```json
+{"uploaded":"2024-02-13","file_type":"PDF","size":"20 KB","link_label":"Purchase",
+ "transaction":{"entry":"entry:101","date":"2024-01-31","cents":1900}}
+```
+
+Include the entry in the package or save it in History first. Several rows can point to the same entry without changing spending. Open the entry from the row or return to the list through **Linked records**. History flags a date or amount discrepancy by row. **Compare** detects a different reference even if the totals match. The list alone cannot verify file identity, contents or receipt coverage. Keep identified documents and their original links in separate attachment records.
 
 ### Timesheet rows and time charges
 

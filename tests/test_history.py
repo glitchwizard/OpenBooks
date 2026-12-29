@@ -695,6 +695,66 @@ class HistoryTests(HistoryCase):
         self.assertEqual(prior, first)
         self.assertEqual(latest["record"], revised)
 
+    def test_attachment_list_tracks_observed_purchases_independently_of_file_identity(self):
+        image = dict(uploaded="2024-02-12", file_type="Image", size="18 KB", link_label="Purchase")
+        a = dict(image, transaction=dict(entry="entry:a", date=DAY, cents=1800))
+        b = dict(image, transaction=dict(entry="entry:b", date=DAY, cents=1800))
+        source = [account("bank", "bank"), account("cost", "expense"),
+                  entry("a", "cost", "bank", 1800, kind="Expense"), entry("b", "cost", "bank", 1800)]
+        register = dict(id="attachment_list:sample", date="2024-02-29", rows=[image, a, a])
+        self.save(source + [register])
+        self.restore()
+        info = self.get("?ref=attachment_list:sample")
+        self.assertEqual(info["related"], ["entry:a"])
+        self.assertEqual(info["versions"][0]["record"], register)
+        self.assertIn("attachment_list:sample", self.get("?ref=entry:a")["related"])
+        self.assertNotIn("attachment_list:sample", self.get("?ref=entry:b")["related"])
+        self.assertEqual(self.get()["report"]["totals"]["expense"], 3600)
+        self.assertEqual(self.get("?type=attachment")["total"], 0)
+        same = self.post(source + [register], "compare")
+        self.assertFalse(same["agrees"])
+        self.assertIn("unverified", same["warnings"][register["id"]][0])
+        revised = dict(register, rows=[image, a, b])
+        change = self.post(source + [revised], "compare")
+        self.assertFalse(change["differences"])
+        self.assertEqual(change["counts"], {"changed": 1, "unchanged": 4})
+        self.assertEqual(next(i for i in change["items"] if i["state"] == "changed")["fields"], ["rows"])
+        self.save([revised], changed=True)
+        self.restore()
+        latest = self.get("?ref=attachment_list:sample")
+        self.assertEqual(latest["related"], ["entry:a", "entry:b"])
+        self.assertEqual([v["record"] for v in latest["versions"]], [revised, register])
+        self.assertEqual(self.get("?type=receipt")["total"], 0)
+
+    def test_attachment_list_checks_observations_against_current_card_credit(self):
+        credit = entry("refund", "card", "cost", 1800, kind="Credit Card Credit")
+        self.save([account("card", "card"), account("cost", "expense"), credit])
+        observed = dict(entry="entry:refund", date=DAY, cents=1800)
+        row = dict(uploaded=DAY, file_type="PDF", size="18 KB", link_label="Credit Card Credit")
+        register = dict(id="attachment_list:credits", date=DAY, rows=[row, dict(row, transaction=observed)])
+        saved = self.save([register])
+        self.assertEqual(len(saved["warnings"][register["id"]]), 1)
+        self.save([entry("refund", "card", "cost", 1700, day="2024-02-01", kind=credit["kind"])], changed=True)
+        self.restore()
+        info = self.get("?ref=attachment_list:credits")
+        self.assertTrue(any("row 2" in w and "date" in w for w in info["warnings"]))
+        self.assertTrue(any("row 2" in w and "amount" in w for w in info["warnings"]))
+        self.assertEqual(info["versions"][0]["record"], register)
+
+    def test_attachment_list_rejects_incomplete_or_unrelated_transactions(self):
+        self.save([account("bank", "bank"), account("cost", "expense"), entry("a", "cost", "bank", 1800),
+                   entry("other", "cost", "bank", 1800, kind="Transfer")])
+        image = dict(uploaded=DAY, file_type="Image", size="18 KB")
+        good = dict(entry="entry:a", date=DAY, cents=1800)
+        register = dict(id="attachment_list:sample", date=DAY, rows=[dict(image, transaction=good)])
+        self.assertFalse(self.post([register])["ready"])
+        for bad in (None, "entry:a", {}, dict(good, file="fake"), dict(good, date="invalid"),
+                    dict(good, cents=True), dict(good, cents=-1800), dict(good, entry="account:bank"),
+                    dict(good, entry="entry:missing"), dict(good, entry="entry:other")):
+            row = dict(image, link_label="Purchase", transaction=bad)
+            self.assertFalse(self.post([dict(register, rows=[row])])["ready"], bad)
+        self.assertEqual(self.get("?type=attachment_list")["total"], 0)
+
     def test_attachment_list_rejects_files_record_links_and_invalid_rows(self):
         image = dict(uploaded=DAY, file_type="Image", size="18 KB")
         register = dict(id="attachment_list:list", date=DAY, rows=[image])
