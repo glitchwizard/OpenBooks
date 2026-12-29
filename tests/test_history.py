@@ -829,6 +829,34 @@ class HistoryTests(HistoryCase):
         self.assertFalse(self.post([dict(work, description="bad\x00data")])["ready"])
         self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
 
+    def test_send_count_uses_only_explicit_events_across_restore(self):
+        sale = invoice("A", "one", 1200, invoice_activity=dict(sent_count=3))
+        event = dict(id="activity:first", action="Emailed", actor="Example", date=DAY,
+                     time=DAY + "T10:01:00Z", sent_invoice="invoice:A")
+        edit = dict(id="activity:edit", action="Edited", actor="Example", date=DAY,
+                    time=event["time"], links=["invoice:A"], changes={"last_sent": event["time"]})
+        rows = [dict(id="customer:one", name="Example"), sale,
+                invoice("B", "one", 2400, invoice_activity=dict(sent_count=1)),
+                event, dict(event, id="activity:second", links=["invoice:A"]), edit,
+                dict(event, id="activity:other", sent_invoice="invoice:B")]
+        note = "Send events recorded: 3. Linked sends: 2. Check the original invoice activity."
+        self.assertEqual(self.save(rows)["warnings"], {"invoice:A": [note]})
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": 7})
+        self.restore()
+        self.assertEqual(self.get("?ref=invoice:A")["warnings"], [note])
+        self.assertEqual(self.get("?ref=activity:first")["related"], ["invoice:A"])
+        self.assertFalse(self.post(rows, "compare")["agrees"])
+        for count in (0, 1, True, "2", -1):
+            self.assertIn("invoice:A", self.post([dict(sale, invoice_activity=dict(sent_count=count))])["warnings"])
+        for count in (2, None):
+            self.assertNotIn("invoice:A", self.post([dict(sale, invoice_activity=dict(sent_count=count))])["warnings"])
+        for patch in (dict(sent_invoice="invoice:missing"), dict(sent_invoice="customer:one"),
+                      dict(status="unavailable"), dict(links=["invoice:B"])):
+            self.assertFalse(self.post([dict(event, id="activity:bad", **patch)])["ready"])
+        extra = dict(event, id="activity:third")
+        self.assertFalse(self.save([extra])["warnings"])
+        self.assertTrue(self.post(rows + [extra], "compare")["agrees"])
+
     def test_payment_event_count_checks_each_invoice_even_when_paid_in_full(self):
         sale = invoice("A", "one", 1200, status="paid", invoice_activity=dict(payment_events=2))
         rows = [dict(id="customer:one", name="Example"), sale,
