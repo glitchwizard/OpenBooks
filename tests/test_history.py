@@ -660,6 +660,55 @@ class HistoryTests(HistoryCase):
             with self.subTest(ref=invalid["id"]):
                 self.assertFalse(self.post([invalid])["ready"])
 
+    def test_attachment_list_preserves_repeated_rows_without_inventing_documents(self):
+        image = dict(uploaded=DAY, file_type="Image", size="18 KB")
+        labelled = dict(image, name="Lunch", link_label="Purchase")
+        register = dict(id="attachment_list:sample", date=DAY, rows=[image, image, labelled])
+        original = [account("bank", "bank"), account("cost", "expense"), entry("kit", "cost", "bank", 1900)]
+        self.save(original + [register])
+        self.assertEqual(self.save([register])["counts"], {"unchanged": 1})
+        self.restore()
+        info = self.get("?ref=attachment_list:sample")
+        self.assertEqual(info["related"], [])
+        self.assertIn("unverified", info["warnings"][0])
+        first, = info["versions"]
+        self.assertEqual(first["record"], register)
+        results = self.get("?type=attachment_list&q=Lunch")
+        self.assertEqual(results["counts"], {"observed": 1})
+        self.assertEqual(results["report"]["totals"]["expense"], 1900)
+        self.assertEqual(self.get("?type=attachment")["total"], 0)
+        self.assertEqual(self.get("?type=receipt")["total"], 0)
+        same = self.post(original + [register], "compare")
+        self.assertEqual(same["counts"], {"unchanged": 4})
+        self.assertFalse(same["agrees"])
+        for rows in ([image, labelled], [labelled, image, image],
+                     [image, image, dict(labelled, link_label="Refund")]):
+            result = self.post(original + [dict(register, rows=rows)], "compare")
+            self.assertFalse(result["agrees"])
+            self.assertEqual(result["counts"], {"unchanged": 3, "changed": 1})
+            self.assertEqual(next(i for i in result["items"] if i["state"] == "changed")["fields"], ["rows"])
+            self.assertFalse(result["differences"])
+        revised = dict(register, rows=[image, labelled])
+        self.save([revised], changed=True)
+        self.restore()
+        latest, prior = self.get("?ref=attachment_list:sample")["versions"]
+        self.assertEqual(prior, first)
+        self.assertEqual(latest["record"], revised)
+
+    def test_attachment_list_rejects_files_record_links_and_invalid_rows(self):
+        image = dict(uploaded=DAY, file_type="Image", size="18 KB")
+        register = dict(id="attachment_list:list", date=DAY, rows=[image])
+        for fields in (dict(uploaded="invalid"), dict(file_type=" "), dict(size=None),
+                       dict(name=""), dict(link_label=42), dict(file="fake"), dict(entry="entry:shop")):
+            self.assertFalse(self.post([dict(register, rows=[image, dict(image, **fields)])])["ready"])
+        for change in (dict(date=""), dict(rows=[]), dict(rows=[None]), dict(links=["vendor:x"]),
+                       dict(file=document("one", b"PDF")["file"]), dict(postings=[])):
+            self.assertFalse(self.post([dict(id="vendor:x", name="Shop"), dict(register, **change)])["ready"])
+        self.assertFalse(self.post([register, register])["ready"])
+        self.assertFalse(self.post([register, dict(id="attachment:x", date=DAY, filename="shop.pdf",
+                                                   links=[register["id"]])])["ready"])
+        self.assertEqual(self.get()["total"], 0)
+
     def test_documents_names_links_and_independent_comparison(self):
         vendor = dict(id="vendor:a", name="Lake")
         rows = [vendor, account("cash", "bank"), account("cost", "expense"),

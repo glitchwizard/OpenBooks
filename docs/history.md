@@ -164,6 +164,7 @@ Use ISO dates such as `2024-02-01`. Monetary fields and hourly rates are integer
 | `bank` | `date`, `account`, `cents` and `status`. Matched and posted rows require `entry`. Pending and excluded rows stay separate. Preserve `rule` when known. Use lowercase status values. |
 | `rule` | `name`, `account`, `destination`, `priority`, `direction`, `field`, `operator`, `pattern`, `kind`, `memo`, `enabled` and `auto`. Archived rules are inert. Unsupported conditions are for review. |
 | `receipt`, `attachment` | `date`, `filename` and original `file` as base64 data without a URL prefix. Up to 5 MB per PDF, JPEG or PNG. A receipt can carry `party` and `cents`. Use status `pending` or `reviewed` with an `entry` for reviewed items. Use `links` for other attachments. Missing originals are flagged. If a reviewed receipt has a verified purchase link but neither the file nor its name is available, omit both fields. History keeps the link and warns about both gaps. Comparison stays incomplete. When the original is recovered, supply the file and filename on the same receipt reference and review the change. A pending receipt may omit the date, amount and vendor. Supply a vendor name in `vendor` or a vendor ID in `party`. |
+| `attachment_list` | Capture `date` and ordered `rows` from one attachment register. See [Attachment lists](#attachment-lists). |
 | `bill` | Use status `pending`. Preserve the original `reference`, `source`, `vendor` or vendor ID in `party`, `category`, `date`, `due`, `cents`, `filename` and `file` where available. The same file limits apply. |
 | `reconciliation` | A summary from the reconciliation history list. Supply the bank or card `account`, statement ending `date`, `reconciled_on` work date and original `closing` balance in signed cents. Optional `changes` and `auto_adjustment` are signed cents. Set `attachments_listed` to true or false only when shown. Omit unknown values. |
 | `statement` | `account`, `start`, closing `date`, signed `opening` and `closing`, status `effective`, `superseded` or `unavailable`, and separate arrays of `cleared` and `outstanding` bank IDs. Keep missing detail explicit. |
@@ -173,6 +174,25 @@ Use ISO dates such as `2024-02-01`. Monetary fields and hourly rates are integer
 | `invoice` | `customer`, `date`, `reference`, `terms`, `due` when known, `cents`, and `lines` with original `id`, `cents` and any `time` and `income` references. Status can be open, partial, paid, deposited, overdue, disputed or void. |
 | `payment` | `customer`, `date`, `cents` and `allocations` with `invoice` and `cents`. Include the collection `entry` and subsequent `deposit` if known. |
 | `deposit` | `date`, `cents`, `bank` when available and status pending, deposited, cleared or unknown. Grouped or net settlements need independent review. |
+
+### Attachment lists
+
+Use one reference for a dated copy of the register when the original document identifiers are unavailable. Keep every appearance in order, including identical rows. Record the upload date in `uploaded`, the displayed type in `file_type` and the displayed size including units in `size`. Omit `name` or `link_label` when the column is blank. Leave signed URLs out of the package.
+
+```json
+{
+  "source": "Example",
+  "records": [
+    {"id":"attachment_list:example","date":"2024-02-29","rows":[
+      {"uploaded":"2024-02-12","file_type":"Image","size":"18 KB"},
+      {"uploaded":"2024-02-12","file_type":"Image","size":"18 KB"},
+      {"uploaded":"2024-02-13","file_type":"PDF","size":"20 KB","name":"Lunch","link_label":"Purchase"}
+    ]}
+  ]
+}
+```
+
+In **History → Find records**, select **attachment list** and open the reference to inspect each range of rows. **Compare** flags an omitted appearance, a changed label or a different sequence of displayed values under the same list reference. Two equal rows could represent different originals. A link label alone cannot establish a purchase relationship. The list stays unverified even when it matches. Keep identified documents and their original links in separate attachment records.
 
 ### Timesheet rows and time charges
 
