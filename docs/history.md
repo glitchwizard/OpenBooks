@@ -126,6 +126,23 @@ For a journal entry, put the count on the entry. If the purchase history shows j
 
 History warns about count differences and missing, repeated or out-of-range positions. This also checks two identical copies against the supplied total. Leave the total absent or null if unknown. Use zero only for a confirmed empty history. Check the original fields separately, since correct positions alone cannot prove identity, receipt linkage or settlement.
 
+### Keep a deleted transaction's history
+
+A deleted purchase can still appear in the original audit history. Import it as a `deleted_entry` with the original transaction identifier, transaction `date`, `kind` and `deleted_on` date. Include the original amount in `cents` when available. Leave out postings. The record and its events stay out of financial totals.
+
+```json
+[
+  {"id":"deleted_entry:stone","date":"2024-01-31","kind":"Expense","cents":2500,"deleted_on":"2024-03-18","audit_event_count":3},
+  {"id":"activity:edit","audit_entry":"deleted_entry:stone","date":"2024-03-18","time":"2024-03-18T17:15:00-07:00","source_order":1,"actor":"Reviewer","action":"Edited"},
+  {"id":"activity:remove","audit_entry":"deleted_entry:stone","date":"2024-03-18","time":"2024-03-18T17:15:00-07:00","source_order":2,"actor":"Reviewer","action":"Deleted"},
+  {"id":"activity:create","audit_entry":"deleted_entry:stone","date":"2024-02-01","time":"2024-02-01T09:00:00-08:00","source_order":3,"actor":"Reviewer","action":"Added"}
+]
+```
+
+Count every visible event heading, including the deletion even if it has no detail table. Keep the original positions when events share a timestamp. In **History → Find records**, select **deleted entry** and search by the original transaction date. Open the reference and expand **Linked records**. History flags a missing count, missing or repeated positions, a missing or repeated deletion, a deletion on a different date and an unverified original addition. Preserve a partial history as shown. Leave the earlier period unverified.
+
+Keep an active payment under its own reference even when it has the same amount. A posting and a deleted record cannot share the same original entry identifier. If an older import already contains a journal entry labeled deleted, its archived balances need review. OpenBooks preserves the stored postings and flags them. Compare the original journal before correcting the source package.
+
 ### Allocations and unapplied cash
 
 Ordinary allocations take effect on receipt. For a partial payment against several income accounts, supply `categories` on the allocation, an array of original `income` account IDs and positive `cents` in separate objects. They must add to the allocation and stay within the invoice amounts. History never prorates an unknown split.
@@ -193,6 +210,7 @@ Use ISO dates such as `2024-02-01`. Monetary fields and hourly rates are integer
 | `bill` | Use status `pending`. Preserve the original `reference`, `source`, `vendor` or vendor ID in `party`, `category`, `date`, `due`, `cents`, `filename` and `file` where available. The same file limits apply. |
 | `reconciliation` | A summary from the reconciliation history list. Supply the bank or card `account`, statement ending `date`, `reconciled_on` work date and original `closing` balance in signed cents. Optional `changes` and `auto_adjustment` are signed cents. Set `attachments_listed` to true or false only when shown. Omit unknown values. |
 | `statement` | `account`, `start`, closing `date`, signed `opening` and `closing`, status `effective`, `superseded` or `unavailable`, and separate arrays of `cleared` and `outstanding` bank IDs. Keep missing detail explicit. |
+| `deleted_entry` | Original transaction `date`, `kind`, `deleted_on` and optional `cents`. Include `audit_event_count` when verified. Link the original activity using `audit_entry`. |
 | `activity` | `date`, `action`, original `time` as an ISO timestamp, `actor`, `links` and available `changes`. Missing actor or time remains unknown. For equal timestamps, supply the original positive `source_order` from a newest-first list, starting at 1. Within a date, History shows events with an offset first, then local times, then events with unknown times. Each timed group runs newest first. Tied events with a position precede unnumbered events. References break remaining ties without establishing chronology. |
 | `timesheet` | `report`, positive `row` number and `date`. Include `minutes`, `description` and the original `customer` reference when known. These observations stay in History. |
 | `time` | `customer`, `date` and status `open`, `unbilled`, `converted` or `billed`. Include `description`, `minutes`, hourly `rate` and `cents` where known. Billed work requires `invoice` and its matching line. |
