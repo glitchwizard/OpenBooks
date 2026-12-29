@@ -168,7 +168,8 @@ def reviewed_position_changes(visits):
         values = {(row["date"], row["cents"]) for _, row in readings}
         purchases = {row["transaction"]["entry"] for _, row in readings if "transaction" in row}
         actions = {row["action_label"] for _, row in readings if "action_label" in row}
-        if len(values) > 1 or len(purchases) > 1 or len(actions) > 1:
+        descriptions = {row["description"] for _, row in readings if "description" in row}
+        if any(len(observed) > 1 for observed in (values, purchases, actions, descriptions)):
             changes.append(dict(position=position, visits=[number for number, _ in readings]))
     return changes
 
@@ -218,7 +219,7 @@ def check_reviewed_receipts(record, link, warning):
         warning(f"Repeated positions · {appearances - len(positions)} additional appearances.")
         changes = reviewed_position_changes(record["visits"])
         if changes:
-            warning(f"Positions with different dates, amounts, actions or checked purchases · {len(changes)}")
+            warning(f"Positions with different dates, amounts, descriptions, actions or checked purchases · {len(changes)}")
     largest = max(totals)
     missing = largest - sum(position <= largest for position in positions)
     if missing:
