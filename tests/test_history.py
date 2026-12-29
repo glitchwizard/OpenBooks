@@ -285,6 +285,26 @@ class HistoryTests(HistoryCase):
         self.assertFalse(self.post([dict(rows[5], code="Checking")])["ready"])
         self.assertFalse(self.post([dict(rows[1], code="Interest"), dict(rows[2], code="Interest")])["ready"])
 
+    def test_reconciliation_labels_follow_each_versions_account_without_changing_signs(self):
+        report = dict(opening=10000, cleared_in=2300, cleared_out=-700, register=11600,
+                      later_cleared=0, later_uncleared=0, later_register=11600, as_of=DAY,
+                      lines=[dict(group="cleared_in", date=DAY, type="Expense", cents=2300),
+                             dict(group="cleared_out", date=DAY, type="Credit Card Payment", cents=-700)])
+        row = dict(id="reconciliation:r", account="account:c", date=DAY,
+                   reconciled_on=DAY, closing=11600, detail=report)
+        accounts = [account("b", "bank"), account("c", "card")]
+        self.save([*accounts, row])
+        revised = dict(row, account="account:b")
+        self.save([revised], changed=True)
+        self.restore()
+        versions = self.get("?ref=reconciliation:r")["versions"]
+        self.assertEqual([v["account_section"] for v in versions], ["bank", "card"])
+        self.assertEqual([v["record"] for v in versions], [revised, row])
+        self.save([account("c", "bank")], changed=True)
+        versions = self.get("?ref=reconciliation:r")["versions"]
+        self.assertEqual([v["account_section"] for v in versions], ["bank", None])
+        self.assertEqual(versions[1]["record"], row)
+
     def test_reconciliation_detail_checks_each_cutoff_and_restores_original_order(self):
         report = dict(opening=10000, cleared_out=-2300, cleared_in=500, outstanding=-200, register=8000,
                       later_cleared=100, later_uncleared=200, later_register=8300, as_of="2024-04-09",

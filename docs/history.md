@@ -215,6 +215,10 @@ If the original report includes both register balances and a complete breakdown,
 
 Preview checks each signed group against its lines. Cleared payments and deposits take the opening $100 to the statement closing balance of $82. The outstanding $2 purchase brings the register to $80 at closing. Later activity through April 9 brings it to $83. A later cleared item belongs to `later_cleared`. Open the record and expand **Original report lines** to inspect both cutoffs. The arithmetic cannot confirm that every original document or transaction ID is present.
 
+### Read a card report
+
+Keep the signs from a report that shows the amount owed. A $23 charge adds `2300` to `cleared_in` and a $7 payment contributes `-700` to `cleared_out`. An opening card balance of $100 becomes $116. History labels the groups **Cleared charges and cash advances** and **Cleared payments and credits**. Bank reports still show deposits and payments. If the saved account classifications disagree, the labels describe increases and decreases. The original lines and amounts stay in source order.
+
 ### Compare a reconciliation change report
 
 When the source shows a separate change report, keep its rows under `detail.change_lines` and the signed session total in `changes` on the reconciliation. Preserve the displayed transaction dates, action text and signed amounts in cents. Leave an absent change report out. An empty list means a known empty report with a zero total.
