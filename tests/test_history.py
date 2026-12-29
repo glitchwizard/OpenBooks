@@ -550,6 +550,46 @@ class HistoryTests(HistoryCase):
         totals = self.get()["report"]["totals"]
         self.assertEqual((totals["expense"], totals["liabilities"]), (6500, 1500))
 
+    def test_refund_receipts_compare_against_one_card_credit_after_restore(self):
+        credit = entry("return", "card", "tools", 1800, kind="Credit Card Credit")
+        bank = dict(id="bank:refund", date=DAY, account="account:card", cents=1800,
+                    status="matched", entry=credit["id"])
+        slip = document("slip", b"Slip", status="reviewed", date="2024-01-30", cents=1800,
+                        entry=credit["id"], matched_bank=bank["id"])
+        other = document("store", b"Store", status="reviewed", cents=1800, entry=credit["id"])
+        package = [account("card", "card"), account("tools", "expense"), credit, bank, slip, other]
+        self.assertFalse(self.save(package)["warnings"])
+        self.restore()
+        self.assertTrue(self.post(package, "compare")["agrees"])
+        self.assertEqual(self.save(package)["counts"], {"unchanged": len(package)})
+        self.assertEqual(self.get()["report"]["totals"]["expense"], -1800)
+        self.assertEqual(self.get("?ref=bank:refund")["versions"][0]["record"]["cents"], 1800)
+        saved = self.get("?ref=receipt:slip")["versions"][0]["record"]
+        self.assertEqual((saved["cents"], saved["date"], saved["entry"]), (1800, "2024-01-30", credit["id"]))
+        self.assertIn(slip["id"], self.post([dict(slip, cents=1801)])["warnings"])
+        self.assertFalse(self.post([dict(bank, cents=-1800)])["ready"])
+        self.assertFalse(self.post([dict(slip, cents=-1800)])["ready"])
+
+    def test_refund_receipt_requires_the_original_card_and_expense_directions(self):
+        slip = document("slip", b"Slip", status="reviewed", cents=1800, entry="entry:refund")
+        rows = [account("card", "card"), account("fees", "other_expense"), account("tools", "expense"),
+                account("cash", "bank"), account("other", "card"), slip]
+        credit = entry("refund", "card", "tools", 1800, kind="Credit Card Credit")
+
+        def split(*lines):
+            return dict(credit, postings=[dict(account="account:" + key, cents=value) for key, value in lines])
+
+        correct = split(("fees", -200), ("card", 1800), ("tools", -1600))
+        self.assertFalse(self.save(rows + [correct])["warnings"])
+        for wrong in (dict(credit, kind="Expense"),
+                      split(("card", -1800), ("tools", 1800)),
+                      split(("cash", 1800), ("tools", -1800)),
+                      split(("card", 1800), ("tools", -1900), ("fees", 100)),
+                      split(("card", 800), ("tools", -1800), ("other", 1000))):
+            check = self.post([wrong])
+            self.assertTrue(check["ready"])
+            self.assertIn("Review receipt and purchase amounts.", check["warnings"][slip["id"]])
+
     def test_reviewed_receipt_and_bank_match_must_share_a_purchase(self):
         rows = [account("bank", "bank"), account("tools", "expense"),
                 entry("x", "tools", "bank", 900), entry("y", "tools", "bank", 900)]
