@@ -300,6 +300,7 @@ def check_attachment_list(record, link, warning):
                 "Use a nonnegative whole number for the independent row count.")
         if expected != len(rows):
             warning(f"Independent count: {expected}. Listed rows: {len(rows)}. Check for missing or repeated rows.")
+    by_entry = defaultdict(list)
     for position, row in enumerate(rows, 1):
         try:
             require(isinstance(row, dict), "Expected attachment details.")
@@ -316,6 +317,8 @@ def check_attachment_list(record, link, warning):
                 if field in row:
                     required_text(row, field, 255)
             documents = check_observation(row, link)
+            if "transaction" in row:
+                by_entry[row["transaction"]["entry"]].append((position, row))
             for source in ("thumbnail", "preview"):
                 field = source + "_ref"
                 if field in row:
@@ -324,6 +327,21 @@ def check_attachment_list(record, link, warning):
                         warning(f"Attachment row {position}. The {source} reference differs from the observed documents.")
         except ValueError as exc:
             raise ValueError(f"Attachment row {position}. {exc}") from exc
+
+    # Only compare complete groups. An unchecked row could account for another document.
+    for group in by_entry.values():
+        first, row = group[0]
+        transaction = row["transaction"]
+        documents = transaction.get("document_refs", [])
+        if len(group) < 2 or len(group) != len(documents):
+            continue
+        if any("preview_ref" not in item or item["transaction"] != transaction for _, item in group):
+            continue
+        previews = Counter(item["preview_ref"] for _, item in group)
+        expected = Counter(documents)
+        # A reference outside the list already has a more specific row warning.
+        if previews.keys() <= expected.keys() and previews != expected:
+            warning(f"Attachment row {first}. Preview counts by reference differ from the observed documents for this transaction.")
 
 
 def references(row, warning, *, incoming=True):
