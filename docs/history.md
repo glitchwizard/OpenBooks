@@ -49,6 +49,28 @@ Expand **Account activity** and choose an account to trace each change from the 
 
 For example, a $40 advance received on March 3 and applied to an invoice on March 12 can appear twice in Unapplied cash. The March 3 credit and March 12 debit both link to the original payment entry. A report starting March 12 includes the credit in the opening balance and shows only the debit. These dates describe the cash report. Its rows can combine source lines. A year carry on the first day is part of the opening balance. Later carries appear separately, with **Calculated** where there is no original closing entry.
 
+### Keep the rows behind a cash income movement
+
+An income account can show one payment entry for several invoice lines. To keep the original detail, import one `cash_detail` record per observed cash-basis income account report. Use a distinct source reference for each report and keep its complete dates. For example, a $7.50 adjustment on January 30 reverses on February 4 in two rows.
+
+```json
+{
+  "id":"cash_detail:held","account":"account:held","start":"2024-01-01","date":"2024-02-29",
+  "row_count":3,"total":0,
+  "rows":[
+    {"date":"2024-01-30","document":"invoice:A","entry":"entry:bill","cents":-750,"balance":-750},
+    {"date":"2024-02-04","document":"invoice:A","entry":"entry:p","description":"Install","split":"account:work","cents":250,"balance":-500},
+    {"date":"2024-02-04","document":"invoice:A","entry":"entry:p","description":"Service","split":"account:work","cents":500,"balance":0}
+  ]
+}
+```
+
+Use the source report's inclusive start and end (`date`), printed row count and signed total in cents. Keep the original date order, including repeated lines. Each running `balance` starts from zero for the report and includes the current row. Here income credits are positive. Account activity uses the journal convention of positive debits.
+
+`document` identifies the invoice or payment the report shows. `entry` identifies its supporting journal entry, which can belong to the payment on a later collection or application date. Supply the original `number`, `name`, `description` and `split` account reference when known. Verify both links before import. An amount or row position alone cannot identify an original line.
+
+In **History → Cash reports → Account activity**, open the account and select the source report. Overlapping reports show their full original periods. **Export source rows** keeps those periods, row positions and both links. Compare a warning with the dated entries in the original report. A matching sum cannot prove that all underlying lines are correct. The source rows never create postings.
+
 ### Compare spending funded through equity
 
 Run **Reports** for the period, then choose **Compare spending in History**. You can also open **History → Cash reports → Compare spending** directly. Both sides use the same inclusive dates. History combines regular and other expenses. Working spending counts purchases less refunds.

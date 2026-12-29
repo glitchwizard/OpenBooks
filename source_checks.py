@@ -9,7 +9,7 @@ from fields import TIME_DESCRIPTION_LIMIT, required_text
 
 TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "bill", "attachment", "attachment_list",
          "reviewed_receipts", "rule", "time", "timesheet", "invoice", "payment", "deposit", "statement",
-         "reconciliation", "activity", "deleted_entry")
+         "reconciliation", "activity", "deleted_entry", "cash_detail")
 SECTIONS = ("bank", "card", "income", "expense", "other_income", "other_expense", "asset", "liability", "equity")
 DOCUMENTS = ("receipt", "bill", "attachment")
 DELETED_POSTING = "This saved entry is marked deleted but still has postings. Check the archived balances."
@@ -186,6 +186,32 @@ def check_reconciliation_detail(row):
             amount(item.get("current"), True)
             total += amount(item.get("amount_change"), True)
         require(total == row["changes"], "The change rows do not add up to this reconciliation's changes.")
+
+
+def check_cash_detail(report, link):
+    """Validate the observed sequence independently of the grouped journal movements."""
+    link(report.get("account"), "account")
+    previous = report.get("start")
+    validate_date(previous)
+    rows = lines(report, "rows")
+    require(type(report.get("row_count")) is int and len(rows) == report["row_count"],
+            "Check the number of source report rows.")
+    balance = 0
+    for i, item in enumerate(rows, 1):
+        validate_date(item.get("date"))
+        require(previous <= item["date"] <= report["date"], f"Check the date and order of source row {i}.")
+        previous = item["date"]
+        link(item.get("document"), "invoice", "payment")
+        link(item.get("entry"), "entry")
+        if "split" in item:
+            link(item["split"], "account")
+        for field in ("name", "number", "description"):
+            text = item.get(field, "")
+            require(isinstance(text, str) and "\x00" not in text, f"Check {field} on source row {i}.")
+        balance += amount(item.get("cents"), True)
+        require(type(item.get("balance")) is int and item["balance"] == balance,
+                f"Check the running balance on source row {i}.")
+    require(type(report.get("total")) is int and report["total"] == balance, "Check the source report total.")
 
 
 def check_document_reference(value):
@@ -404,6 +430,8 @@ def references(row, warning, *, incoming=True):
                 "Keep a deleted transaction without postings or an active status.")
         if "cents" in row:
             amount(row["cents"], True)
+    elif entity == "cash_detail":
+        check_cash_detail(row, link)
     elif entity == "entry":
         if marked_deleted(row):
             require(not incoming, "Use a deleted_entry record without postings for a deleted transaction.")
