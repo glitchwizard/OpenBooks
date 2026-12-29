@@ -446,6 +446,15 @@ def clearing_status(entry, account, label):
     return "mixed" if len(states) > 1 else next(iter(states), "other")
 
 
+def reconciliation_section(db, account):
+    """Only use account-specific labels when the saved classifications agree."""
+    if not isinstance(account, str) or not account.startswith("account:"):
+        return None
+    sections = {json.loads(payload)["section"] for payload, in db.execute(
+        "SELECT payload FROM source_revisions WHERE ref=?", (account,))}
+    return sections.pop() if len(sections) == 1 else None
+
+
 def listing(db, query):
     bills = query.get("view") == "bills"
     start = query.get("start", "1000-01-01")
@@ -479,6 +488,7 @@ def listing(db, query):
                         version["checked_detail"] = False
                     else:
                         version["checked_detail"] = True
+                        version["account_section"] = reconciliation_section(db, version["record"].get("account"))
         work = db.execute("SELECT local_id FROM restored_work WHERE ref=?", (selected,)).fetchone()
         receipt = db.execute("SELECT id FROM receipts WHERE source_ref=?", (selected,)).fetchone()
         return dict(receipt=receipt[0] if receipt else None, versions=versions, related=sorted(related[selected]), warnings=warnings.get(selected, []),
