@@ -620,6 +620,46 @@ class HistoryTests(HistoryCase):
         self.assertTrue(self.post([dict(bank, entry="entry:y"),
                                    {k: v for k, v in receipt.items() if k != "matched_bank"}])["ready"])
 
+    def test_reviewed_receipt_without_a_known_filename_keeps_the_link_and_both_warnings(self):
+        rows = [account("cash", "bank"), account("cost", "expense"),
+                entry("kit", "cost", "cash", 1900), entry("parts", "cost", "cash", 1900)]
+        receipt = dict(id="receipt:shop", status="reviewed", date=DAY, entry="entry:kit", cents=1900)
+        package = rows + [receipt]
+        self.save(package)
+        self.assertEqual(self.save(package)["counts"], {"unchanged": 5})
+        self.restore()
+        result = self.get("?ref=receipt:shop")
+        original, = result["versions"]
+        self.assertEqual(original["record"], receipt)
+        self.assertEqual(result["related"], ["entry:kit"])
+        self.assertCountEqual(result["warnings"], ["Original filename unknown.", "Original file unavailable."])
+        self.assertFalse(self.post(package, "compare")["agrees"])
+        other = self.post(rows + [dict(receipt, entry="entry:parts")], "compare")
+        self.assertEqual(other["counts"], {"changed": 1, "unchanged": 4})
+        self.assertFalse(other["differences"])
+        self.assertFalse(self.post([dict(receipt, entry="entry:missing")])["ready"])
+
+        complete = dict(receipt, **document("shop", b"Shop", status="reviewed", filename="shop.pdf"))
+        self.save([complete], changed=True)
+        self.restore()
+        latest, earlier = self.get("?ref=receipt:shop")["versions"]
+        self.assertEqual(earlier, original)
+        self.assertEqual(latest["record"]["filename"], "shop.pdf")
+        self.assertTrue(self.post(rows + [complete], "compare")["agrees"])
+        self.assertFalse(self.post([receipt])["ready"])
+        self.assertEqual(self.get()["report"]["totals"]["expense"], 3800)
+
+    def test_receipt_filename_exception_requires_reviewed_link_and_no_file(self):
+        self.save([account("cash", "bank"), account("cost", "expense"), entry("kit", "cost", "cash", 1900)])
+        receipt = dict(id="receipt:shop", status="reviewed", date=DAY, entry="entry:kit")
+        for invalid in (dict(receipt, filename=" "), dict(receipt, filename=None),
+                        dict(receipt, filename="x" * 256), dict(receipt, file=document("one", b"One")["file"]),
+                        dict(id="receipt:pending", status="pending", date=DAY),
+                        dict(id="attachment:shop", date=DAY, links=["entry:kit"]),
+                        dict(id="receipt:reviewed", status="reviewed", date=DAY)):
+            with self.subTest(ref=invalid["id"]):
+                self.assertFalse(self.post([invalid])["ready"])
+
     def test_documents_names_links_and_independent_comparison(self):
         vendor = dict(id="vendor:a", name="Lake")
         rows = [vendor, account("cash", "bank"), account("cost", "expense"),
