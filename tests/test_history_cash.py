@@ -227,6 +227,67 @@ class CashHistoryTests(HistoryCase):
                 self.assertFalse(result["aging"] or result["balances"])
                 self.assertIn("credit", result["review"]["payment:p"].lower())
 
+    def income_detail(self):
+        rows = sale("2024-01-30", "paid") + receipt("p", "2024-02-04", 4000)
+        rows[5]["cash_adjustments"] = [dict(id="shift", date="2024-01-30", income="account:work",
+                                             unapplied="account:held", cents=750, reversed_by="payment:p")]
+        first = dict(date="2024-01-30", document="invoice:A", entry="entry:bill", cents=-750, balance=-750)
+        repeats = [dict(date="2024-02-04", document="invoice:A", entry="entry:p", split="account:work",
+                        cents=250, balance=n, description="Repeat", number="A", name="Example")
+                   for n in (-500, -250, 0)]
+        return rows, dict(id="cash_detail:held", account="account:held", start="2024-01-01", date="2024-02-29",
+                          row_count=4, total=0, rows=[first] + repeats)
+
+    def test_cash_detail_keeps_repeated_lines_and_links_without_posting_twice(self):
+        rows, detail = self.income_detail()
+        self.save(rows)
+        before = self.report()
+        self.assertNotIn(detail["id"], self.save([detail])["warnings"])
+        self.restore()
+        self.assertEqual(self.save([detail] + rows[::-1])["counts"], {"unchanged": 10})
+        item = self.get("?ref=cash_detail:held")
+        self.assertEqual(item["versions"][0]["record"], detail)
+        self.assertCountEqual(item["related"], ["account:held", "account:work", "invoice:A", "entry:bill", "entry:p"])
+        self.assertIn(detail["id"], self.get("?ref=invoice:A")["related"])
+        after = self.report()
+        held = accounts(after)["held"]
+        self.assertEqual(held.pop("cash_details"), [dict(id=detail["id"], start=detail["start"],
+                                                         date=detail["date"], row_count=4)])
+        self.assertEqual(before, after)
+        self.assertNotIn("cash_details", accounts(self.report(start="2024-03-01"))["held"])
+        self.assertEqual(self.get("?type=cash_detail")["counts"], {"observed": 1})
+
+    def test_cash_detail_warns_when_net_is_unchanged_but_movements_differ(self):
+        rows, detail = self.income_detail()
+        self.save(rows + [detail])
+        changed = deepcopy(detail)
+        changed["rows"][0].update(cents=-800, balance=-800)
+        changed["rows"][1]["cents"] = 300
+        result = self.post(rows + [changed], "compare")
+        self.assertFalse(result["agrees"])
+        self.assertFalse(result["differences"])
+        self.assertIn("dated amounts", result["warnings"][detail["id"]][0])
+        self.assertEqual(self.get("?ref=cash_detail:held")["versions"][0]["record"], detail)
+        missing = dict(detail, rows=detail["rows"][:1], total=-750, row_count=1)
+        self.assertIn(detail["id"], self.post([missing])["warnings"])
+        self.assertNotIn(detail["id"], self.post([dict(missing, date=DAY)])["warnings"])
+
+    def test_cash_detail_checks_window_count_running_balance_and_document_ownership(self):
+        rows, detail = self.income_detail()
+        self.save(rows)
+        for change in (dict(row_count=3), dict(total=1), dict(total=False), dict(start=DAY),
+                       dict(date="2023-12-31"), dict(account="account:ar"), dict(rows=[])):
+            self.assertFalse(self.post([dict(detail, **change)])["ready"])
+        for patch in (dict(date=DAY), dict(cents=True), dict(balance=-501), dict(split="invoice:A"),
+                      dict(entry="entry:absent"), dict(document="customer:a"), dict(description=[])):
+            bad = deepcopy(detail)
+            bad["rows"][1].update(patch)
+            self.assertFalse(self.post([bad])["ready"])
+        other = invoice("other", "a", 4000)
+        bad = deepcopy(detail)
+        bad["rows"][1]["document"] = other["id"]
+        self.assertFalse(self.post([other, bad])["ready"])
+
     def test_invoice_adjustment_and_verified_reversal_survive_restore(self):
         rows = sale("2024-01-30", "paid") + receipt("p", "2024-02-04", 4000)
         adjustment = dict(id="cash-row", date=rows[5]["date"], income="account:work",

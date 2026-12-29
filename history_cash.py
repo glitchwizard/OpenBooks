@@ -247,6 +247,36 @@ def project(records):
     return events, review
 
 
+def check_details(records, events, warnings):
+    """A report credits income positively. Compare by effective date and posting, never by net alone."""
+    reports = [r for k, r in records.items() if kind(k) == "cash_detail"]
+    if not reports:
+        return
+    payments = {p["entry"]: p for k, p in records.items() if kind(k) == "payment" and "entry" in p}
+    movements = defaultdict(lambda: defaultdict(int))
+    for event in events:
+        for posting in event.get("postings", []):
+            movements[posting["account"]][event["date"], event["id"]] -= posting["cents"]
+    for report in reports:
+        key, account = report["id"], report["account"]
+        check(key, records[account]["section"] in INCOME, "Choose a cash income account.")
+        actual = defaultdict(int)
+        for i, row in enumerate(report["rows"], 1):
+            doc = records[row["document"]]
+            entry, day = row["entry"], row["date"]
+            linked = doc.get("entry") == entry and doc["date"] == day
+            if not linked and kind(doc["id"]) == "invoice" and entry in payments:
+                payment = payments[entry]
+                linked = any(p["invoice"] == doc["id"] and application_date(payment, p, doc) == day
+                             for p in payment["allocations"])
+            check(key, linked, f"Check the document, date and source entry on row {i}.")
+            actual[day, entry] += row["cents"]
+        expected = {pair: cents for pair, cents in movements[account].items()
+                    if report["start"] <= pair[0] <= report["date"]}
+        if actual != expected:
+            warnings[key].append("The dated amounts by entry differ from cash activity. Check the source report.")
+
+
 def carry(event, accounts):
     """Zero only residual profit and loss balances at an evidenced opening."""
     changes = {key: -row["ending"] for key, row in accounts.items()

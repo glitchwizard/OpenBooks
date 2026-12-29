@@ -66,6 +66,7 @@ def validate(records, db, problems, incoming=()):
     if not problems:
         try:
             projection = history_cash.project(records)
+            history_cash.check_details(records, projection[0], warnings)
             for key, message in projection[1].items():
                 warnings[key].append(message)
             if any(kind(e["id"]) == "account" and e["original"] for e in projection[0]):
@@ -546,7 +547,7 @@ def listing(db, query):
     found, counts = [], Counter()
     account = query.get("account")
     label = clearing_label(records, account)
-    default_status = {"timesheet": "observed", "attachment_list": "observed",
+    default_status = {"timesheet": "observed", "attachment_list": "observed", "cash_detail": "observed",
                       "reviewed_receipts": "observed", "reconciliation": "summary", "deleted_entry": "deleted"}
     needle = query.get("q", "").casefold()
     names = {k: v["name"] for k, v in records.items() if kind(k) in ("account", "customer", "vendor", "rule")}
@@ -575,6 +576,10 @@ def listing(db, query):
                 requested = requested.casefold()
         counts[str(state)] += 1
         if requested and requested != state:
+            continue
+        if kind(key) == "cash_detail":
+            title = f"Cash income detail · {names[row['account']]} · {row['row_count']} rows"
+            found.append(dict(id=key, date=row["date"], label=title, status=state))
             continue
         if kind(key) == "reviewed_receipts":
             count = sum(len(v["rows"]) for v in row["visits"])
@@ -606,6 +611,13 @@ def listing(db, query):
     offset = max(0, int(query.get("offset", 0)))
     sheets = sorted({r["report"] for key, r in records.items() if kind(key) == "timesheet"})
     report = reports(records, start, end) if records and not bills else None
+    if report:
+        accounts = {a["id"]: a for a in report["accounts"]}
+        for key, source in records.items():
+            if kind(key) == "cash_detail" and source["start"] <= end and source["date"] >= start:
+                account = accounts[source["account"]]
+                account.setdefault("cash_details", []).append(
+                    {field: source[field] for field in ("id", "start", "date", "row_count")})
     comparison = spending_comparison(db, records, report, start, end) if report else None
     return dict(source=identity(db), types=TYPES, names=names, counts=dict(counts), total=len(found), warnings=warnings,
                 timesheets=sheets,

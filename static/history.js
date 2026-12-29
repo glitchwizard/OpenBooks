@@ -208,6 +208,20 @@
     return entries;
   }
 
+  function cashDetail(report) {
+    return panel(
+      row(caption(data.names[report.account] + " · " + report.account, report.start + " through " + report.date),
+        strong("Income " + money(report.total)), button("Export source rows", () => exportCashDetail(report))),
+      small("Full source report · " + report.row_count + " rows in original order. Income credits are positive. " +
+        "These rows do not post to the books."),
+      report.rows.map((line, i) => block("source-line",
+        row(caption((i + 1) + ". " + line.date, [line.number, line.name].filter(Boolean).join(" · ")),
+          caption(money(line.cents), "Balance " + money(line.balance))),
+        line.description ? element("p", line.description) : null,
+        line.split ? small("Split · " + data.names[line.split] + " · " + line.split) : null,
+        row(small("Reported document"), view(line.document), small("Source entry"), view(line.entry)))));
+  }
+
   async function open(key) {
     const item = await request("/api/history?ref=" + encodeURIComponent(key));
     const contents = item.versions.map((saved, index) => {
@@ -216,7 +230,9 @@
         href: "/api/history/file?version=" + version, download: ""
       }) : null;
       let values;
-      if (key.startsWith("attachment_list:")) {
+      if (key.startsWith("cash_detail:")) {
+        values = [cashDetail(record)];
+      } else if (key.startsWith("attachment_list:")) {
         values = [small("Captured " + record.date), attachmentList(record.rows, record.row_count)];
       } else if (key.startsWith("reviewed_receipts:")) {
         values = [small("Captured " + record.date), reviewedReceipts(record.visits, saved.position_changes)];
@@ -387,6 +403,14 @@
     downloadCSV(rows, "OpenBooks-history.csv");
   }
 
+  function exportCashDetail(report) {
+    downloadCSV([["Source report", "Account", "From", "Through", "Row", "Date", "Document", "Number",
+      "Name", "Description", "Split account", "Income cents", "Running balance cents", "Source entry"],
+      ...report.rows.map((r, i) => [report.id, report.account, report.start, report.date, i + 1, r.date,
+        r.document, r.number || "", r.name || "", r.description || "", r.split || "", r.cents, r.balance, r.entry])],
+      "OpenBooks-cash-detail.csv");
+  }
+
   function downloadCSV(rows, filename) {
     const csv = rows.map(r => r.map(v => {
       const prefix = typeof v === "string" && /^\s*[=+@-]/.test(v) ? "'" : "";
@@ -509,6 +533,11 @@
     group.ontoggle = () => {
       if (!group.open || group.childElementCount > 1) return;
       group.append(row(view(a.id), small("Cash report dates can differ from the original entry date.")));
+      for (const source of a.cash_details || []) {
+        group.append(row(caption("Full source report · " + source.row_count + " rows",
+          source.start + " through " + source.date), data.warnings[source.id] ? small("Review") : null,
+          view(source.id)));
+      }
       for (const line of a.activity) {
         group.append(row(caption(line.date, movementLabel(line) + " " + money(Math.abs(line.cents))),
           line.entry ? view(line.entry) : small("Calculated"), strong("Balance " + money(line.balance))));
