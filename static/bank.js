@@ -30,6 +30,11 @@ function transactionReference(row) {
 function suggestion(row) {
   if (row.kind === "transfer") {
     const other = accounts.labels[row.target || row.paired_account];
+    if (row.card_credit_id) {
+      const label = "Card credit #" + row.card_credit_id + " · " + other;
+      if (row.matched_transfer) return "Matched · " + label;
+      return row.paired_id ? label : label + " · Awaiting bank match";
+    }
     const kind = row.repayment_id ? "Repayment #" + row.repayment_id + " " : "Transfer ";
     const label = kind + (row.cents < 0 ? "to " : "from ") + other;
     if (row.target && !row.paired_id) return label + " · Awaiting bank match";
@@ -201,10 +206,10 @@ function choice(kind, id, title, hint, repayment = false, account = "") {
   radio.dataset.account = account;
   radio.onchange = () => {
     const destinations = { record_transfer: active.transferAccounts, record_repayment: active.repaymentAccounts,
-      income: accounts.income, refund: accounts.categories,
+      record_card_credit: active.creditAccounts, income: accounts.income, refund: accounts.categories,
       owner: accounts.equity.filter(code => code !== "Retained earnings") }[kind];
     $("#destination").hidden = $("#posting").disabled = !destinations;
-    $("#posting-label").textContent = kind === "record_repayment"
+    $("#posting-label").textContent = kind === "record_card_credit" ? "Offset bank account" : kind === "record_repayment"
       ? (active.cents < 0 ? "Card paid" : "Paid from") : kind === "record_transfer"
       ? (active.cents < 0 ? "Transfer to" : "Transfer from") : "Post to";
     $("#income-fields").hidden = $("#income-description").disabled = kind !== "income";
@@ -212,12 +217,13 @@ function choice(kind, id, title, hint, repayment = false, account = "") {
     $("#recorded-name").value = "";
     if (destinations) $("#posting").replaceChildren(new Option("Choose account…", ""),
       ...destinations.map(code => new Option(accounts.labels[code], code)));
-    if (["record_transfer", "record_repayment"].includes(kind) && destinations.length === 1) $("#posting").value = destinations[0];
+    if (["record_transfer", "record_repayment", "record_card_credit"].includes(kind) && destinations.length === 1) $("#posting").value = destinations[0];
     updateRuleConfirmation();
     $("#create-fields").hidden = $("#payee").disabled = kind !== "create" && kind !== "refund";
     $("#category-field").hidden = $("#category").disabled = kind !== "create";
     $("#expense-fields").hidden = $("#expense-description").disabled = kind !== "create";
     $("#apply").textContent = { match: "Match expense", transfer: "Link transfer", create: "Create expense",
+      record_card_credit: "Record card credit", link_card_credit: "Record and match credit",
       record_transfer: "Record transfer", record_repayment: "Record repayment", match_transfer: "Match transfer",
       payment_group: "Match payments", payment: "Match deposit", carry: "Clear item", owner: "Confirm equity", income: "Record income", refund: "Record refund" }[kind];
     $("#apply").disabled = false;
@@ -308,6 +314,7 @@ async function showReview(row, near = false) {
     row.reviewedMatches = data.match.map(expense => expense.id);
     row.transferAccounts = data.transfer_accounts || [];
     row.repaymentAccounts = data.repayment_accounts || [];
+    row.creditAccounts = data.card_credit_accounts || [];
     const recorded = data.match_transfer || [];
     const count = data.match.length + data.transfer.length + recorded.length + (data.payment?.length || 0);
     if (row.similar || count > 1 || (count && data.payment_group)) {
@@ -335,14 +342,16 @@ async function showReview(row, near = false) {
     }
     for (const other of recorded) {
       if (other.statement_id) {
-        $("#choices").append(element("p", "Repayment #" + other.repayment_id + " with " + accounts.labels[other.account] +
+        const name = other.card_credit_id ? "Card credit #" + other.card_credit_id : "Repayment #" + other.repayment_id;
+        $("#choices").append(element("p", name + " with " + accounts.labels[other.account] +
           " is reconciled in this account. Reopen its statement before matching."));
         continue;
       }
       const hint = [dateLabel(other.posted_on), bankReference(other.id, other.imported_id), other.recorded_name,
         bankDescription(other), other.bank_text && "Bank text · " + other.bank_text,
         amountLabel(-row.cents), "Already recorded · No change to balances"].filter(Boolean).join(" · ");
-      const label = other.repayment_id ? "Match repayment #" + other.repayment_id + " with " : "Match recorded transfer with ";
+      const label = other.card_credit_id ? "Match card credit #" + other.card_credit_id + " with "
+        : other.repayment_id ? "Match repayment #" + other.repayment_id + " with " : "Match recorded transfer with ";
       choice("match_transfer", other.decision_id, label + accounts.labels[other.account], hint);
     }
     for (const other of data.transfer) {
@@ -351,11 +360,19 @@ async function showReview(row, near = false) {
         amountLabel(-row.cents), "No change to spending"].filter(Boolean).join(" · ");
       choice("transfer", other.id, "Link transfer with " + accounts.labels[other.account], hint,
         other.card_repayment, other.account);
+      if (other.card_repayment) {
+        choice("link_card_credit", other.id, "Record card credit with " + accounts.labels[other.account],
+          hint + " · Use only for a Credit Card Credit with a bank offset. Uses the card date and links both rows.");
+      }
     }
     if (row.repaymentAccounts.length) {
       choice("record_repayment", "", "Record card repayment",
         "Reduce bank funds and card debt on " + dateLabel(row.posted_on) +
         ". The other side stays uncleared. Match its imported entry when it arrives.", true);
+    }
+    if (row.creditAccounts.length) {
+      choice("record_card_credit", "", "Record card credit",
+        "Use only for a Credit Card Credit with a bank offset. Keeps the card date and leaves spending unchanged.");
     }
     if (row.transferAccounts.length) {
       const direction = row.cents < 0 ? "to " : "from ";
@@ -416,6 +433,9 @@ function showUndo(row) {
   if (row.repayment_id) explanation.transfer = row.matched_transfer
     ? "Only this row returns to review. Repayment #" + row.repayment_id + " and both balances stay unchanged."
     : "Undo repayment #" + row.repayment_id + " in both accounts and return this row to review?";
+  if (row.card_credit_id) explanation.transfer = row.matched_transfer
+    ? "Only this row returns to review. Card credit #" + row.card_credit_id + " and both balances stay unchanged."
+    : "Undo card credit #" + row.card_credit_id + " in both accounts and return this row to review?";
   if (row.direct_account) explanation.payment = "Only the bank row returns to review. Payment #" + row.payment_id +
     " stays in the register and on its invoices.";
   $("#undo-title").textContent = row.matched_transfer || row.direct_account ? "Unmatch bank entry?" : "Undo review?";
@@ -502,13 +522,14 @@ $("#review-form").onsubmit = event => {
   else if (!$("#posting").disabled) body.account = $("#posting").value;
   else body.target = Number(option.dataset.id);
   save(event.target, "decide", body, { match: "Expense matched", transfer: "Transfer linked",
+    record_card_credit: "Card credit recorded", link_card_credit: "Card credit recorded and matched",
     record_repayment: "Card repayment recorded", record_transfer: "Transfer recorded", match_transfer: "Transfer matched",
     create: "Expense created", payment_group: "Payments matched", payment: "Deposit matched" }[body.kind] || "Entry reviewed");
 };
 $("#undo-form").onsubmit = event => {
   event.preventDefault();
   const link = active.deposit_id ? { deposit_id: active.deposit_id } : { decision_id: active.decision_id };
-  save(event.target, "undo", link, active.direct_account ? "Payment unmatched" : active.matched_transfer ? "Transfer unmatched" : "Review undone");
+  save(event.target, "undo", link, active.direct_account ? "Payment unmatched" : active.matched_transfer ? (active.card_credit_id ? "Card credit unmatched" : "Transfer unmatched") : "Review undone");
 };
 for (const dialog of document.querySelectorAll("dialog")) {
   dialog.querySelector(".cancel").onclick = () => dialog.close();

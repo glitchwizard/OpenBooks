@@ -14,7 +14,7 @@ from expenses import amount_in_cents, check_reviewed_matches, record, validate_d
 import chart
 import opening
 import statements
-from fields import TRANSACTION_DESCRIPTION_LIMIT, identifier, selection
+from fields import TRANSACTION_DESCRIPTION_LIMIT, identifier, imported_id, selection
 
 MAX_FILE = 256 * 1024
 MAX_ROWS = 1000
@@ -79,6 +79,14 @@ def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS card_repayments (
         decision_id INTEGER PRIMARY KEY REFERENCES bank_decisions(id) ON DELETE CASCADE,
         statement_id INTEGER REFERENCES statements(id)
+    )""")
+    # This credit has a bank offset but no repayment or expense refund.
+    # The card import owns the posting. Its manual bank side can clear separately.
+    db.execute("""CREATE TABLE IF NOT EXISTS card_credits (
+        decision_id INTEGER PRIMARY KEY REFERENCES bank_decisions(id) ON DELETE CASCADE,
+        statement_id INTEGER REFERENCES statements(id),
+        clearing TEXT NOT NULL DEFAULT 'Uncleared' CHECK(clearing IN ('Unknown','Uncleared','Cleared')),
+        revision INTEGER NOT NULL DEFAULT 0
     )""")
     # Keep the suggestion as confirmed, even after the rule is replaced or deleted.
     for name, kind in (("category_rule_id", "INTEGER"), ("rule_account", "TEXT"),
@@ -165,11 +173,6 @@ def import_csv(db, account, content):
     return {"added": added, "skipped": len(rows) - added}
 
 
-def imported_id(key):
-    """Only id: keys carry a bank-supplied reference. Batch fingerprints are internal."""
-    return key[3:] if key and key.startswith("id:") else None
-
-
 def queue(db):
     """One row per bank entry. Only a pair reviewed together shares a decision."""
     db.row_factory = sqlite3.Row
@@ -178,6 +181,7 @@ def queue(db):
                CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
                d.target, d.matched_transfer, d.income_description, dep.id AS deposit_id, dep.payment_id,
                dep.later_payment_on, dep.direct_account, rep.decision_id AS repayment_id,
+               cc.decision_id AS card_credit_id,
                p.invoice_id, p.invoice_numbers,
                p.invoice_labels, p.credit_remaining,
                CASE WHEN d.kind='refund' THEN d.refund_payee
@@ -187,8 +191,8 @@ def queue(db):
                d.expense_id, e.category, other.account AS paired_account, other.id AS paired_id,
                other.source_key AS paired_key,
                coalesce(c.statement_id, pc.statement_id,
-                        CASE WHEN d.matched_transfer IS NOT NULL THEN rep.statement_id END) AS statement_id,
-               coalesce(c.statement_id, oc.statement_id, pc.statement_id, rep.statement_id) AS locked
+                        CASE WHEN d.matched_transfer IS NOT NULL THEN coalesce(rep.statement_id,cc.statement_id) END) AS statement_id,
+               coalesce(c.statement_id, oc.statement_id, pc.statement_id, rep.statement_id, cc.statement_id) AS locked
         FROM bank_lines l
         LEFT JOIN deposit_summary dep ON dep.line_id = l.id
         LEFT JOIN payment_summary p ON p.id = dep.payment_id
@@ -196,6 +200,7 @@ def queue(db):
         LEFT JOIN bank_decisions d ON d.id = l.decision_id
         LEFT JOIN expenses e ON e.id = d.expense_id
         LEFT JOIN card_repayments rep ON rep.decision_id=coalesce(d.matched_transfer,d.id)
+        LEFT JOIN card_credits cc ON cc.decision_id=coalesce(d.matched_transfer,d.id)
         LEFT JOIN bank_decisions repayment ON repayment.id=rep.decision_id
         LEFT JOIN bank_decisions later ON later.matched_transfer = d.id
         LEFT JOIN bank_lines other ON other.id != l.id
@@ -246,6 +251,8 @@ def queue(db):
                 key = f"Payment #{line['payment_id']}"
             elif line["repayment_id"] and line["matched_transfer"]:
                 key = f"Repayment #{line['repayment_id']}"
+            elif line["card_credit_id"] and line["matched_transfer"]:
+                key = f"Card credit #{line['card_credit_id']}"
             line["clearing"] = statements.clearing_status(marks, key, line["statement_id"])
             continue
         account, day, cents = line["account"], line["posted_on"], line["cents"]
@@ -323,9 +330,11 @@ def transfer_candidates(db, line, near):
     result = {"transfer": [dict(row) for row in transfers]}
     recorded = db.execute("""
         SELECT b.id, b.decision_id, b.account, b.memo, b.posted_on, b.bank_text, b.source_key,
-               rep.decision_id AS repayment_id, rep.statement_id, d.recorded_name
+               rep.decision_id AS repayment_id, cc.decision_id AS card_credit_id,
+               coalesce(rep.statement_id,cc.statement_id) AS statement_id, d.recorded_name
         FROM bank_decisions d JOIN bank_lines b ON b.decision_id=d.id
         LEFT JOIN card_repayments rep ON rep.decision_id=d.id
+        LEFT JOIN card_credits cc ON cc.decision_id=d.id
         WHERE d.kind='transfer' AND d.target=? AND b.account!=d.target
           AND abs(julianday(b.posted_on)-julianday(?)) <= ? AND b.cents=?
           AND NOT EXISTS (SELECT 1 FROM bank_decisions m WHERE m.matched_transfer=d.id)
@@ -361,6 +370,7 @@ def recording_options(db, key):
             options["repayment_accounts"] = [a for a in cards if a not in unavailable]
     elif line["account"] in cards and line["cents"] > 0:
         options["repayment_accounts"] = available_banks
+        options["card_credit_accounts"] = available_banks
     return {k: v for k, v in options.items() if v}
 
 
@@ -389,7 +399,32 @@ def decide(db, fields):
         suggestion = tuple(rule)
     near = fields.get("near") is True
     repayment = kind == "record_repayment"
-    if repayment:
+    credit = kind in ("record_card_credit", "link_card_credit")
+    offset = None
+    if credit:
+        if fields.get("payee") or rule_choice:
+            raise ValueError("Confirm the card credit and bank account manually.")
+        if kind == "link_card_credit":
+            target = identifier(fields.get("target"))
+            pairs = transfer_candidates(db, line, near)["transfer"]
+            if "account" in fields or not any(r["id"] == target and r["card_repayment"] for r in pairs):
+                raise ValueError("Check both rows and dates before linking a card credit.")
+            other = pending(db, target)
+            # The positive card entry owns the date and identity in either review order.
+            if line["cents"] < 0:
+                line, other = other, line
+            ids = [line["id"]]
+            offset = other["id"]
+            target_code = other["account"]
+        else:
+            target_code = fields.get("account")
+            options = recording_options(db, line["id"])
+            if "target" in fields or target_code not in options.get("card_credit_accounts", []):
+                raise ValueError("Choose a bank account and check for an existing row within seven days.")
+        chart.check(db, line["account"], "card")
+        chart.check(db, target_code, "bank")
+        kind = "transfer"
+    elif repayment:
         target_code = fields.get("account")
         if "target" in fields or target_code not in recording_options(db, line["id"]).get("repayment_accounts", []):
             raise ValueError("Check the bank and card accounts and look for an existing repayment within seven days.")
@@ -406,9 +441,9 @@ def decide(db, fields):
         chosen = next((r for r in options if r["decision_id"] == matched_transfer), None)
         if not chosen or "account" in fields or fields.get("payee"):
             raise ValueError("That transfer match is unavailable. Refresh and check both bank references.")
-        if chosen["repayment_id"]:
+        if chosen["repayment_id"] or chosen["card_credit_id"]:
             if chosen["statement_id"]:
-                raise ValueError("Reopen the statement for this side of the repayment before matching.")
+                raise ValueError("Reopen the statement for this account before matching.")
             source, target = ("bank", "card") if line["cents"] < 0 else ("card", "bank")
             chart.check(db, line["account"], source)
             chart.check(db, chosen["account"], target)
@@ -484,6 +519,11 @@ def decide(db, fields):
                    [(decision.lastrowid, key) for key in ids])
     if repayment:
         db.execute("INSERT INTO card_repayments(decision_id) VALUES (?)", (decision.lastrowid,))
+    if credit:
+        db.execute("INSERT INTO card_credits(decision_id) VALUES (?)", (decision.lastrowid,))
+        if offset is not None:
+            # Keep a separate undo for the bank evidence, just like a later match.
+            decide(db, dict(id=offset, kind="match_transfer", target=decision.lastrowid, near=near))
     if rule_choice:
         automation.record_rule(db, line["id"], rule_choice, manual=True)
 
@@ -507,6 +547,11 @@ def undo(db, key):
         WHERE d.id=? AND r.statement_id IS NOT NULL
     """, (key,)).fetchone():
         raise ValueError("Reopen the statement for the other side of the repayment first.")
+    if db.execute("""
+        SELECT 1 FROM bank_decisions d JOIN card_credits c ON c.decision_id=coalesce(d.matched_transfer,d.id)
+        WHERE d.id=? AND c.statement_id IS NOT NULL
+    """, (key,)).fetchone():
+        raise ValueError("Reopen the bank statement before changing this card credit.")
     decision = db.execute("SELECT kind, expense_id FROM bank_decisions WHERE id = ?", (key,)).fetchone()
     if decision is None:
         raise ValueError("That decision has already been undone. Refresh the list.")
