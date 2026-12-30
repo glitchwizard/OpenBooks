@@ -40,7 +40,7 @@ In **Create invoice**, enter an **Invoice reference** if the customer uses a spe
 
 The invoice list shows **Overdue** beside **Open** or **Partial** when a balance remains past its due date. The list uses your computer’s local date when it loads. A disputed invoice keeps its **Disputed** label. Viewing the list sends no reminders. For balances on a specific date, use **Aging**.
 
-Choose **View** beside the Willow Studio invoice, then **Record payment**. Replace the suggested $120 with $50 and keep today’s date. Choose **Record payment** to save. The customer now owes **$70**.
+Choose **View** beside the Willow Studio invoice, then **Record payment**. Replace the suggested $120 with $50. Keep today’s date and leave **Deposit to** set to **Undeposited payments**. Choose **Record payment** to save. The customer now owes **$70**.
 
 When one payment covers several open invoices for the same customer, choose **Apply to multiple invoices**. Enter the full amount received and each portion. Leave unused invoices blank. Check for **Fully allocated** before saving. Match the whole deposit once in Bank review. Undoing the payment from any of its invoices reverses every portion.
 
@@ -54,6 +54,10 @@ YYYY-MM-DD,Willow Studio payment,50.00,willow-1
 ```
 
 Confirm the import, review the credit and select the payment for Willow Studio. Choose **Match deposit**. The outstanding balance stays at **$70**. The deposit is evidence of the payment already entered.
+
+For a separate payment that belongs directly in Savings, choose **Savings** under **Deposit to** when recording it. In **Reconcile**, select Savings. Look for a manual payment with its number and **No bank match**. It stays uncleared until you check it against a statement. When the bank credit arrives, match it to that payment in **Bank review**. Clear the payment once, using a statement that covers both dates. If you already cleared it, reopen the statement before matching.
+
+Use **Unmatch** in **Reviewed** to return just the imported credit to review. The original payment stays in Savings and on its invoices. To remove that payment too, open the invoice and choose **Undo** after undoing any credit applications.
 
 If the bank combines $60 from Oak Studio and $40 from Elm Studio into a single $100 credit, choose **Combine customer payments**. Check the names, payment numbers, dates and amounts against the deposit record. Select the two receipts and check for **Matches deposit** before choosing **Match payments**. If several sets add up to $100, use the payment references to identify the right set. Leave the row pending when the evidence is unclear.
 

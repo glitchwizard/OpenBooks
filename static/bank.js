@@ -38,6 +38,7 @@ function suggestion(row) {
   if (row.target) return ({ carry: "Opening item", income: "Income", owner: "Owner" })[row.kind]
     + " · " + (row.kind === "carry" ? row.target : accounts.labels[row.target]);
   if (row.kind === "payment") {
+    if (row.direct_account) return "Payment #" + row.payment_id + " · Matched in " + accounts.labels[row.direct_account];
     if (row.payments) return row.payments.length + " payments · One deposit";
     const split = row.invoice_numbers.includes(",");
     const invoices = (split ? "Invoices " : "Invoice ") + row.invoice_labels;
@@ -104,7 +105,7 @@ function render() {
     else if (row.similar || row.matches + row.transfers > 1) detail.classList.add("caution");
     else if (row.matches || row.transfers || row.suggested) detail.classList.add(row.transfers ? "transfer" : "match");
     const amount = element("strong", amountLabel(row.cents), "amount" + (row.cents > 0 ? " credit" : ""));
-    const undo = row.matched_transfer ? "Unmatch" : "Undo";
+    const undo = row.matched_transfer || row.direct_account ? "Unmatch" : "Undo";
     const button = element("button", reviewed ? undo : "Review", "secondary");
     const action = button.textContent + " " + bankDescription(row) + " on " + row.posted_on + " in " + row.account;
     button.setAttribute("aria-label", action + " · " + reference);
@@ -314,6 +315,11 @@ async function showReview(row, near = false) {
       ? "Compare the dates and accounts before linking. Confirm only one decision."
       : row.cents > 0 ? "Check the source before recording a credit. You can leave it pending."
       : near ? "No nearby match found. Check your records before creating an expense." : "No exact match found. Check for a different payment date before creating an expense.";
+    if (data.cleared_payments) {
+      const ids = data.cleared_payments.map(p => "#" + p.id).join(", ");
+      $("#reason").textContent = "Already cleared in this account · Payment " + ids +
+        ". Check for duplicate income. Reopen the relevant statement before matching a cleared payment.";
+    }
     for (const item of data.carry || []) {
       choice("carry", item.ref, "Clear opening item · " + item.ref, item.invoice_ref ? "Invoice " + item.invoice_ref + " · Paid " + item.paid_on + " · No new income" : "Already included in the opening balance");
     }
@@ -344,13 +350,14 @@ async function showReview(row, near = false) {
     for (const payment of data.payment || []) {
       const split = payment.invoice_numbers.includes(",");
       const later = payment.paid_on > row.posted_on;
-      const byPayment = split || payment.credit_remaining || later;
+      const byPayment = split || payment.credit_remaining || later || payment.direct_account;
       const label = byPayment ? "Match payment #" + payment.id : "Match invoice " + payment.invoice_labels;
       const detail = byPayment ? (split ? "Invoices " : "Invoice ") + payment.invoice_labels : "Payment #" + payment.id;
       choice("payment", payment.id, label + " · " + payment.customer,
         dateLabel(payment.paid_on) + " · " + detail +
           (payment.credit_remaining ? " · " + money(payment.credit_remaining) + " credit left" : "") +
-          (later ? " · After the bank credit. Check the reference. This enters the register on the payment date."
+          (payment.direct_account ? " · Already in " + accounts.labels[payment.direct_account] + ". Balances stay unchanged."
+            : later ? " · After the bank credit. Check the reference. This enters the register on the payment date."
             : " · Already recorded"));
     }
     if (data.payment_group) paymentGroup(data.payment_group);
@@ -390,13 +397,15 @@ function showUndo(row) {
   } else if (row.kind === "transfer" && row.target) {
     explanation.transfer = suggestion(row) + ". Undo reverses this transfer in both accounts and returns this entry to review.";
   }
-  $("#undo-title").textContent = row.matched_transfer ? "Unmatch bank entry?" : "Undo review?";
+  if (row.direct_account) explanation.payment = "Only the bank row returns to review. Payment #" + row.payment_id +
+    " stays in the register and on its invoices.";
+  $("#undo-title").textContent = row.matched_transfer || row.direct_account ? "Unmatch bank entry?" : "Undo review?";
   const details = [bankDescription(row), row.account, amountLabel(row.cents), transactionReference(row), row.confirmed_rule];
   if (row.later_payment_on) details.push("Bank " + dateLabel(row.posted_on),
     "Payment #" + row.payment_id + " · In books " + dateLabel(row.later_payment_on));
   $("#undo-text").textContent = details.filter(Boolean).join(" · ") + ". " +
     (explanation[row.kind] || "Reverse this decision and return the row to review.");
-  $("#confirm-undo").textContent = row.matched_transfer ? "Unmatch"
+  $("#confirm-undo").textContent = row.matched_transfer || row.direct_account ? "Unmatch"
     : row.kind === "create" ? "Remove expense" : "Undo review";
   $("#undo").showModal();
 }
@@ -480,7 +489,7 @@ $("#review-form").onsubmit = event => {
 $("#undo-form").onsubmit = event => {
   event.preventDefault();
   const link = active.deposit_id ? { deposit_id: active.deposit_id } : { decision_id: active.decision_id };
-  save(event.target, "undo", link, active.matched_transfer ? "Transfer unmatched" : "Review undone");
+  save(event.target, "undo", link, active.direct_account ? "Payment unmatched" : active.matched_transfer ? "Transfer unmatched" : "Review undone");
 };
 for (const dialog of document.querySelectorAll("dialog")) {
   dialog.querySelector(".cancel").onclick = () => dialog.close();

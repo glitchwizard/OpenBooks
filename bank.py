@@ -170,7 +170,7 @@ def queue(db):
         SELECT l.id, l.account, l.posted_on, l.memo, l.bank_text, l.source_key, l.cents, l.decision_id,
                CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
                d.target, d.matched_transfer, d.income_description, dep.id AS deposit_id, dep.payment_id,
-               dep.later_payment_on,
+               dep.later_payment_on, dep.direct_account,
                p.invoice_id, p.invoice_numbers,
                p.invoice_labels, p.credit_remaining,
                CASE WHEN d.kind='refund' THEN d.refund_payee
@@ -178,10 +178,11 @@ def queue(db):
                d.category_rule_id, d.rule_account, d.rule_memo, d.rule_category,
                d.expense_id, e.category, other.account AS paired_account, other.id AS paired_id,
                other.source_key AS paired_key,
-               coalesce(c.statement_id, oc.statement_id) AS locked
+               coalesce(c.statement_id, oc.statement_id, pc.statement_id) AS locked
         FROM bank_lines l
         LEFT JOIN deposit_summary dep ON dep.line_id = l.id
         LEFT JOIN payment_summary p ON p.id = dep.payment_id
+        LEFT JOIN payment_clearances pc ON pc.payment_id=dep.payment_id
         LEFT JOIN bank_decisions d ON d.id = l.decision_id
         LEFT JOIN expenses e ON e.id = d.expense_id
         LEFT JOIN bank_decisions later ON later.matched_transfer = d.id
@@ -205,10 +206,13 @@ def queue(db):
                       if r["kind"] == "transfer" and r["target"] and not r["paired_id"])
     deposits = Counter()
     by_day = {}
-    for payment in billing.payments_available(db):
+    for payment in billing.payments_available(db, include_direct=True):
+        if payment["statement_id"]:
+            continue
         day, amount = payment["paid_on"], payment["cents"]
-        deposits[day, amount] += 1
-        by_day.setdefault(day, []).append(amount)
+        deposits[payment["direct_account"], day, amount] += 1
+        if not payment["direct_account"]:
+            by_day.setdefault(day, []).append(amount)
     second = {day: sorted(values)[1] for day, values in by_day.items() if len(values) >= 2}
     rules = {(r["account"], r["normalized"]): r for r in db.execute("SELECT * FROM category_rules")}
     all_rows = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines)
@@ -229,7 +233,7 @@ def queue(db):
                              + sum(available[a, day, -cents] for a in accounts if a != account))
         line["matches"] = expenses[day, cents, account] + expenses[day, cents, None]
         if account not in cards:
-            line["matches"] += deposits[day, cents]
+            line["matches"] += deposits[None, day, cents] + deposits[account, day, cents]
             if day in second and cents > second[day]:
                 line["check_group"] = True
         if cents < 0:
@@ -270,13 +274,18 @@ def candidates(db, key, near=False):
         result["carry"] = carry
     if line["cents"] > 0 and line["account"] not in chart.codes(db, "card"):
         posted = date.fromisoformat(day)
-        eligible = [dict(p) for p in billing.payments_available(db)
-                    if abs((posted - date.fromisoformat(p["paid_on"])).days) <= (7 if near else 0)]
+        eligible = [dict(p) for p in billing.payments_available(db, include_direct=True)
+                    if p["direct_account"] in (None, line["account"])
+                    and abs((posted - date.fromisoformat(p["paid_on"])).days) <= (7 if near else 0)]
         eligible.sort(key=lambda r: r["paid_on"] != day)
-        result["payment"] = [p for p in eligible if p["cents"] == line["cents"]]
+        exact = [p for p in eligible if p["cents"] == line["cents"]]
+        result["payment"] = [p for p in exact if not p["statement_id"]]
+        # Also hold automatic rules when a direct receipt is already reconciled.
+        if any(p["statement_id"] for p in exact):
+            result["cleared_payments"] = [p for p in exact if p["statement_id"]]
         # Never guess a subset. A possible batch also holds automatic posting for review.
         # Only individual matches can explain a receipt dated after the credit.
-        smaller = [p for p in eligible if p["paid_on"] <= day and p["cents"] < line["cents"]]
+        smaller = [p for p in eligible if not p["direct_account"] and p["paid_on"] <= day and p["cents"] < line["cents"]]
         if len(smaller) >= 2:
             result["payment_group"] = smaller
     return result
@@ -433,6 +442,7 @@ def undo_deposit(db, key):
     if not db.execute("""
         DELETE FROM deposit_links WHERE line_id = (SELECT line_id FROM deposit_summary WHERE id = ?)
         AND line_id NOT IN (SELECT line_id FROM cleared)
+        AND payment_id NOT IN (SELECT payment_id FROM payment_clearances)
     """, (identifier(key),)).rowcount:
         raise ValueError("Check the deposit link or reopen its statement first.")
 

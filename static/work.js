@@ -663,9 +663,12 @@
     const hint = small("");
     const selected = new Set();
     const available = data.lines.filter(r => !r.statement_id);
-    const bookDate = r => r.later_payment_on || r.posted_on;
-    const entryDates = r => r.later_payment_on
-      ? "Bank " + fmt(r.posted_on) + " · In books " + fmt(r.later_payment_on) : fmt(r.posted_on);
+    const bookDate = r => r.matched_on > r.posted_on ? r.matched_on : r.later_payment_on || r.posted_on;
+    function entryDates(r) {
+      if (r.payment_id) return r.id + " · Manual · " + fmt(r.posted_on) +
+        (r.bank_id ? " · Bank row #" + r.bank_id + " · " + fmt(r.matched_on) : " · No bank match");
+      return r.later_payment_on ? "Bank " + fmt(r.posted_on) + " · In books " + fmt(r.later_payment_on) : fmt(r.posted_on);
+    }
 
     function calculate() {
       const before = parseBalance(opening.value);
@@ -681,7 +684,7 @@
       const unselected = available.filter(r => r.posted_on <= date.value && !selected.has(r.id));
       pending.replaceChildren(...exceptions.map(r => row(caption("Pending · #" + r.id + " " + r.memo, fmt(r.posted_on)), price(r.cents))),
         ...unselected.filter(r => bookDate(r) > date.value).map(r =>
-          row(caption("Outstanding · #" + r.id + " " + r.memo, entryDates(r)), price(r.cents))),
+          row(caption("Outstanding · " + (r.payment_id ? "" : "#" + r.id + " ") + r.memo, entryDates(r)), price(r.cents))),
         small(exceptions.length + " pending · " + unselected.length + " unchecked through the end date"));
       const invalidDate = !date.validity.valid || (prior && date.value <= prior.ended_on);
       submit.disabled = !!invalidDate || delta !== 0;
@@ -704,7 +707,9 @@
 
     function finish() {
       const body = { account, ended_on: date.value, opening: decimal(sign * parseBalance(opening.value)),
-        closing: decimal(sign * parseBalance(closing.value)), note: noteInput.value, entries: [...selected] };
+        closing: decimal(sign * parseBalance(closing.value)), note: noteInput.value,
+        entries: [...selected].filter(Number.isInteger),
+        payment_ids: available.filter(r => r.payment_id && selected.has(r.id)).map(r => r.payment_id) };
       if (count.value || debits.value || credits.value || sourceStart.value) {
         if (!count.value || !debits.value || !credits.value || !sourceStart.value) {
           notify("Enter all four statement checks, including zeros."); return;
@@ -722,7 +727,8 @@
       fmt(s.start) + " · Count and totals checked · " + s.checked + " entries · " + money(s.outflow) + " out · " + money(s.inflow) + " in"),
       s.deferred ? small("Outstanding rows at close · " + s.deferred) : null, s.note ? note(s.note) : null);
     const session = s => "Session #" + s.id + " · " + fmt(s.ended_on);
-    const entryLabel = r => entryDates(r) + (cardAccount ? " · Card row #" : " · Bank row #") + r.id;
+    const entryLabel = r => r.payment_id ? entryDates(r)
+      : entryDates(r) + (cardAccount ? " · Card row #" : " · Bank row #") + r.id;
     function followUp(r) {
       const { state, next, current } = r.follow_up;
       if (state === "unverified") return small("Row link unverified");
@@ -996,15 +1002,20 @@
     }
     hold.onchange = split.onchange = total.oninput = amounts.oninput = update;
     update();
+    const holding = "Undeposited payments";
+    const banks = data.accounts.filter(code => !data.cards.includes(code));
+    const destination = choices("deposit_to", [holding, ...banks], holding);
     editor("Record payment", [
       caption(inv.customer + " · Invoice " + invoiceLabel(inv), "Remaining balance " + money(inv.balance)),
       box("pair", field("Amount received ($)", total), date),
+      field("Deposit to", destination),
       others.length ? h("label", { className: "option" }, split, "Apply to multiple invoices") : null,
       h("label", { className: "option" }, hold, "Keep remainder as customer credit"),
       amounts, creditAccount,
-      note("Record money already received. Match the full deposit once in Bank review.")
+      note("Choose a bank to enter this payment in its register as uncleared. For a combined deposit, keep Undeposited payments.")
     ], "Record payment", () => {
       const body = { amount: total.value.trim(), paid_on: date.lastChild.value };
+      if (destination.value !== holding) body.deposit_to = destination.value;
       if (split.checked || hold.checked) {
         if (split.checked && selected().length < 2) throw new Error("Enter another allocation or uncheck Apply to multiple invoices.");
         body.allocations = selected().map(({ invoice, control }) => ({
@@ -1085,14 +1096,18 @@
       const detail = p.credit_cents ? " · " + money(p.total_cents) + " received · " + money(p.credit_remaining) +
         " credit left · Applied to " + p.invoice_labels :
         split ? " · " + money(p.total_cents) + " across invoices " + p.invoice_labels : "";
-      const locked = p.account || p.credit_remaining !== p.credit_cents;
-      items.push(row(caption("Payment #" + p.id + " · " + fmt(p.paid_on) + detail,
-        p.account ? "Matched · " + p.account + " · " + p.memo : "No deposit linked"),
+      const locked = p.account || p.statement_id || p.credit_remaining !== p.credit_cents;
+      const bank = data.labels[p.direct_account] || p.direct_account;
+      const status = p.direct_account ? "Recorded in " + bank + (p.statement_id ? " · Cleared" : " · Uncleared") +
+        (p.account ? " · Matched · " + p.memo : " · No bank match") :
+        p.account ? "Matched · " + p.account + " · " + p.memo : "No deposit linked";
+      items.push(row(caption("Payment #" + p.id + " · " + fmt(p.paid_on) + detail, status),
         price(-p.cents), locked ? null : action("Undo", () => confirmAction("Undo payment?",
-          split ? "Remove the entire " + money(p.total_cents) + " payment from invoices " + p.invoice_labels +
+          (p.direct_account ? "This also removes " + money(p.total_cents) + " from the " + bank + " register. " : "") +
+          (split ? "Remove the entire " + money(p.total_cents) + " payment from invoices " + p.invoice_labels +
             (p.credit_cents ? " and remove the " + money(p.credit_cents) + " credit" : "") +
             "? This restores each balance and moves no funds." :
-            "The amount due will increase by " + money(p.cents) + ". This does not move funds.",
+            "The amount due will increase by " + money(p.cents) + ". This does not move funds."),
           "Undo payment", "remove-payment", { id: p.id }, "Payment removed"), "plain")));
     }
     items.push(row(strong("Balance due"), price(inv.balance)));

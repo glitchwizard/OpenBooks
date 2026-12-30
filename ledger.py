@@ -76,20 +76,21 @@ def events(db):
             yield f"Expense {key} category", day, payee, {original: -cents, category: cents}
     payments = db.execute("""
         SELECT p.id,p.paid_on,p.cents,p.invoice_id,i.id,i.customer,coalesce(a.account,'Services'),part.cents,
-               c.account,c.cents
+               c.account,c.cents,coalesce(dp.account,'Undeposited payments')
         FROM payments p LEFT JOIN payment_allocations part ON part.payment_id=p.id
         LEFT JOIN payment_credits c ON c.payment_id=p.id
+        LEFT JOIN direct_payments dp ON dp.payment_id=p.id
         LEFT JOIN invoices i ON i.id=part.invoice_id LEFT JOIN invoice_income a ON a.invoice=i.id
         ORDER BY p.id,i.id
     """)
     for key, group in groupby(payments, lambda row: row[0]):
         rows = list(group)
-        _, day, total, first, _, customer, _, _, held, credit = rows[0]
-        amounts = defaultdict(int, {"Undeposited payments": total})
+        _, day, total, first, _, customer, _, _, held, credit, destination = rows[0]
+        amounts = defaultdict(int, {destination: total})
         if credit:
             amounts[held] -= credit
         numbers = []
-        for _, _, _, _, invoice, party, income, cents, _, _ in rows:
+        for _, _, _, _, invoice, party, income, cents, _, _, _ in rows:
             if not invoice or party != customer:
                 raise ValueError("Check the invoices attached to this payment.")
             amounts[income] -= cents
@@ -114,9 +115,9 @@ def events(db):
     """):
         if income != held:
             yield f"Opening credit {key}", day, f"{ref} · Invoice {invoice}", {held: cents, income: -cents}
-    for key, day, account, cents, memo, kind, target, payments, total in db.execute("""
+    for key, day, account, cents, memo, kind, target, payments, total, direct in db.execute("""
         SELECT b.id,coalesce(p.later_payment_on,b.posted_on),b.account,b.cents,b.memo,
-               d.kind,d.target,p.payment_ids,p.cents
+               d.kind,d.target,p.payment_ids,p.cents,p.direct_account
         FROM bank_lines b LEFT JOIN bank_decisions d ON d.id=b.decision_id
         LEFT JOIN deposit_summary p ON p.line_id=b.id
         WHERE p.id IS NOT NULL OR (d.kind IN ('transfer','income','owner','refund')
@@ -125,6 +126,11 @@ def events(db):
         if payments:
             if total != cents:
                 raise ValueError("The linked payments do not equal the deposit.")
+            if direct:
+                if direct != account or "," in payments:
+                    raise ValueError("Check the account and payment on this bank match.")
+                # The payment already posted to this bank. The link adds evidence only.
+                continue
             target = "Undeposited payments"
             label = "Payments" if "," in payments else "Payment"
             memo = f"{label} {payments} · {memo}"

@@ -30,6 +30,10 @@ def initialize(db):
             statement_id INTEGER NOT NULL REFERENCES statements(id)
         )
     """)
+    db.execute("""CREATE TABLE IF NOT EXISTS payment_clearances (
+        payment_id INTEGER PRIMARY KEY REFERENCES direct_payments(payment_id),
+        statement_id INTEGER NOT NULL REFERENCES statements(id)
+    )""")
 
 
 def balance(text):
@@ -42,7 +46,9 @@ def balance(text):
 
 def history(db, account):
     return [dict(r) for r in db.execute("""
-        SELECT s.*, v.note, v.start, v.outflow, v.inflow, v.count AS checked, v.deferred, count(c.line_id) AS entries FROM statements s
+        SELECT s.*, v.note, v.start, v.outflow, v.inflow, v.count AS checked, v.deferred,
+               count(c.line_id) + (SELECT count(*) FROM payment_clearances WHERE statement_id=s.id) AS entries
+        FROM statements s
         LEFT JOIN coverage v ON v.statement=s.id
         LEFT JOIN cleared c ON c.statement_id = s.id
         WHERE s.account = ? GROUP BY s.id ORDER BY s.ended_on DESC
@@ -56,6 +62,10 @@ def attach_clearances(db, account, retired, statements, lines):
     identities = {r["id"]: r for r in db.execute("""
         SELECT id, source_key, posted_on, memo, cents FROM bank_lines WHERE account=?
     """, (account,))}
+    # The same payment may acquire or lose bank evidence after reopening.
+    for line in lines:
+        if "payment_id" in line:
+            identities[line["id"]] = {k: line[k] for k in ("id", "payment_id", "posted_on", "memo", "cents")}
     reviewed = {line["id"]: line["statement_id"] for line in lines}
     active = {s["id"]: {"id": s["id"], "ended_on": s["ended_on"]} for s in statements}
     # Statement numbers are allocated on finish. Walking backwards keeps the
@@ -85,6 +95,23 @@ def attach_clearances(db, account, retired, statements, lines):
             later[key] = session
 
 
+def direct_register(db, account):
+    """A payment owns this register entry even after it matches an imported credit."""
+    return [dict(row) for row in db.execute("""
+        SELECT 'Payment #' || p.id AS id, p.id AS payment_id, p.paid_on AS posted_on, i.customer AS memo,
+               p.cents, pc.statement_id, d.line_id AS bank_id, b.posted_on AS matched_on,
+               d.id AS deposit_id, NULL AS decision_id, NULL AS later_payment_on
+        FROM direct_payments dp JOIN payments p ON p.id=dp.payment_id JOIN invoices i ON i.id=p.invoice_id
+        LEFT JOIN payment_clearances pc ON pc.payment_id=p.id
+        LEFT JOIN deposit_links d ON d.payment_id=p.id LEFT JOIN bank_lines b ON b.id=d.line_id
+        WHERE dp.account=? ORDER BY p.paid_on, p.id
+    """, (account,))]
+
+
+def register_order(row):
+    return row["posted_on"], "payment_id" in row, row.get("payment_id", row["id"])
+
+
 def reconcile_data(db, account):
     statements = history(db, account)
     lines = db.execute("""
@@ -92,7 +119,7 @@ def reconcile_data(db, account):
                d.later_payment_on
         FROM bank_lines b LEFT JOIN deposit_summary d ON d.line_id = b.id
         LEFT JOIN cleared c ON c.line_id = b.id
-        WHERE b.account = ? AND (b.decision_id IS NOT NULL OR d.id IS NOT NULL)
+        WHERE b.account = ? AND d.direct_account IS NULL AND (b.decision_id IS NOT NULL OR d.id IS NOT NULL)
         ORDER BY b.posted_on, b.id
     """, (account,))
     opening = db.execute("SELECT statement FROM opening_bank WHERE account=?", (account,)).fetchone()
@@ -102,7 +129,8 @@ def reconcile_data(db, account):
     """, (account,))
     retired = [dict(json.loads(r[0]), reopened=r[1]) for r in db.execute(
         "SELECT snapshot,reopened FROM retired_statements WHERE account=? ORDER BY id DESC", (account,))]
-    reviewed = [dict(r) for r in lines]
+    reviewed = [dict(r) for r in lines] + direct_register(db, account)
+    reviewed.sort(key=register_order)
     attach_clearances(db, account, retired, statements, reviewed)
     return {"retired": retired, "history": statements, "lines": reviewed,
             "pending": [dict(r) for r in pending], "opening": opening[0] if opening else None}
@@ -121,14 +149,17 @@ def finish(db, fields):
     if not prior and current["opening"] is not None and opening != current["opening"]:
         raise ValueError("Start with the imported statement balance.")
     outstanding = {r["id"]: r for r in current["lines"] if not r["statement_id"] and r["posted_on"] <= end}
-    eligible = {key: r for key, r in outstanding.items() if not r["later_payment_on"] or r["later_payment_on"] <= end}
-    ids = selection(fields.get("entries"), allow_empty=True)
+    eligible = {key: r for key, r in outstanding.items()
+                if (r["later_payment_on"] or r.get("matched_on") or "") <= end}
+    bank_ids = selection(fields.get("entries"), allow_empty=True)
+    payment_ids = selection(fields.get("payment_ids", []), allow_empty=True)
+    ids = bank_ids + [f"Payment #{n}" for n in payment_ids]
     if any(key not in eligible for key in ids):
         raise ValueError("A selection is unavailable. Check the account, date and cleared entries.")
     if opening + sum(eligible[key]["cents"] for key in ids) != closing:
         raise ValueError("The difference must be exactly $0.00 before finishing.")
     pending = [r["id"] for r in current["pending"] if r["posted_on"] <= end]
-    deferred = sorted(set(outstanding).difference(ids).union(pending))
+    deferred = sorted(set(outstanding).difference(ids).union(pending), key=lambda k: (isinstance(k, str), k))
     note = fields.get("note", "")
     if not isinstance(note, str) or len(note) > 500 or (pending and not note.strip()):
         raise ValueError("Explain outstanding rows through the statement date in up to 500 characters.")
@@ -152,7 +183,9 @@ def finish(db, fields):
                      (account, end, opening, closing)).lastrowid
     db.execute("INSERT INTO coverage VALUES (?,?,?,?,?,?,?)",
                (key, start, outflow, inflow, count, note.strip(), ", ".join(map(str, deferred))))
-    db.executemany("INSERT INTO cleared(statement_id, line_id) VALUES (?, ?)", [(key, i) for i in ids])
+    db.executemany("INSERT INTO cleared(statement_id, line_id) VALUES (?, ?)", [(key, i) for i in bank_ids])
+    db.executemany("INSERT INTO payment_clearances(statement_id, payment_id) VALUES (?, ?)",
+                   [(key, i) for i in payment_ids])
 
 
 def reopen(db, fields):
@@ -164,9 +197,12 @@ def reopen(db, fields):
         SELECT b.id,b.posted_on,b.memo,b.cents,b.source_key,d.later_payment_on
         FROM bank_lines b JOIN cleared c ON c.line_id=b.id LEFT JOIN deposit_summary d ON d.line_id=b.id
         WHERE c.statement_id=? ORDER BY b.posted_on,b.id""", (key,))]
+    details.extend(r for r in direct_register(db, prior[0]["account"]) if r["statement_id"] == key)
+    details.sort(key=register_order)
     db.execute("INSERT INTO retired_statements(id,account,snapshot) VALUES (?,?,?)",
                (key, prior[0]["account"], json.dumps({**prior[0], "lines": details})))
     db.execute("DELETE FROM cleared WHERE statement_id=?", (key,))
+    db.execute("DELETE FROM payment_clearances WHERE statement_id=?", (key,))
     db.execute("DELETE FROM statements WHERE id=?", (key,))
 
 

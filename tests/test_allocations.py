@@ -157,6 +157,116 @@ class AllocationTests(LocalServer):
         self.assertEqual(self.books()["financials"]["income"], 1500)
         self.assertEqual(len(self.get("activity?entity=payment_allocations&action=delete")["events"]), 2)
 
+    def test_direct_payment_keeps_one_bank_posting_through_match_restore_and_unmatch(self):
+        self.post("invoices/pay", **self.body, deposit_to="Savings")
+        self.assertFalse(self.get("bank")["lines"])
+        self.assertFalse(self.get("reconcile")["lines"])
+        self.assertEqual(self.balances(), {1: 0, 2: 1500, 3: 2000})
+        register = "reconcile?account=Savings"
+        original, = self.get(register)["lines"]
+        self.assertEqual((original["payment_id"], original["cents"], original["statement_id"]), (1, 8500, None))
+        self.assertIsNone(original["bank_id"])
+        journal = self.books()["entries"]
+        self.assertCountEqual([(r["account"], r["cents"]) for r in journal],
+                              [("Savings", 8500), ("Services", -6000), ("Interest", -2500)])
+        self.assertTrue(all(r["source"] == "Payment 1" and r["day"] == "2024-01-31" for r in journal))
+        csv = "date,description,amount,id\n2024-02-07,Deposit,85,s1"
+        self.post("bank/import", account="Savings", csv=csv)
+        self.assertFalse(self.get("bank?id=1")["payment"])
+        candidate, = self.get("bank?id=1&near=1")["payment"]
+        self.assertEqual((candidate["id"], candidate["direct_account"]), (1, "Savings"))
+        match = dict(id=1, kind="payment", target=1, near=True)
+        self.post("bank/decide", **match)
+        self.post("bank/decide", 400, **match)
+        self.post("invoices/remove-payment", 400, id=1)
+        row, = self.get("bank")["lines"]
+        linked, = self.get(register)["lines"]
+        self.assertEqual((linked["id"], linked["bank_id"], linked["matched_on"]), (original["id"], 1, "2024-02-07"))
+        self.assertEqual(self.books()["entries"], journal)
+        close = dict(account="Savings", opening="0", closing="85", ended_on="2024-02-07", entries=[],
+                     payment_ids=[1], count=1, start="2024-01-01", inflow="85", outflow="0")
+        self.post("reconcile/finish", 400, **dict(close, ended_on="2024-02-06"))
+        self.post("reconcile/finish", 400, **dict(close, entries=[1]))
+        self.post("reconcile/finish", **close)
+        backup = self.server.db_path.with_name("direct-copy.sqlite3")
+        with closing(sqlite3.connect(self.server.db_path)) as source, closing(sqlite3.connect(backup)) as db:
+            source.backup(db)
+        self.server.db_path = backup
+        openbooks.initialize(backup)
+        self.assertEqual(self.post("bank/import", account="Savings", csv=csv)["skipped"], 1)
+        self.assertEqual(self.get(register)["history"][0]["entries"], 1)
+        self.assertEqual(self.get("bank")["lines"][0]["locked"], 1)
+        undo = dict(deposit_id=row["deposit_id"])
+        self.post("bank/undo", 400, **undo)
+        self.post("invoices/remove-payment", 400, id=1)
+        self.post("reconcile/reopen", account="Savings", id=1)
+        self.post("bank/undo", **undo)
+        self.assertEqual(self.get(register)["lines"], [original])
+        self.assertEqual(len(self.get(register)["pending"]), 1)
+        prior, = self.get(register)["retired"][0]["lines"]
+        self.assertEqual((prior["bank_id"], prior["follow_up"]["state"]), (1, "outstanding"))
+        self.assertEqual(self.books()["entries"], journal)
+        self.assertEqual(self.get("invoices")["received"], 8500)
+        self.post("bank/decide", **match)
+        self.post("bank/undo", 400, **undo)
+        self.post("bank/undo", deposit_id=self.get("bank")["lines"][0]["deposit_id"])
+        self.post("invoices/remove-payment", id=1)
+        self.assertFalse(self.get(register)["lines"])
+        self.assertEqual(self.get(register)["retired"][0]["lines"][0]["follow_up"]["state"], "unverified")
+        self.assertEqual(self.books()["financials"]["income"], 0)
+        self.assertEqual(self.balances(), {1: 6000, 2: 4000, 3: 2000})
+
+    def test_direct_payment_validates_bank_and_protects_unmatched_statement_entry(self):
+        chart = "code,name,type,parent,active\nbank2,Reserve,bank,,yes\ncard2,Card,card,,yes\nold,Old,bank,,no"
+        self.post("books/chart", csv=chart, token=self.post("books/preview", csv=chart)["token"])
+        for bad in ("old", "card2", "Interest", "missing", "", True, None):
+            self.post("invoices/pay", 400, **self.body, deposit_to=bad)
+        self.assertFalse(self.books()["entries"])
+        credit = self.advance(deposit_to="bank2")
+        self.post("invoices/apply-credit", **credit)
+        self.assertEqual(self.books()["financials"]["income"], 8500)
+        self.assertEqual(self.get("invoices")["credits"][0]["remaining"], 0)
+        close = dict(account="bank2", opening="0", closing="85", ended_on="2024-01-31", entries=[], payment_ids=[1])
+        self.post("reconcile/finish", 400, **dict(close, account="Checking"))
+        for bad in ([True], [1, 1], [2], "1"):
+            self.post("reconcile/finish", 400, **dict(close, payment_ids=bad))
+        self.post("reconcile/finish", **close)
+        self.post("invoices/unapply-credit", id=1)
+        self.post("invoices/remove-payment", 400, id=1)
+        self.post("rules/configure", name="Income", priority=10, account="bank2", direction="in",
+                  field="description", operator="contains", pattern="shop", kind="income",
+                  destination="Services", enabled=True, auto=True)
+        self.post("bank/import", account="bank2", csv="date,description,amount,id\n2024-02-01,Shop,85,p")
+        self.assertIsNone(self.get("bank")["lines"][0]["kind"])
+        self.post("bank/decide", 400, kind="payment", id=1, target=1, near=True)
+        self.post("reconcile/reopen", account="bank2", id=1)
+        self.post("invoices/remove-payment", id=1)
+        self.post("bank/decide", 400, kind="payment", id=1, target=1, near=True)
+        self.assertEqual(self.books()["financials"]["income"], 0)
+
+    def test_direct_payment_never_groups_or_crosses_accounts_and_keeps_its_identity(self):
+        for invoice, balance, account in [(1, 6000, "Checking"), (2, 4000, "Savings"), (3, 2000, "Checking")]:
+            self.post("invoices/pay", invoice_id=invoice, amount="20", paid_on="2024-01-31",
+                      expected_balance=balance, deposit_to=account)
+        self.post("bank/import", account="Checking", csv="date,description,amount,id\n2024-01-31,Shop,20,a\n"
+                  "2024-01-31,Other,40,b\n2024-02-08,Late,20,c\n2024-01-31,Fee,-5,d")
+        keys = {r["imported_id"]: r["id"] for r in self.get("bank")["lines"]}
+        candidates = self.get(f"bank?id={keys['a']}")["payment"]
+        self.assertEqual([p["id"] for p in candidates], [1, 3])
+        self.post("bank/decide", 400, id=keys["a"], kind="payment", target=2)
+        self.post("bank/decide", 400, id=keys["c"], kind="payment", target=1, near=True)
+        self.post("bank/decide", 400, id=keys["b"], kind="payment_group", payment_ids=[1, 3])
+        self.post("bank/decide", id=keys["a"], kind="payment", target=3)
+        self.post("bank/decide", id=keys["d"], kind="create", category="Other", payee="Bank")
+        self.post("reconcile/finish", account="Checking", opening="0", closing="15", ended_on="2024-01-31",
+                  entries=[keys["d"]], payment_ids=[1], count=2, start="2024-01-01", inflow="20", outflow="5",
+                  note="Second receipt and unmatched credit outstanding")
+        view = self.get("reconcile")
+        self.assertEqual(view["history"][0]["entries"], 2)
+        self.assertEqual({r["payment_id"]: r["statement_id"] for r in view["lines"] if r.get("payment_id")},
+                         {1: 1, 3: None})
+        self.assertEqual(self.get("invoices")["received"], 6000)
+
     def test_early_credit_both_boundaries_stale_choice_and_group_date_limit(self):
         for invoice, day, balance in [(1, "2024-01-24", 6000), (2, "2024-02-07", 4000), (3, "2024-02-07", 2000)]:
             self.post("invoices/pay", invoice_id=invoice, amount="20", paid_on=day, expected_balance=balance)
