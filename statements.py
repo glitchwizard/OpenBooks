@@ -88,7 +88,8 @@ def attach_clearances(db, account, retired, statements, lines):
 def reconcile_data(db, account):
     statements = history(db, account)
     lines = db.execute("""
-        SELECT b.id, b.posted_on, b.memo, b.cents, c.statement_id, b.decision_id, d.id AS deposit_id
+        SELECT b.id, b.posted_on, b.memo, b.cents, c.statement_id, b.decision_id, d.id AS deposit_id,
+               d.later_payment_on
         FROM bank_lines b LEFT JOIN deposit_summary d ON d.line_id = b.id
         LEFT JOIN cleared c ON c.line_id = b.id
         WHERE b.account = ? AND (b.decision_id IS NOT NULL OR d.id IS NOT NULL)
@@ -119,14 +120,15 @@ def finish(db, fields):
         raise ValueError("Use the previous closing balance and a later statement date.")
     if not prior and current["opening"] is not None and opening != current["opening"]:
         raise ValueError("Start with the imported statement balance.")
-    eligible = {r["id"]: r for r in current["lines"] if not r["statement_id"] and r["posted_on"] <= end}
+    outstanding = {r["id"]: r for r in current["lines"] if not r["statement_id"] and r["posted_on"] <= end}
+    eligible = {key: r for key, r in outstanding.items() if not r["later_payment_on"] or r["later_payment_on"] <= end}
     ids = selection(fields.get("entries"), allow_empty=True)
     if any(key not in eligible for key in ids):
         raise ValueError("A selection is unavailable. Check the account, date and cleared entries.")
     if opening + sum(eligible[key]["cents"] for key in ids) != closing:
         raise ValueError("The difference must be exactly $0.00 before finishing.")
     pending = [r["id"] for r in current["pending"] if r["posted_on"] <= end]
-    deferred = sorted(set(eligible).difference(ids).union(pending))
+    deferred = sorted(set(outstanding).difference(ids).union(pending))
     note = fields.get("note", "")
     if not isinstance(note, str) or len(note) > 500 or (pending and not note.strip()):
         raise ValueError("Explain outstanding rows through the statement date in up to 500 characters.")
@@ -159,8 +161,9 @@ def reopen(db, fields):
     if not prior or prior[0]["id"] != key:
         raise ValueError("Only the latest statement in this account can be reopened.")
     details = [dict(r) for r in db.execute("""
-        SELECT b.id, posted_on, memo, cents, source_key FROM bank_lines b JOIN cleared c ON c.line_id=b.id
-        WHERE c.statement_id=? ORDER BY posted_on,b.id""", (key,))]
+        SELECT b.id,b.posted_on,b.memo,b.cents,b.source_key,d.later_payment_on
+        FROM bank_lines b JOIN cleared c ON c.line_id=b.id LEFT JOIN deposit_summary d ON d.line_id=b.id
+        WHERE c.statement_id=? ORDER BY b.posted_on,b.id""", (key,))]
     db.execute("INSERT INTO retired_statements(id,account,snapshot) VALUES (?,?,?)",
                (key, prior[0]["account"], json.dumps({**prior[0], "lines": details})))
     db.execute("DELETE FROM cleared WHERE statement_id=?", (key,))

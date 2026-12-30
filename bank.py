@@ -170,6 +170,7 @@ def queue(db):
         SELECT l.id, l.account, l.posted_on, l.memo, l.bank_text, l.source_key, l.cents, l.decision_id,
                CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
                d.target, d.matched_transfer, d.income_description, dep.id AS deposit_id, dep.payment_id,
+               dep.later_payment_on,
                p.invoice_id, p.invoice_numbers,
                p.invoice_labels, p.credit_remaining,
                CASE WHEN d.kind='refund' THEN d.refund_payee
@@ -270,11 +271,12 @@ def candidates(db, key, near=False):
     if line["cents"] > 0 and line["account"] not in chart.codes(db, "card"):
         posted = date.fromisoformat(day)
         eligible = [dict(p) for p in billing.payments_available(db)
-                    if 0 <= (posted - date.fromisoformat(p["paid_on"])).days <= (7 if near else 0)]
+                    if abs((posted - date.fromisoformat(p["paid_on"])).days) <= (7 if near else 0)]
         eligible.sort(key=lambda r: r["paid_on"] != day)
         result["payment"] = [p for p in eligible if p["cents"] == line["cents"]]
         # Never guess a subset. A possible batch also holds automatic posting for review.
-        smaller = [p for p in eligible if p["cents"] < line["cents"]]
+        # Only individual matches can explain a receipt dated after the credit.
+        smaller = [p for p in eligible if p["paid_on"] <= day and p["cents"] < line["cents"]]
         if len(smaller) >= 2:
             result["payment_group"] = smaller
     return result

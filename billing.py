@@ -31,11 +31,16 @@ def initialize_deposits(db):
     db.execute("CREATE INDEX IF NOT EXISTS deposits_by_line ON deposit_links(line_id)")
     # Bank review, the journal and statements all need one row per credit.
     # The oldest link identifies this decision until the whole set is undone.
-    db.execute("""CREATE VIEW IF NOT EXISTS deposit_summary AS
+    # Keep the imported bank date. A corrected payment dated later cannot
+    # clear the register or draw down undeposited payments before it exists.
+    db.execute("DROP VIEW IF EXISTS deposit_summary")
+    db.execute("""CREATE VIEW deposit_summary AS
         SELECT line_id, min(id) AS id, CASE WHEN count(*)=1 THEN min(payment_id) END AS payment_id,
-               group_concat(payment_id, ', ') AS payment_ids, sum(cents) AS cents
-        FROM (SELECT d.id,d.line_id,d.payment_id,p.cents FROM deposit_links d
-              JOIN payments p ON p.id=d.payment_id ORDER BY d.line_id,d.payment_id)
+               group_concat(payment_id, ', ') AS payment_ids, sum(cents) AS cents,
+               max(CASE WHEN paid_on > posted_on THEN paid_on END) AS later_payment_on
+        FROM (SELECT d.id,d.line_id,d.payment_id,p.cents,p.paid_on,b.posted_on FROM deposit_links d
+              JOIN payments p ON p.id=d.payment_id JOIN bank_lines b ON b.id=d.line_id
+              ORDER BY d.line_id,d.payment_id)
         GROUP BY line_id""")
 
 

@@ -57,7 +57,11 @@ Confirm the import, review the credit and select the payment for Willow Studio. 
 
 If the bank combines $60 from Oak Studio and $40 from Elm Studio into a single $100 credit, choose **Combine customer payments**. Check the names, payment numbers, dates and amounts against the deposit record. Select the two receipts and check for **Matches deposit** before choosing **Match payments**. If several sets add up to $100, use the payment references to identify the right set. Leave the row pending when the evidence is unclear.
 
-Review starts with the same day. **Search within 7 days** also includes payments from the preceding week. Open **Reviewed** to see the selected payments together. Clear the $100 credit once on the statement. Undoing a combined match unlinks all its payments and keeps their invoice balances unchanged. Reopen a cleared statement before undoing the match.
+Review starts with the same day. **Search within 7 days** looks in both directions for a single payment. For a combined deposit, it includes the deposit date and the preceding week. Open **Reviewed** to see the selected payments together. Clear the $100 credit once on the statement. Undoing a combined match unlinks all its payments and keeps their invoice balances unchanged. Reopen a cleared statement before undoing the match.
+
+If a bank credit arrives on January 31 and the recorded payment date is February 7, check the payment number, customer and dates before matching. An earlier payment for the same amount may also appear. If the evidence is unclear, leave the credit pending.
+
+**Reviewed** keeps January 31 as the bank date. The register and income show the payment on February 7. The January statement lists the credit as outstanding. It can clear from February 7 onward. If the statement already includes the money in January, investigate the difference before closing.
 
 You can unlink a deposit in **Reviewed**. To correct an invoice, unlink its deposits, undo its applied payments, then void it. The original invoice remains visible. Its time returns to the unbilled list for corrections.
 

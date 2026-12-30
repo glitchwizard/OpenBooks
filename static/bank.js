@@ -96,6 +96,8 @@ function render() {
         + " → " + row.rule_category));
     }
     label.append(icon, title);
+    if (row.later_payment_on) title.append(element("small",
+      "Payment #" + row.payment_id + " · In books " + dateLabel(row.later_payment_on)));
     for (const payment of row.payments || []) title.append(element("small", paymentLabel(payment)));
     const detail = element("span", suggestion(row), "suggestion");
     if (reviewed) detail.classList.add("done");
@@ -341,13 +343,15 @@ async function showReview(row, near = false) {
     }
     for (const payment of data.payment || []) {
       const split = payment.invoice_numbers.includes(",");
-      const byPayment = split || payment.credit_remaining;
+      const later = payment.paid_on > row.posted_on;
+      const byPayment = split || payment.credit_remaining || later;
       const label = byPayment ? "Match payment #" + payment.id : "Match invoice " + payment.invoice_labels;
       const detail = byPayment ? (split ? "Invoices " : "Invoice ") + payment.invoice_labels : "Payment #" + payment.id;
       choice("payment", payment.id, label + " · " + payment.customer,
         dateLabel(payment.paid_on) + " · " + detail +
           (payment.credit_remaining ? " · " + money(payment.credit_remaining) + " credit left" : "") +
-          " · Already recorded");
+          (later ? " · After the bank credit. Check the reference. This enters the register on the payment date."
+            : " · Already recorded"));
     }
     if (data.payment_group) paymentGroup(data.payment_group);
     if (row.cents < 0) {
@@ -388,6 +392,8 @@ function showUndo(row) {
   }
   $("#undo-title").textContent = row.matched_transfer ? "Unmatch bank entry?" : "Undo review?";
   const details = [bankDescription(row), row.account, amountLabel(row.cents), transactionReference(row), row.confirmed_rule];
+  if (row.later_payment_on) details.push("Bank " + dateLabel(row.posted_on),
+    "Payment #" + row.payment_id + " · In books " + dateLabel(row.later_payment_on));
   $("#undo-text").textContent = details.filter(Boolean).join(" · ") + ". " +
     (explanation[row.kind] || "Reverse this decision and return the row to review.");
   $("#confirm-undo").textContent = row.matched_transfer ? "Unmatch"
