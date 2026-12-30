@@ -81,8 +81,9 @@ function render() {
       title.append(element("small", "Recorded name · " + row.payee));
     }
     if (row.income_description) title.append(element("small", "Income line · " + row.income_description));
-    if (row.automatic || row.proposal || row.kind) title.append(element("small", row.automatic
-      ? "Automatic · " + row.automatic : row.kind ? "Manual" : "Suggested · " + row.proposal + (row.hold ? " · " + row.hold : "")));
+    if (row.automatic) title.append(element("small", "Automatic · " + row.automatic));
+    else if (row.kind) title.append(element("small", row.confirmed_rule ? "Manual · " + row.confirmed_rule : "Manual"));
+    else if (row.proposal) title.append(element("small", "Suggested · " + row.proposal + (row.hold ? " · " + row.hold : "")));
     if (row.category_rule_id) {
       title.append(element("small", "Confirmed rule #" + row.category_rule_id + " · " + row.rule_memo
         + " → " + row.rule_category));
@@ -157,7 +158,18 @@ function errorText(form, text) {
   error.textContent = text;
 }
 
-function choice(kind, id, title, hint, repayment = false) {
+function updateRuleConfirmation() {
+  const rule = active.proposal_rule;
+  const option = $("#choices input:checked");
+  const destination = option?.value === "transfer" ? option.dataset.account : $("#posting").value;
+  const matches = rule && option?.value === rule.kind && destination === rule.destination;
+  $("#confirm-rule").checked = false;
+  $("#rule-confirmation").hidden = $("#confirm-rule").disabled = !matches;
+  $("#rule-description").textContent = matches ? active.proposal : "";
+}
+$("#posting").onchange = updateRuleConfirmation;
+
+function choice(kind, id, title, hint, repayment = false, account = "") {
   const label = element("label", undefined, "choice");
   const radio = element("input");
   radio.type = "radio";
@@ -165,6 +177,7 @@ function choice(kind, id, title, hint, repayment = false) {
   radio.value = kind;
   radio.required = true;
   radio.dataset.id = id;
+  radio.dataset.account = account;
   radio.onchange = () => {
     const destinations = { income: accounts.income, refund: accounts.categories,
       owner: accounts.equity.filter(code => code !== "Retained earnings") }[kind];
@@ -174,6 +187,7 @@ function choice(kind, id, title, hint, repayment = false) {
     $("#recorded-name").value = "";
     if (destinations) $("#posting").replaceChildren(new Option("Choose account…", ""),
       ...destinations.map(code => new Option(accounts.labels[code], code)));
+    updateRuleConfirmation();
     $("#create-fields").hidden = $("#payee").disabled = kind !== "create" && kind !== "refund";
     $("#category-field").hidden = $("#category").disabled = kind !== "create";
     $("#expense-fields").hidden = $("#expense-description").disabled = kind !== "create";
@@ -203,8 +217,10 @@ async function showReview(row, near = false) {
   summary.append(element("small", row.account + " · " + dateLabel(row.posted_on)));
   summary.append(element("small", transactionReference(row)));
   if (row.bank_text) summary.append(element("small", "Bank text · " + row.bank_text));
+  if (row.proposal) summary.append(element("small", "Suggested · " + row.proposal));
   $("#summary").replaceChildren(summary, element("strong", amountLabel(row.cents)));
   $("#choices").replaceChildren();
+  updateRuleConfirmation();
   $("#warning").hidden = $("#create-fields").hidden = $("#apply").disabled = true;
   $("#payee").disabled = $("#category").disabled = true;
   $("#expense-fields").hidden = $("#expense-description").disabled = true;
@@ -239,7 +255,8 @@ async function showReview(row, near = false) {
       const hint = [dateLabel(other.posted_on), bankReference(other.id, other.imported_id),
         bankDescription(other), other.bank_text && "Bank text · " + other.bank_text,
         amountLabel(-row.cents), "No change to spending"].filter(Boolean).join(" · ");
-      choice("transfer", other.id, "Link transfer with " + accounts.labels[other.account], hint, other.card_repayment);
+      choice("transfer", other.id, "Link transfer with " + accounts.labels[other.account], hint,
+        other.card_repayment, other.account);
     }
     for (const payment of data.payment || []) {
       const split = payment.invoice_numbers.includes(",");
@@ -280,7 +297,7 @@ function showUndo(row) {
     match: "The original expense stays in your records. The bank entry will return to review.",
     create: "This removes the expense created from this bank entry, including any category change. The bank entry will return to review.",
   };
-  const details = [bankDescription(row), row.account, amountLabel(row.cents), transactionReference(row)];
+  const details = [bankDescription(row), row.account, amountLabel(row.cents), transactionReference(row), row.confirmed_rule];
   $("#undo-text").textContent = details.filter(Boolean).join(" · ") + ". " +
     (explanation[row.kind] || "Reverse this decision and return the row to review.");
   $("#confirm-undo").textContent = row.kind === "create" ? "Remove expense" : "Undo review";
@@ -340,6 +357,10 @@ $("#review-form").onsubmit = event => {
   const option = $("#choices input:checked");
   if (!option) return;
   const body = { id: active.id, kind: option.value, near: active.near };
+  if (!$("#confirm-rule").disabled && $("#confirm-rule").checked) {
+    const { id, revision } = active.proposal_rule;
+    body.bank_rule = { id, revision };
+  }
   if (!$("#recorded-name").disabled) body.payee = $("#recorded-name").value;
   if (body.kind === "income") body.description = $("#income-description").value;
   if (body.kind === "create" || body.kind === "refund") body.payee = $("#payee").value;

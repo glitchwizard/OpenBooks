@@ -28,6 +28,16 @@ Use a fresh local company. Save this example as a JSON file, then open **History
 2. Under **Rules from History**, choose **Review as new** for **Interest credit**. Review the destination and save with automatic posting off. The saved definition differs from the original in `auto`. Test the credit again to see the local result alongside the two original matches.
 3. In **Activity**, choose dates that include January 5. The unavailable period appears even when only part of it is in the selected range. It contributes zero events. No one is assigned responsibility for a gap.
 
+## Confirm a bank rule during review
+
+Open the pending row with the suggestion in **Bank review**. Choose the matching transfer, income or owner action. For a transfer, check the imported identifiers and select the other bank row. For income or equity, select the suggested account.
+
+Check **Confirm this bank rule** to record that you followed the suggestion. Choosing another row or account clears the checkbox. Leaving it unchecked records a manual decision without a rule. Confirmation applies only to this decision and leaves automatic posting settings alone.
+
+For example, a Checking rule might suggest moving $20 to Savings. If two deposits fit, confirm the rule only after identifying the correct one. Both sides in **Reviewed** show the manual decision, original rule version and originating bank row. **Undo** releases both rows. **Activity** keeps the original rule and the undo even if the rule later changes.
+
+If the suggestion changes while review is open, refresh and review it again. Earlier reviews without a recorded rule stay unattributed.
+
 ## Trace a confirmed category suggestion
 
 Save a category rule for the description `Cafe` on Checking with the category Meals. Review a Checking debit with that exact description, ignoring capitalization. Choose **Create a new expense** and keep Meals. **Reviewed** shows a manual decision with the confirmed rule number, description and category. **Activity** keeps those details and the account even if you later change the expense, remove the rule or undo the decision.

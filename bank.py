@@ -262,6 +262,7 @@ def candidates(db, key, near=False):
 
 def decide(db, fields):
     line = pending(db, fields.get("id"))
+    rule_choice = automation.confirm(db, line, fields) if "bank_rule" in fields else None
     kind = fields.get("kind")
     ids = [line["id"]]
     expense_id = target_code = None
@@ -336,6 +337,8 @@ def decide(db, fields):
     """, (kind, expense_id, target_code, refund_payee, income_description, recorded_name, *suggestion))
     db.executemany("UPDATE bank_lines SET decision_id = ? WHERE id = ?",
                    [(decision.lastrowid, key) for key in ids])
+    if rule_choice:
+        automation.record_rule(db, line["id"], rule_choice, manual=True)
 
 
 def undo_deposit(db, key):
