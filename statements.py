@@ -145,7 +145,7 @@ def add_card_credits(db, account, lines, statement_id=None):
         JOIN bank_lines b ON b.decision_id=d.id
         LEFT JOIN bank_decisions match ON match.matched_transfer=d.id
         LEFT JOIN bank_lines linked ON linked.decision_id=match.id
-        WHERE b.account=? OR d.target=?
+        WHERE b.account=? OR (d.target=? AND EXISTS (SELECT 1 FROM chart WHERE code=d.target AND kind='bank'))
     """, (account, account)):
         credit = dict(card_credit_id=row["decision_id"], credit_reference=imported_id(row["source_key"]))
         if account == row["account"]:
@@ -173,7 +173,10 @@ def clearing_marks(db):
             "SELECT line_id, payment_id, repayment_id, status, revision FROM clearing_marks"):
         key = line or (f"Payment #{payment}" if payment else f"Repayment #{repayment}")
         marks[key] = status, revision
-    for key, status, revision in db.execute("SELECT decision_id,clearing,revision FROM card_credits"):
+    for key, status, revision in db.execute("""
+            SELECT cc.decision_id, cc.clearing, cc.revision FROM card_credits cc
+            JOIN bank_decisions d ON d.id=cc.decision_id JOIN chart a ON a.code=d.target
+            WHERE a.kind='bank'"""):
         marks[f"Card credit #{key}"] = status, revision
     return marks
 

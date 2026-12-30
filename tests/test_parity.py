@@ -470,6 +470,102 @@ class ParityTests(LocalServer):
         self.post("bank/undo", decision_id=1)
         self.assertFalse(any(r.get("repayment_id") for r in self.get("reconcile?account=card1")["lines"]))
 
+    def test_equity_card_credit_keeps_both_postings_and_only_the_card_register(self):
+        self.add_cards()
+        csv = "2024-06-05,Studio reversal,26,studio-26"
+        self.upload(csv, "card1")
+        options = self.get("bank?id=1")
+        self.assertEqual(options["card_credit_equity"], ["Owner equity"])
+        self.assertNotIn("Owner equity", options["repayment_accounts"])
+        self.post("bank/decide", id=1, kind="record_card_credit", account="Owner equity")
+        row, = self.get("bank")["lines"]
+        self.assertTrue(row["equity_credit"])
+        self.assertEqual((row["card_credit_id"], row["target"], row["repayment_id"]), (1, "Owner equity", None))
+        report = "books?start=2024-06-01&end=2024-06-30"
+        books = self.get(report)
+        self.assertCountEqual([(r["day"], r["account"], r["cents"]) for r in books["entries"]],
+                              [("2024-06-05", "card1", 2600), ("2024-06-05", "Owner equity", -2600)])
+        self.assertTrue(all("Credit Card Credit #1" in r["memo"] for r in books["entries"]))
+        self.assertEqual((books["financials"]["income"], books["financials"]["expense"]), (0, 0))
+        for code in ("Checking", "Savings", "card2"):
+            self.assertFalse(self.get("reconcile?account=" + code)["lines"])
+        card, = self.get("reconcile?account=card1")["lines"]
+        self.assertEqual((card["credit_reference"], card["other_account"]), ("studio-26", "Owner equity"))
+        self.post("reconcile/mark", account="card1", id=1, token=card["clearing_token"], clearing="Cleared")
+        self.post("reconcile/finish", 400, account="Checking", entries=[], card_credit_ids=[1],
+                  opening="0", closing="-26", ended_on="2024-06-05")
+        self.post("reconcile/finish", account="card1", entries=[1], opening="0", closing="26", ended_on="2024-06-05")
+        copy = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(copy)) as target:
+            db.backup(target)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        self.assertEqual(self.upload(csv, "card1")["skipped"], 1)
+        self.assertEqual(self.get(report)["entries"], books["entries"])
+        locked, = self.get("bank")["lines"]
+        self.assertEqual((locked["card_credit_id"], locked["locked"], locked["clearing"]), (1, 1, "Reconciled"))
+        self.post("bank/undo", 400, decision_id=1)
+        self.post("reconcile/reopen", account="card1", id=1)
+        register = self.get("reconcile?account=card1")
+        self.assertEqual(register["lines"][0]["clearing"], "Cleared")
+        self.assertEqual(register["retired"][0]["lines"][0]["credit_reference"], "studio-26")
+        self.post("bank/undo", decision_id=1)
+        self.assertFalse(self.get("reconcile?account=card1")["lines"])
+        self.assertFalse(self.get("bank")["lines"][0]["kind"])
+        entries = self.get(report)["entries"]
+        self.assertEqual(len(entries), 4)
+        for account in ("card1", "Owner equity"):
+            self.assertEqual(sum(r["cents"] for r in entries if r["account"] == account), 0)
+
+    def test_equity_card_credit_has_no_bank_match_even_beside_other_credits(self):
+        self.add_cards()
+        for name in ("Contribution", "Reversal", "Refund", "Bank offset"):
+            self.upload(f"2024-06-05,{name},26,{name}", "card1")
+        targets = {"Contribution": ("owner", "Owner equity"), "Reversal": ("record_card_credit", "Owner equity"),
+                   "Refund": ("refund", "Software"), "Bank offset": ("record_card_credit", "Checking")}
+        for line in self.get("bank")["lines"]:
+            kind, code = targets[line["imported_id"]]
+            self.assertEqual(line["cents"], 2600)
+            self.post("bank/decide", id=line["id"], kind=kind, account=code)
+        rows = {r["imported_id"]: r for r in self.get("bank")["lines"]}
+        self.assertEqual(rows["Contribution"]["kind"], "owner")
+        self.assertEqual(rows["Refund"]["kind"], "refund")
+        self.assertFalse(rows["Contribution"]["card_credit_id"])
+        self.assertTrue(rows["Reversal"]["equity_credit"])
+        self.assertFalse(rows["Bank offset"]["equity_credit"])
+        self.upload("2024-06-05,Debit,-26,out")
+        debit, = [r for r in self.get("bank")["lines"] if r["imported_id"] == "out"]
+        self.assertEqual(debit["transfers"], 1)
+        bank_credit = rows["Bank offset"]["card_credit_id"]
+        option, = self.get("bank?id=" + str(debit["id"]))["match_transfer"]
+        self.assertEqual(option["card_credit_id"], bank_credit)
+        self.post("bank/decide", 400, id=debit["id"], kind="match_transfer", target=rows["Reversal"]["card_credit_id"])
+        self.post("bank/decide", id=debit["id"], kind="match_transfer", target=bank_credit)
+        entry, = self.get("reconcile?account=Checking")["lines"]
+        self.assertEqual((entry["card_credit_id"], entry["bank_id"]), (bank_credit, debit["id"]))
+
+    def test_equity_card_credit_requires_an_active_nonreserved_account_and_positive_card(self):
+        self.add_cards()
+        csv = ("code,name,type,parent,active\nmember,Member equity,equity,,yes\noldowner,Closed,equity,,no")
+        self.post("books/chart", csv=csv, token=self.post("books/preview", csv=csv)["token"])
+        self.upload("2024-06-05,Studio credit,26,c", "card1")
+        self.upload("2024-06-05,Studio debit,-26,d", "card1")
+        self.upload("2024-06-05,Deposit,26,b")
+        self.upload("2024-06-05,Payment,-26,p")
+        options = self.get("bank?id=1")
+        self.assertCountEqual(options["card_credit_equity"], ["Owner equity", "member"])
+        self.assertNotIn("Checking", options["card_credit_accounts"])
+        for key in (2, 3, 4):
+            self.assertFalse(self.get("bank?id=" + str(key)).get("card_credit_equity"))
+            self.post("bank/decide", 400, id=key, kind="record_card_credit", account="member")
+        for code in ("oldowner", "Retained earnings", "Checking", "Software", "Services", "card2"):
+            self.post("bank/decide", 400, id=1, kind="record_card_credit", account=code)
+        self.post("bank/decide", 400, id=1, kind="record_card_credit", account="member", target=4)
+        self.assertTrue(all(not r["kind"] for r in self.get("bank")["lines"]))
+        self.post("bank/decide", id=1, kind="record_card_credit", account="member")
+        entry, = self.get("reconcile?account=card1")["lines"]
+        self.assertEqual((entry["other_account"], entry["credit_reference"]), ("member", "c"))
+
     def test_card_credit_preserves_type_reference_postings_and_independent_statements(self):
         self.add_cards()
         credit = "2024-01-31,Studio credit,36,june-six"

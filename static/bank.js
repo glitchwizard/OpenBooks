@@ -33,7 +33,7 @@ function suggestion(row) {
     if (row.card_credit_id) {
       const label = "Card credit #" + row.card_credit_id + " · " + other;
       if (row.matched_transfer) return "Matched · " + label;
-      return row.paired_id ? label : label + " · Awaiting bank match";
+      return row.equity_credit || row.paired_id ? label : label + " · Awaiting bank match";
     }
     const kind = row.repayment_id ? "Repayment #" + row.repayment_id + " " : "Transfer ";
     const label = kind + (row.cents < 0 ? "to " : "from ") + other;
@@ -206,18 +206,28 @@ function choice(kind, id, title, hint, repayment = false, account = "") {
   radio.dataset.account = account;
   radio.onchange = () => {
     const destinations = { record_transfer: active.transferAccounts, record_repayment: active.repaymentAccounts,
-      record_card_credit: active.creditAccounts, income: accounts.income, refund: accounts.categories,
+      record_card_credit: [...active.creditAccounts, ...active.creditEquity],
+      income: accounts.income, refund: accounts.categories,
       owner: accounts.equity.filter(code => code !== "Retained earnings") }[kind];
     $("#destination").hidden = $("#posting").disabled = !destinations;
-    $("#posting-label").textContent = kind === "record_card_credit" ? "Offset bank account" : kind === "record_repayment"
+    $("#posting-label").textContent = kind === "record_card_credit" ? "Offset account" : kind === "record_repayment"
       ? (active.cents < 0 ? "Card paid" : "Paid from") : kind === "record_transfer"
       ? (active.cents < 0 ? "Transfer to" : "Transfer from") : "Post to";
     $("#income-fields").hidden = $("#income-description").disabled = kind !== "income";
     $("#recorded-name-field").hidden = $("#recorded-name").disabled = kind !== "income" && !repayment;
     $("#recorded-name").value = "";
-    if (destinations) $("#posting").replaceChildren(new Option("Choose account…", ""),
-      ...destinations.map(code => new Option(accounts.labels[code], code)));
-    if (["record_transfer", "record_repayment", "record_card_credit"].includes(kind) && destinations.length === 1) $("#posting").value = destinations[0];
+    if (destinations) {
+      const select = $("#posting");
+      select.replaceChildren(new Option("Choose account…", ""));
+      for (const code of destinations) {
+        let label = accounts.labels[code];
+        if (kind === "record_card_credit") {
+          label = (active.creditEquity.includes(code) ? "Equity · " : "Bank · ") + label;
+        }
+        select.add(new Option(label, code));
+      }
+      if (["record_transfer", "record_repayment"].includes(kind) && destinations.length === 1) select.value = destinations[0];
+    }
     updateRuleConfirmation();
     $("#create-fields").hidden = $("#payee").disabled = kind !== "create" && kind !== "refund";
     $("#category-field").hidden = $("#category").disabled = kind !== "create";
@@ -315,6 +325,7 @@ async function showReview(row, near = false) {
     row.transferAccounts = data.transfer_accounts || [];
     row.repaymentAccounts = data.repayment_accounts || [];
     row.creditAccounts = data.card_credit_accounts || [];
+    row.creditEquity = data.card_credit_equity || [];
     const recorded = data.match_transfer || [];
     const count = data.match.length + data.transfer.length + recorded.length + (data.payment?.length || 0);
     if (row.similar || count > 1 || (count && data.payment_group)) {
@@ -370,9 +381,9 @@ async function showReview(row, near = false) {
         "Reduce bank funds and card debt on " + dateLabel(row.posted_on) +
         ". The other side stays uncleared. Match its imported entry when it arrives.", true);
     }
-    if (row.creditAccounts.length) {
+    if (row.creditAccounts.length || row.creditEquity.length) {
       choice("record_card_credit", "", "Record card credit",
-        "Use only for a Credit Card Credit with a bank offset. Keeps the card date and leaves spending unchanged.");
+        "Choose the bank or equity account shown on the credit. Only a bank offset can match a withdrawal.");
     }
     if (row.transferAccounts.length) {
       const direction = row.cents < 0 ? "to " : "from ";
