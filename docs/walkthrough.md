@@ -26,6 +26,8 @@ Return to **Bank review** and choose **Create a new expense** for Oak Street Caf
 
 Under **Invoices**, select **Create invoice**. Check the Willow Studio entry and confirm. Two hours at $60 per hour gives a **$120 invoice**. Those minutes no longer appear under unbilled time.
 
+Check entries in the order you want them on the invoice. Each selected entry shows its line number. To move a line to the end, uncheck it and select it again. Voiding an invoice keeps its original lines in place and returns the work to the unbilled list. Older invoices without saved positions keep their previous display order.
+
 To add your own example, use **Log time**. Enter minutes and an hourly rate in US dollars. OpenBooks rounds each line to the nearest cent, with half a cent rounded up. An invoice can include several entries for the same customer.
 
 Descriptions can contain up to 2,000 characters, including spaces and line breaks. If you paste more, the editor shows how much to remove and keeps your text available for correction. To record a deliberate blank, clear the field and select **Leave description blank**. The list and invoice show **No description** with the entry number. The saved description stays empty.

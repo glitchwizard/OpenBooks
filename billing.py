@@ -37,6 +37,11 @@ def initialize(db):
             rate INTEGER NOT NULL, cents INTEGER NOT NULL, PRIMARY KEY(invoice_id, id)
         )
     """)
+    # Older invoices have no recorded selection order. Leave their positions unknown.
+    for table in ("time_entries", "voided_items"):
+        if "invoice_position" not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN invoice_position INTEGER CHECK(invoice_position > 0)")
+        db.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {table}_position ON {table}(invoice_id, invoice_position)")
     db.execute("""
         CREATE TABLE IF NOT EXISTS deposit_links (
             id INTEGER PRIMARY KEY AUTOINCREMENT, payment_id INTEGER NOT NULL UNIQUE REFERENCES payments(id),
@@ -169,12 +174,12 @@ def issue(db, fields):
             raise ValueError("The due date cannot precede the issue date.")
         db.execute("INSERT INTO terms(invoice,due) VALUES (?,?)", (invoice, due))
     income_account(db, invoice, fields)
-    for key in ids:
+    for position, key in enumerate(ids, 1):
         revision = identifier(revisions.get(str(key), 1))
         if not db.execute("""
-            UPDATE time_entries SET invoice_id = ? WHERE id = ? AND invoice_id IS NULL
+            UPDATE time_entries SET invoice_id = ?, invoice_position = ? WHERE id = ? AND invoice_id IS NULL
                 AND customer = ? AND worked_on <= ? AND revision = ?
-        """, (invoice, key, customer, issued, revision)).rowcount:
+        """, (invoice, position, key, customer, issued, revision)).rowcount:
             raise ValueError("Refresh and check the customer, invoice date and selected time entries.")
     if invoice_total(db, invoice) != fields.get("expected_cents"):
         raise ValueError("The amount changed. Refresh and review the entries again.")
@@ -198,11 +203,11 @@ def void(db, fields):
         raise ValueError("This invoice is unavailable.")
     # Keep the original invoice readable after its time is edited or billed again.
     db.execute("""
-        INSERT INTO voided_items(invoice_id, id, worked_on, description, minutes, rate, cents)
-        SELECT invoice_id, id, worked_on, description, minutes, rate, cents
+        INSERT INTO voided_items(invoice_id, id, worked_on, description, minutes, rate, cents, invoice_position)
+        SELECT invoice_id, id, worked_on, description, minutes, rate, cents, invoice_position
         FROM time_entries WHERE invoice_id = ?
     """, (key,))
-    db.execute("UPDATE time_entries SET invoice_id = NULL WHERE invoice_id = ?", (key,))
+    db.execute("UPDATE time_entries SET invoice_id = NULL, invoice_position = NULL WHERE invoice_id = ?", (key,))
 
 
 def check_application(db, key, day, amount, expected, customer):
@@ -355,11 +360,12 @@ def listing(db):
         inv["earlier"].append(dict(payment))
         inv["balance"] -= payment["cents"]
     unbilled = []
-    for row in db.execute("SELECT * FROM voided_items ORDER BY worked_on DESC, id DESC"):
+    # The date and ID tie-breakers retain the prior display for unbilled time and legacy invoices.
+    for row in db.execute("SELECT * FROM voided_items ORDER BY invoice_position, worked_on DESC, id DESC"):
         invoice = invoices[row["invoice_id"]]
         invoice["entries"].append(dict(row))
         invoice["total"] += row["cents"]
-    for row in db.execute("SELECT * FROM time_entries ORDER BY worked_on DESC, id DESC"):
+    for row in db.execute("SELECT * FROM time_entries ORDER BY invoice_position, worked_on DESC, id DESC"):
         if row["invoice_id"] is None:
             unbilled.append(dict(row))
         else:

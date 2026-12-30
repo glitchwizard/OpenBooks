@@ -58,6 +58,7 @@ summary .price { min-width: 122px; text-align: right; }
 #editor h2 { font-size: 22px; }
 #editor .item { padding: 15px 0 0; }
 #editor .caption { flex-basis: auto; }
+#editor .line-position { display: block; margin-bottom: 6px; }
 #editor .error { color: #a62a36; }
 #time-description {
   display: block; width: 100%; margin-top: 7px; padding: 10px 11px;
