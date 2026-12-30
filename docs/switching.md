@@ -145,6 +145,8 @@ date,description,amount,id
 | Shop and Return | Create an $80 Software expense. Record a $15 refund to Software. | $65 net card spending |
 | Interest | Record income to Interest | $8.65 income |
 
+When recording a refund, enter the payee if you know it. Leave it blank if the memo is all you have. In **Books → Journal**, check **Recorded name** alongside the original memo. The **Financials** export includes the name on both lines of the active entry. If you undo and record the refund again, the new name appears only on the new entry.
+
 Check references before confirming. An equal amount can belong to another transaction. For one customer payment, **Search within 7 days** includes dates before and after the credit. If the payment is dated later, the register uses the payment date. The credit stays outstanding on a statement ending between those dates. For a [combined deposit](walkthrough.md#4-match-the-deposit-without-applying-a-second-payment), choose payments dated on the deposit day or up to seven days earlier.
 
 If only one side of a card repayment has arrived, choose **Record card repayment** on the bank withdrawal or the card credit. Select the card paid or the bank that funded it. Enter the recorded name if known. Both balances change on the first row’s date. Spending and income stay the same. Check **Reconcile** in the other account for the repayment number and **No imported match**.
