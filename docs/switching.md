@@ -60,7 +60,7 @@ Use verified balance sheet accounts. Do not enter income, expenses or earlier ba
 
 ## Bring forward one customer and one purchase
 
-1. In **Books → Aging**, expand **Bring forward an open invoice**. Enter Studio, reference `INV-12`, original amount $100, issue date January 1 and due date January 31, 2024. Paste the earlier payment below and save.
+1. In **Books → Aging**, expand **Bring forward an open invoice**. Enter Studio, reference `INV-12`, original amount $100, issue date January 1 and due date January 31, 2024. Enter “Net 30” under **Payment terms**. Leave this field blank when the original terms are unknown. Aging uses only the due date. Paste the earlier payment below and save.
 
    ```csv
    date,amount
