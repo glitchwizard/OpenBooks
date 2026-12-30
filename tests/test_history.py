@@ -1825,6 +1825,59 @@ class HistoryTests(HistoryCase):
         self.assertFalse(self.post([dict(linked, id="timesheet:other", row=2)])["ready"])
         self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
 
+    def test_project_work_billed_to_another_customer_survives_restore(self):
+        studio = dict(id="customer:s", name="Studio")
+        north = dict(id="customer:n", name="North")
+        south = dict(id="customer:t", name="South")
+        work = dict(id="time:task", date=DAY, status="converted", description="Drawing",
+                    customer=north["id"], invoice="invoice:A", minutes=60, rate=5000, cents=5000)
+        billing = dict(service_customer=north["id"], billed_customer=studio["id"], evidence="Ticket 75")
+        line = dict(id="sketch", time=work["id"], cents=5000, date=DAY, service_billing=billing)
+        other = dict(id="map", cents=1000, service_billing=dict(billing, service_customer=south["id"],
+                                                              evidence="Ticket 82"))
+        bill = invoice("A", "s", 6000, lines=[line, other])
+        rows = [studio, north, south, work, bill]
+        self.save(rows)
+        self.assertEqual(self.save(rows[::-1])["counts"], {"unchanged": 5})
+        self.restore()
+        self.assertTrue(self.post(rows, "compare")["agrees"])
+        self.assertEqual(self.get()["report"]["balances"], {"customer:s": 6000})
+        self.assertEqual(set(self.get("?ref=invoice:A")["related"]), {r["id"] for r in rows[:-1]})
+        for party in (studio, north, south):
+            self.assertIn(bill["id"], self.get("?ref=" + party["id"])["related"])
+        self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
+        self.assertFalse(self.post([payment("P", "n", "A", 6000)])["ready"])
+        self.save([payment("P", "s", "A", 6000)])
+        self.assertFalse(self.get()["report"]["aging"])
+
+        # A corrected line can change the project without rewriting the earlier bill.
+        corrected = dict(bill, lines=[line, dict(id="map", cents=1000)])
+        self.save([corrected], changed=True)
+        self.restore()
+        self.assertNotIn(bill["id"], self.get("?ref=customer:t")["related"])
+        self.assertEqual([v["record"] for v in self.get("?ref=invoice:A")["versions"]], [corrected, bill])
+
+    def test_service_billing_requires_the_documented_pair_on_the_correct_line(self):
+        parties = [dict(id="customer:" + key, name="Studio") for key in ("s", "n", "t")]
+        work = dict(id="time:task", date=DAY, status="billed", description="Drawing",
+                    customer="customer:n", invoice="invoice:A", cents=5000)
+        billing = dict(service_customer="customer:n", billed_customer="customer:s", evidence="Ticket 75")
+        line = dict(id="sketch", cents=5000, date=DAY, time=work["id"], service_billing=billing)
+        bill = invoice("A", "s", 5000, lines=[line])
+        self.save([*parties, work, bill])
+        for bad in (None, [], {}, dict(billing, evidence=" "), dict(billing, evidence=4),
+                    dict(billing, service_customer="customer:missing"), dict(billing, service_customer="time:task"),
+                    dict(billing, service_customer="customer:t"), dict(billing, billed_customer="customer:t"),
+                    dict(service_customer="customer:n", billed_customer="customer:s")):
+            with self.subTest(bad=bad):
+                self.assertFalse(self.post([dict(bill, lines=[dict(line, service_billing=bad)])])["ready"])
+        for bad in (dict(work, customer="customer:t"), dict(work, invoice="invoice:B"),
+                    dict(bill, customer="customer:t"), dict(bill, lines=[dict(line, date="2024-01-30")]),
+                    dict(bill, lines=[dict(id="bare", cents=5000, time=work["id"], service_customer_label="North")]),
+                    dict(bill, cents=10000, lines=[line, dict(line, id="again")])):
+            self.assertFalse(self.post([bad])["ready"])
+        self.assertEqual(self.get()["report"]["balances"], {"customer:s": 5000})
+
     def test_converted_charge_survives_without_an_invoice_and_never_becomes_work(self):
         customer = dict(id="customer:c", name="Studio")
         work = dict(id="time:t", customer=customer["id"], date=DAY, status="converted",
