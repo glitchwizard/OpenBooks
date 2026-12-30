@@ -156,6 +156,8 @@ When the invoice independently shows the latest send date, include it in the sam
 
 Preview and saved History warn when the date is invalid, there is no linked send to check, or the latest linked send falls on another day. For example, swapping two invoices’ sends can leave both counts correct. Different send dates reveal that swap. Sends on the same day still require checking the original references.
 
+If a send names invoice A but links to invoice B’s journal entry in place of A’s, History warns on both the send and invoice A. This works even when both invoices show one send at the same time. Check the original records before correcting either link. History keeps both references as supplied. When a journal link is missing, the send count and date alone cannot verify which invoice was sent.
+
 ### Check how many payments an invoice received
 
 If an independent activity list shows two payments on one invoice, add `"invoice_activity": {"payment_events": 2}` to that invoice. Preview and saved History flag a mismatch even if a single linked payment covers the full balance. One payment applied to two invoices counts once on each. Include zero only when the source confirms no payments. Leave an unknown count absent or null.

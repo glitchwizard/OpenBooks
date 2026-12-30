@@ -2089,6 +2089,54 @@ class HistoryTests(HistoryCase):
             self.assertTrue(all(r["action"] == edit["action"] and r["time"] == edit["time"] for r in view))
             self.assertNotIn("changes", view[1])
 
+    def test_send_posting_swap_survives_restore_but_prevents_agreement_until_corrected(self):
+        rows = [dict(id="customer:one", name="Fir Studio"), account("ar", "asset"), account("work", "income")]
+        corrected, warnings = [], {}
+        for key, other in (("A", "B"), ("B", "A")):
+            journal = entry(key, "ar", "work", 2500, kind="Invoice", party="customer:one")
+            sale = invoice(key, "one", 2500, entry=journal["id"], lines=[dict(id="a", income="account:work", cents=2500)],
+                           invoice_activity=dict(sent_count=1, last_sent_date=DAY))
+            event = dict(id="activity:send" + key, action="Emailed", date=DAY, actor="Example",
+                         time=DAY + "T10:01:00Z", sent_invoice="invoice:" + other,
+                         links=["invoice:" + other, journal["id"]])
+            rows.extend([journal, sale, event])
+            corrected.append(dict(event, sent_invoice=sale["id"], links=[sale["id"], journal["id"]]))
+            note = (f"Check activity:send{key}. The send links to entry:{key}. "
+                    f"The journal entry for invoice:{other} is entry:{other}.")
+            warnings[event["id"]] = warnings[event["sent_invoice"]] = [note]
+
+        self.assertEqual(self.save(rows)["warnings"], warnings)
+        self.restore()
+        for ref, notes in warnings.items():
+            self.assertEqual(self.get("?ref=" + ref)["warnings"], notes)
+        same = self.post(rows[::-1], "compare")
+        self.assertEqual(same["warnings"], warnings)
+        self.assertFalse(same["agrees"])
+        self.assertEqual(self.save(rows[::-1])["counts"], {"unchanged": 9})
+        self.assertFalse(self.save(corrected, changed=True)["warnings"])
+        current = [r for r in rows if "sent_invoice" not in r] + corrected
+        self.assertTrue(self.post(current, "compare")["agrees"])
+        versions = self.get("?ref=activity:sendA")["versions"]
+        self.assertEqual([v["record"]["sent_invoice"] for v in versions], ["invoice:A", "invoice:B"])
+
+    def test_send_posting_check_requires_explicit_send_and_conflicting_invoice_entry(self):
+        rows = [dict(id="customer:one", name="Example"), account("ar", "asset"), account("work", "income"),
+                entry("sale", "ar", "work", 1200, kind="Invoice", party="customer:one"),
+                entry("other", "ar", "work", 1200, kind="Invoice", party="customer:one"),
+                entry("extra", "ar", "work", 1200, kind="Adjustment"),
+                invoice("A", "one", 1200, entry="entry:sale"), invoice("B", "one", 1200, entry="entry:other"),
+                invoice("C", "one", 1200)]
+
+        def event(name, **fields):
+            return dict(id="activity:" + name, date=DAY, time=DAY + "T11:30:00Z", actor="Example", **fields)
+
+        rows.extend([event("edit", action="Edited", links=["invoice:A", "entry:other"]),
+                     event("missing", action="Sent", sent_invoice="invoice:A"),
+                     event("unknown", action="Sent", sent_invoice="invoice:C", links=["entry:sale"]),
+                     event("extra", action="Sent", sent_invoice="invoice:A", links=["entry:extra"]),
+                     event("related", action="Sent", sent_invoice="invoice:A", links=["entry:other", "entry:sale"])])
+        self.assertFalse(self.save(rows)["warnings"])
+
     def test_send_count_uses_only_explicit_events_across_restore(self):
         sale = invoice("A", "one", 1200, invoice_activity=dict(sent_count=3))
         event = dict(id="activity:first", action="Emailed", actor="Example", date=DAY,
