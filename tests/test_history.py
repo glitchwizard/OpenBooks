@@ -2030,6 +2030,25 @@ class HistoryTests(HistoryCase):
         self.assertFalse(self.post([dict(work, description="bad\x00data")])["ready"])
         self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
 
+    def test_restore_time_keeps_explicit_service_details_without_reassigning_the_customer(self):
+        customer = dict(id="customer:c", name="Studio")
+        work = dict(id="time:a", date=DAY, customer=customer["id"], description="Review",
+                    status="unbilled", minutes=60, rate=500, cents=500,
+                    service_customer_label="Studio:North", service="Design")
+        rows = [customer, work, dict(work, id="time:b", service="X" * 501),
+                dict(work, id="time:c", service_customer_label=["North"])]
+        self.save(rows)
+        for row in rows[1:]:
+            item = self.get("?ref=" + row["id"])
+            self.assertEqual(bool(item["warnings"]), row != work)
+            args = dict(ref=row["id"], version=item["versions"][0]["version"], service="Override")
+            self.api("POST", args, path="/api/history/time", status=200 if row == work else 400)
+        self.restore()
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": len(rows)})
+        entry, = self.api("GET", path="/api/invoices")["unbilled"]
+        self.assertEqual((entry["customer"], entry["service_customer_label"], entry["service"]),
+                         ("Studio [customer:c]", "Studio:North", "Design"))
+
     def test_eligible_long_time_restores_once_with_verbatim_text(self):
         customer = dict(id="customer:c", name="Studio")
         original = "  " + "x" * 495 + "\nEND"

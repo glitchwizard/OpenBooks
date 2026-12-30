@@ -217,6 +217,8 @@ def restore_time(db, fields):
     dollars, cents = divmod(row["rate"], 100)
     key = billing.save_time(db, dict(customer=label[0] if label else f'{party["name"]} [{row["customer"]}]',
                                     description=row["description"], worked_on=row["date"],
+                                    service_customer_label=row.get("service_customer_label") or "",
+                                    service=row.get("service") or "",
                                     minutes=row["minutes"], rate=f"{dollars}.{cents:02d}"))
     db.execute("INSERT INTO restored_work VALUES (?,?,?)", (ref, source[0], key))
 

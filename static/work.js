@@ -803,6 +803,14 @@
   const timeDescription = t => h("span", { className: "time-description" },
     t.description || "No description · Entry #" + t.id);
 
+  function timeCaption(t, unbilled = false) {
+    const details = unbilled ? caption(t.customer, timeDescription(t)) : caption(timeDescription(t), timeDetail(t));
+    for (const [label, value] of [["Service customer", t.service_customer_label], ["Service", t.service]]) {
+      if (value) details.append(small([label + " · ", h("span", { className: "time-description" }, value)]));
+    }
+    return details;
+  }
+
   function timeForm(entry = {}) {
     const minutes = input("minutes", entry.minutes ?? 60, { type: "number", min: 1, max: 1440, step: 1 });
     const rate = amount("rate", entry.rate ? decimal(entry.rate) : "");
@@ -839,9 +847,14 @@
     description.oninput = blank.onchange = checkText;
     checkText();
     const names = [...new Set([...data.unbilled, ...data.invoices].map(r => r.customer))];
+    // Keep an invalid paste intact for correction, including line breaks.
+    const serviceField = (label, name) => field(label + " (optional)",
+      h("textarea", { name, rows: 1, className: "service-field", value: entry[name] ?? "" }));
     editor(entry.id ? "Edit billable time" : "Log billable time", [
       field("Customer", customer), h("datalist", { id: "customers" }, names.map(n => new Option(n))),
       dateField("Work date", "worked_on", entry.worked_on),
+      box("pair", serviceField("Service customer", "service_customer_label"), serviceField("Service name", "service")),
+      small("Use the service customer for a project or recipient. The customer above owes the invoice."),
       field("Description", description), hint,
       h("label", { className: "option" }, blank, "Leave description blank"),
       box("pair", field("Minutes", minutes), field("Hourly rate ($)", rate)), total
@@ -888,7 +901,7 @@
           else selected.delete(t.id);
           update();
         };
-        const details = caption(timeDescription(t), timeDetail(t));
+        const details = timeCaption(t);
         details.prepend(position);
         list.append(h("label", { className: "option" }, check, details, price(t.cents)));
       }
@@ -996,7 +1009,7 @@
   function invoiceDetail(inv) {
     const items = [
       caption(inv.customer, "Issued " + fmt(inv.issued_on)),
-      ...inv.entries.map(t => row(caption(timeDescription(t), timeDetail(t)), price(t.cents))),
+      ...inv.entries.map(t => row(timeCaption(t), price(t.cents))),
       row(strong("Invoice total"), price(inv.total))
     ];
     items.push(note("Income · " + data.labels[inv.income || "Services"]));
@@ -1047,7 +1060,7 @@
     const create = action("+ Create invoice", newInvoice, "primary");
     create.disabled = !data.unbilled.length;
     actions.append(h("a", { href: "/books#Aging" }, "Aging →"), action("Log time", () => timeForm()), create);
-    const unbilled = data.unbilled.map(t => row(caption(t.customer, timeDescription(t)), small(timeDetail(t)),
+    const unbilled = data.unbilled.map(t => row(timeCaption(t, true), small(timeDetail(t)),
       price(t.cents), action("Edit", () => timeForm(t), "plain")));
     const invoices = data.invoices.map(inv => {
       const status = inv.voided ? "Void" : !inv.balance ? "Paid" : inv.balance === inv.total ? "Open" : "Partial";

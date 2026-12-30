@@ -4,7 +4,7 @@ from datetime import date
 
 import chart
 from expenses import amount_in_cents, validate_date
-from fields import TIME_DESCRIPTION_LIMIT, identifier, required_text, selection
+from fields import SERVICE_TEXT_LIMIT, TIME_DESCRIPTION_LIMIT, identifier, required_text, selection, valid_service_text
 
 
 def initialize(db):
@@ -39,8 +39,12 @@ def initialize(db):
     """)
     # Older invoices have no recorded selection order. Leave their positions unknown.
     for table in ("time_entries", "voided_items"):
-        if "invoice_position" not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
+        columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+        if "invoice_position" not in columns:
             db.execute(f"ALTER TABLE {table} ADD COLUMN invoice_position INTEGER CHECK(invoice_position > 0)")
+        for column in ("service_customer_label", "service"):
+            if column not in columns:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
         db.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {table}_position ON {table}(invoice_id, invoice_position)")
     db.execute("""
         CREATE TABLE IF NOT EXISTS deposit_links (
@@ -126,6 +130,9 @@ def save_time(db, fields):
     # Check the full value, including whitespace, so verified text survives restoration and edits.
     if len(description) > TIME_DESCRIPTION_LIMIT:
         raise ValueError(f"Use at most {TIME_DESCRIPTION_LIMIT:,} characters for the time description.")
+    for name, label in (("service_customer_label", "service customer"), ("service", "service name")):
+        if name in fields and not valid_service_text(fields[name]):
+            raise ValueError(f"Use one line of up to {SERVICE_TEXT_LIMIT} characters for the {label} or leave it empty.")
     worked = fields.get("worked_on")
     validate_date(worked)
     minutes = fields.get("minutes")
@@ -137,17 +144,21 @@ def save_time(db, fields):
     if not 1 <= cents <= 99_999_999_999:
         raise ValueError("The line amount must be between $0.01 and $999,999,999.99.")
     values = (customer, worked, description, minutes, rate, cents)
+    project, service = fields.get("service_customer_label"), fields.get("service")
     if "id" not in fields:
         return db.execute("""
-            INSERT INTO time_entries(customer, worked_on, description, minutes, rate, cents)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, values).lastrowid
-    elif not db.execute("""
+            INSERT INTO time_entries(customer, worked_on, description, minutes, rate, cents,
+                                     service_customer_label, service)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (*values, project or "", service or "")).lastrowid
+    # An earlier form omits these fields. Only an explicit empty string clears a saved value.
+    if not db.execute("""
         UPDATE time_entries SET customer=?, worked_on=?, description=?, minutes=?, rate=?, cents=?,
+            service_customer_label=coalesce(?, service_customer_label), service=coalesce(?, service),
             revision = revision + 1
         WHERE id=? AND invoice_id IS NULL AND revision=?
         AND NOT EXISTS (SELECT 1 FROM restored_work w WHERE w.local_id=time_entries.id AND time_entries.customer!=?)
-    """, (*values, identifier(fields["id"]), identifier(fields.get("revision", 1)), customer)).rowcount:
+    """, (*values, project, service, identifier(fields["id"]), identifier(fields.get("revision", 1)), customer)).rowcount:
         raise ValueError("This time entry changed or was billed. Refresh and review it before editing.")
 
 
@@ -203,8 +214,10 @@ def void(db, fields):
         raise ValueError("This invoice is unavailable.")
     # Keep the original invoice readable after its time is edited or billed again.
     db.execute("""
-        INSERT INTO voided_items(invoice_id, id, worked_on, description, minutes, rate, cents, invoice_position)
-        SELECT invoice_id, id, worked_on, description, minutes, rate, cents, invoice_position
+        INSERT INTO voided_items(invoice_id, id, worked_on, description, minutes, rate, cents, invoice_position,
+                                 service_customer_label, service)
+        SELECT invoice_id, id, worked_on, description, minutes, rate, cents, invoice_position,
+               service_customer_label, service
         FROM time_entries WHERE invoice_id = ?
     """, (key,))
     db.execute("UPDATE time_entries SET invoice_id = NULL, invoice_position = NULL WHERE invoice_id = ?", (key,))
