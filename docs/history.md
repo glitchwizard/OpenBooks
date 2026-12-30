@@ -33,6 +33,14 @@ Start a fresh demo and save this example as `shop.json` outside your checkout. A
 
 Open an entry and expand **Linked records**. After the other references, linked activity follows the same order as the History list. Each event shows its action and original timestamp when available. An event with no time shows its date. **Source row** gives the position in the original list when several events share a timestamp. Open an event to inspect the recorded changes.
 
+### Check the original transaction identifier
+
+When you have an original transaction list, keep its `Transaction ID` as text in the entry’s `transaction_list`. For example, `entry:002` should carry `"transaction_list": {"Transaction ID": "002"}`. Keep leading zeros and letter case. The document number in `Num` can repeat.
+
+History warns if the identifier differs from the part after `entry:` or appears on several current entries. Compare flags the conflict even if both copies contain it. Check the source before accepting a correction. History preserves the original versions, amounts and links. It leaves every charge in the totals.
+
+Only nonblank text identifiers participate in this check. A missing or unchecked identifier leaves the original relationship unverified.
+
 ## Check which side cleared
 
 In **History → Find records**, select **entry** and a bank or card account. Search once to see status counts. Enter `cleared`, `uncleared`, `reconciled` or `mixed` in **Status** to narrow the list. For example, a $12 transfer can be reconciled in Savings while Checking still shows it as uncleared. Text search includes both sides.
