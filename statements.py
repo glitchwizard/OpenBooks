@@ -34,6 +34,14 @@ def initialize(db):
         payment_id INTEGER PRIMARY KEY REFERENCES direct_payments(payment_id),
         statement_id INTEGER NOT NULL REFERENCES statements(id)
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS clearing_marks (
+        line_id INTEGER UNIQUE REFERENCES bank_lines(id) ON DELETE CASCADE,
+        payment_id INTEGER UNIQUE REFERENCES direct_payments(payment_id) ON DELETE CASCADE,
+        repayment_id INTEGER UNIQUE REFERENCES card_repayments(decision_id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK(status IN ('Unknown','Uncleared','Cleared')),
+        revision INTEGER NOT NULL DEFAULT 1,
+        CHECK ((line_id IS NOT NULL) + (payment_id IS NOT NULL) + (repayment_id IS NOT NULL) = 1)
+    )""")
 
 
 def balance(text):
@@ -131,6 +139,50 @@ def register_order(row):
     return row["posted_on"], int("payment_id" in row), row.get("payment_id", row["id"])
 
 
+def clearing_marks(db):
+    """Keep a mark with its register entry when an imported match comes or goes."""
+    marks = {}
+    for line, payment, repayment, status, revision in db.execute(
+            "SELECT line_id, payment_id, repayment_id, status, revision FROM clearing_marks"):
+        key = line or (f"Payment #{payment}" if payment else f"Repayment #{repayment}")
+        marks[key] = status, revision
+    return marks
+
+
+def clearing_status(marks, key, statement_id):
+    if statement_id is not None:
+        return "Reconciled"
+    if key in marks:
+        return marks[key][0]
+    # Manual receipt and repayment entries start outstanding. A bank file
+    # does not by itself say whether a particular entry has cleared.
+    return "Unknown" if isinstance(key, int) else "Uncleared"
+
+
+def clearing_token(account, row, revision):
+    return chart.fingerprint([account, row["id"], row.get("decision_id"), row.get("deposit_id"),
+                              row.get("bank_id"), row["posted_on"], row["cents"], revision])
+
+
+def mark(db, fields):
+    if set(fields) != {"account", "id", "token", "clearing"} or fields["clearing"] not in ("Unknown", "Uncleared", "Cleared"):
+        raise ValueError("Choose Unknown, Uncleared or Cleared. Only a completed statement can reconcile an entry.")
+    account, key, status = fields["account"], fields["id"], fields["clearing"]
+    data = reconcile_data(db, account)
+    row = next((r for r in data["lines"] if type(key) is type(r["id"]) and r["id"] == key), None)
+    if not row or row["statement_id"] or row["clearing_token"] != fields["token"]:
+        raise ValueError("This register entry changed or was reconciled. Refresh before changing its status.")
+    if row["clearing"] == status:
+        return {"clearing": status, "clearing_token": row["clearing_token"]}
+    line = key if isinstance(key, int) else None
+    db.execute("""
+        INSERT INTO clearing_marks(line_id,payment_id,repayment_id,status) VALUES (?,?,?,?)
+        ON CONFLICT DO UPDATE SET status=excluded.status, revision=revision+1
+    """, (line, row.get("payment_id"), row.get("repayment_id"), status))
+    revision = clearing_marks(db)[key][1]
+    return {"clearing": status, "clearing_token": clearing_token(account, row, revision)}
+
+
 def reconcile_data(db, account):
     statements = history(db, account)
     lines = db.execute("""
@@ -153,6 +205,12 @@ def reconcile_data(db, account):
         "SELECT snapshot,reopened FROM retired_statements WHERE account=? ORDER BY id DESC", (account,))]
     reviewed = [dict(r) for r in lines] + direct_register(db, account) + repayment_register(db, account)
     reviewed.sort(key=register_order)
+    marks = clearing_marks(db)
+    for row in reviewed:
+        key = row["id"]
+        row["clearing"] = clearing_status(marks, key, row["statement_id"])
+        if not row["statement_id"]:
+            row["clearing_token"] = clearing_token(account, row, marks.get(key, (None, 0))[1])
     attach_clearances(db, account, retired, statements, reviewed)
     return {"retired": retired, "history": statements, "lines": reviewed,
             "pending": [dict(r) for r in pending], "opening": opening[0] if opening else None}

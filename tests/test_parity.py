@@ -381,6 +381,95 @@ class ParityTests(LocalServer):
                "old,Closed card,card,,no\nprior,Old bank,bank,,no")
         self.post("books/chart", csv=csv, token=self.post("books/preview", csv=csv)["token"])
 
+    def test_clearing_status_survives_finish_reopen_restore_and_reimport(self):
+        self.add_cards()
+        credits = "2024-06-01,June credit,32,a\n2024-06-02,Second credit,47,b"
+        self.upload(credits, "card1")
+        self.upload("2024-06-03,Bank debit,-15,c")
+        for i in (1, 2, 3):
+            self.post("bank/decide", id=i, kind="record_repayment", account="card1" if i == 3 else "Checking")
+        path = "reconcile?account=card1"
+        books = "books?start=2024-06-01&end=2024-06-30"
+        entries = self.get(books)["entries"]
+        self.post("reconcile/finish", account="card1", entries=[1], opening="-100", closing="-68", ended_on="2024-06-01")
+        first, second, third = self.get(path)["lines"]
+        self.assertEqual([r["clearing"] for r in (first, second, third)], ["Reconciled", "Unknown", "Uncleared"])
+        self.assertNotIn("clearing_token", first)
+        change = dict(account="card1", id=2, clearing="Cleared", token=second["clearing_token"])
+        for bad in (dict(id=1), dict(id=True), dict(id="2"), dict(id=3), dict(account="Checking"),
+                    dict(token=None), dict(clearing="Reconciled"), dict(clearing=[]), dict(statement_id=1)):
+            self.post("reconcile/mark", 400, **dict(change, **bad))
+        result = self.post("reconcile/mark", **change)
+        self.post("reconcile/mark", 400, **change)
+        current = self.get(path)["lines"][1]
+        self.assertEqual((result["clearing"], result["clearing_token"]), ("Cleared", current["clearing_token"]))
+        self.assertIsNone(current["statement_id"])
+        self.assertEqual({v["id"]: v["clearing"] for v in self.get("bank")["lines"]},
+                         {1: "Reconciled", 2: "Cleared", 3: "Unknown"})
+        self.assertEqual(self.get(books)["entries"], entries)
+        self.post("reconcile/finish", account="card1", entries=[2], opening="-68", closing="-21", ended_on="2024-06-02")
+        self.post("reconcile/mark", 400, **dict(change, token=current["clearing_token"], clearing="Unknown"))
+        self.post("bank/undo", 400, decision_id=2)
+        copy = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(copy)) as target:
+            db.backup(target)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        self.assertEqual(self.upload(credits, "card1")["skipped"], 2)
+        self.assertEqual(self.get(path)["lines"][1]["clearing"], "Reconciled")
+        self.post("reconcile/reopen", account="card1", id=2)
+        view = self.get(path)
+        self.assertEqual([r["clearing"] for r in view["lines"]], ["Reconciled", "Cleared", "Uncleared"])
+        self.assertEqual(view["history"][0]["entries"], 1)
+        self.assertEqual(view["retired"][0]["lines"][0]["id"], 2)
+        self.post("reconcile/mark", **dict(change, token=view["lines"][1]["clearing_token"], clearing="Unknown"))
+        self.assertEqual(self.get(path)["lines"][1]["clearing"], "Unknown")
+        self.assertEqual(self.get(books)["entries"], entries)
+        self.assertEqual([r["action"] for r in self.get("activity?entity=clearing_marks")["events"]], ["update", "insert"])
+
+    def test_clearing_status_does_not_follow_a_paired_transfer_lock(self):
+        self.upload("2024-02-04,Sweep,-20,out")
+        self.upload("2024-02-04,Deposit,20,in", "Savings")
+        self.post("bank/decide", id=1, kind="transfer", target=2)
+        self.post("reconcile/finish", account="Checking", opening="0", closing="-20", entries=[1], ended_on="2024-02-29")
+        path = "reconcile?account=Savings"
+        row, = self.get(path)["lines"]
+        self.assertEqual(row["clearing"], "Unknown")
+        self.post("reconcile/mark", account="Savings", id=2, clearing="Cleared", token=row["clearing_token"])
+        rows = {r["id"]: r for r in self.get("bank")["lines"]}
+        self.assertEqual([rows[i]["locked"] for i in (1, 2)], [1, 1])
+        self.assertEqual([rows[i]["clearing"] for i in (1, 2)], ["Reconciled", "Cleared"])
+        self.post("bank/undo", 400, decision_id=1)
+        self.post("reconcile/reopen", id=1, account="Checking")
+        self.assertEqual(self.get("reconcile")["lines"][0]["clearing"], "Unknown")
+        self.assertEqual(self.get(path)["lines"][0]["clearing"], "Cleared")
+
+    def test_clearing_status_follows_each_manual_repayment_side_without_inventing_matches(self):
+        self.add_cards()
+        self.upload("2024-01-02,First,-10,a")
+        self.upload("2024-01-03,Second,20,b", "card1")
+        for n, account in [(1, "card1"), (2, "Checking")]:
+            self.post("bank/decide", id=n, kind="record_repayment", account=account)
+            before, = [r for r in self.get("reconcile?account=" + account)["lines"] if r.get("repayment_id")]
+            self.assertEqual(before["clearing"], "Uncleared")
+            self.post("reconcile/mark", account=account, id=before["id"], token=before["clearing_token"], clearing="Cleared")
+        self.upload("2024-01-02,First credit,10,c", "card1")
+        self.upload("2024-01-03,Second debit,-20,d")
+        for n in (1, 2):
+            self.post("bank/decide", id=n + 2, kind="match_transfer", target=n)
+        self.assertEqual({r["id"]: r["clearing"] for r in self.get("bank")["lines"]},
+                         {1: "Unknown", 2: "Unknown", 3: "Cleared", 4: "Cleared"})
+        self.post("reconcile/finish", account="card1", opening="-10", closing="0", ended_on="2024-01-02",
+                  entries=[], repayment_ids=[1])
+        rows = {r["id"]: r for r in self.get("bank")["lines"]}
+        self.assertEqual((rows[1]["clearing"], rows[3]["clearing"]), ("Unknown", "Reconciled"))
+        self.post("reconcile/reopen", id=1, account="card1")
+        self.post("bank/undo", decision_id=3)
+        entry = self.get("reconcile?account=card1")["lines"][0]
+        self.assertEqual((entry["bank_id"], entry["clearing"]), (None, "Cleared"))
+        self.post("bank/undo", decision_id=1)
+        self.assertFalse(any(r.get("repayment_id") for r in self.get("reconcile?account=card1")["lines"]))
+
     def test_record_repayment_card_first_keeps_both_postings_and_separate_locks(self):
         self.add_cards()
         receipt = "2024-01-31,Received,32,c"

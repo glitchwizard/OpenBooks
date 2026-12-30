@@ -55,13 +55,13 @@ YYYY-MM-DD,Willow Studio payment,50.00,willow-1
 
 Confirm the import, review the credit and select the payment for Willow Studio. Choose **Match deposit**. The outstanding balance stays at **$70**. The deposit is evidence of the payment already entered.
 
-For a separate payment that belongs directly in Savings, choose **Savings** under **Deposit to** when recording it. In **Reconcile**, select Savings. Look for a manual payment with its number and **No bank match**. It stays uncleared until you check it against a statement. When the bank credit arrives, match it to that payment in **Bank review**. Clear the payment once, using a statement that covers both dates. If you already cleared it, reopen the statement before matching.
+For a separate payment that belongs directly in Savings, choose **Savings** under **Deposit to** when recording it. In **Reconcile**, select Savings. Look for a manual payment with its number and **No bank match**. It starts as **Uncleared**. Update its status when the bank confirms the payment. When the bank credit arrives, match it to that payment in **Bank review**. Reconcile the payment once, using a statement that covers both dates. If you already reconciled it, reopen the statement before matching.
 
 Use **Unmatch** in **Reviewed** to return just the imported credit to review. The original payment stays in Savings and on its invoices. To remove that payment too, open the invoice and choose **Undo** after undoing any credit applications.
 
 If the bank combines $60 from Oak Studio and $40 from Elm Studio into a single $100 credit, choose **Combine customer payments**. Check the names, payment numbers, dates and amounts against the deposit record. Select the two receipts and check for **Matches deposit** before choosing **Match payments**. If several sets add up to $100, use the payment references to identify the right set. Leave the row pending when the evidence is unclear.
 
-Review starts with the same day. **Search within 7 days** looks in both directions for a single payment. For a combined deposit, it includes the deposit date and the preceding week. Open **Reviewed** to see the selected payments together. Clear the $100 credit once on the statement. Undoing a combined match unlinks all its payments and keeps their invoice balances unchanged. Reopen a cleared statement before undoing the match.
+Review starts with the same day. **Search within 7 days** looks in both directions for a single payment. For a combined deposit, it includes the deposit date and the preceding week. Open **Reviewed** to see the selected payments together. Clear the $100 credit once on the statement. Undoing a combined match unlinks all its payments and keeps their invoice balances unchanged. Reopen the statement before undoing a reconciled match.
 
 If a bank credit arrives on January 31 and the recorded payment date is February 7, check the payment number, customer and dates before matching. An earlier payment for the same amount may also appear. If the evidence is unclear, leave the credit pending.
 
@@ -83,13 +83,17 @@ In **Reconcile**, choose Checking and today’s date. Enter an opening balance o
 
 Try an ending balance of `486.24`. The difference is one cent and finishing is disabled. Correct it to `486.25`, choose **Finish statement** and confirm with **Finish**. The next statement starts at that closing balance. Unchecked entries carry forward. With the four optional statement checks blank, history shows **Statement coverage unverified**. This exercise only checks the arithmetic. The [switching example](switching.md) uses a source count and gross totals.
 
-Only reviewed bank entries dated on or before the end date are selectable. A cleared bank entry is locked. To change a bank decision, reopen statements in reverse order for the affected account. For a transfer, check both accounts.
+Under **Entries to check**, choose the status beside an entry, select **Cleared** when the bank confirms it, then choose **Save status**. Use **Uncleared** for a known outstanding entry and **Unknown** when you lack evidence. Reviewed imports start as Unknown. Direct payments and the manually recorded side of card repayments start as Uncleared. A later match leaves the saved status in place.
+
+Selecting a checkbox changes the statement calculation only. Finishing the statement marks its selected entries **Reconciled**. Reopening restores their prior clearing status. For example, a $32 credit on a finished statement is Reconciled. A confirmed $47 credit awaiting a statement is Cleared. A $15 repayment still outstanding on the card is Uncleared.
+
+In **Bank review**, filter by the register status of each imported row. **Locked for editing** shows decisions protected by a statement. A transfer linked as a pair can be locked on both sides when only one account has been reconciled. Reopen statements newest first in the affected account before changing such a decision.
 
 ### Trace an entry after reopening
 
 In **Reconcile**, expand a report under **Previously reopened**. Each row keeps its original amount and row number. Look for that same number in **Completed statements**. The session number identifies a particular close, even if you finished twice for the same date.
 
-For example, suppose two $20 withdrawals both say Sweep. You reopen January and clear only the first withdrawal again. Its **Cleared again** label gives the replacement session. The other withdrawal shows **Outstanding** if it is still reviewed, or **For review** if you undid the bank decision. If the replacement was also reopened, **Next cleared** shows the first subsequent close and **Now** shows the current status.
+For example, suppose two $20 withdrawals both say Sweep. You reopen January and clear only the first withdrawal again. Its **Reconciled again** label gives the replacement session. The other withdrawal shows **Outstanding** if it is still reviewed, or **For review** if you undid the bank decision. If the replacement was also reopened, **Next reconciled** shows the first subsequent close and **Now** shows the current status.
 
 **Row link unverified** means the saved details cannot establish a reliable match. Check the original statement before relying on it. This comparison uses local bank or card rows. Reports imported into History stay separate.
 

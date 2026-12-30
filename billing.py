@@ -461,10 +461,12 @@ def listing(db):
         SELECT p.id, a.invoice_id, a.cents, coalesce(p.paid_on,c.paid_on) AS paid_on,
                p.cents AS total_cents, p.invoice_numbers, p.invoice_labels, a.opening_credit_id, c.reference AS opening_ref,
                p.credit_cents, p.credit_remaining, a.applied_on, a.application_id,
-               l.account, l.memo, dp.account AS direct_account, pc.statement_id FROM invoice_applications a
+               l.account, l.memo, dp.account AS direct_account, pc.statement_id,
+               cm.status AS clearing FROM invoice_applications a
         LEFT JOIN payment_summary p ON a.payment_id=p.id
         LEFT JOIN direct_payments dp ON dp.payment_id=p.id
         LEFT JOIN payment_clearances pc ON pc.payment_id=p.id
+        LEFT JOIN clearing_marks cm ON cm.payment_id=p.id
         LEFT JOIN opening_credits c ON a.opening_credit_id=c.id
         LEFT JOIN deposit_links d ON d.payment_id = p.id LEFT JOIN bank_lines l ON l.id = d.line_id
         ORDER BY a.applied_on DESC, p.id DESC, a.application_id DESC

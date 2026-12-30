@@ -43,6 +43,9 @@ input[readonly] { color: #61757c; background: #f1f5f6; }
 .pick:hover, .option:hover, summary:hover { background: #f7faf9; }
 .pick:has(:checked), .option:has(:checked) { background: #effaf5; }
 .pick:last-child { border-radius: 0; }
+.register-entry .pick { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 260px; }
+.register-entry:has(:checked) { background: #effaf5; }
+.register-entry .clearing { margin-left: auto; min-width: 105px; }
 details { border-top: 1px solid var(--line); }
 summary { font-size: 15px; list-style: none; }
 summary::-webkit-details-marker { display: none; }
