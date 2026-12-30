@@ -4,7 +4,7 @@ from datetime import date
 
 import chart
 from expenses import amount_in_cents, validate_date
-from fields import SERVICE_TEXT_LIMIT, TIME_DESCRIPTION_LIMIT, identifier, required_text, selection, valid_service_text
+from fields import LABEL_LIMIT, TIME_DESCRIPTION_LIMIT, identifier, required_text, selection, valid_label
 
 
 def initialize(db):
@@ -55,6 +55,8 @@ def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS terms (
         invoice INTEGER PRIMARY KEY REFERENCES invoices(id), due TEXT, reference TEXT UNIQUE,
         brought INTEGER, disputed INTEGER DEFAULT 0)""")
+    if "payment_terms" not in {row[1] for row in db.execute("PRAGMA table_info(terms)")}:
+        db.execute("ALTER TABLE terms ADD COLUMN payment_terms TEXT")
     db.execute("""CREATE TABLE IF NOT EXISTS earlier_payments (
         invoice INTEGER REFERENCES invoices(id), day TEXT NOT NULL, cents INTEGER NOT NULL)""")
     earlier = {r[1] for r in db.execute("PRAGMA table_info(earlier_payments)")}
@@ -109,7 +111,13 @@ def initialize(db):
     db.execute("""CREATE VIEW payment_summary AS
         SELECT p.*, (SELECT group_concat(invoice_id, ', ') FROM (
             SELECT DISTINCT invoice_id FROM invoice_applications WHERE payment_id=p.id ORDER BY invoice_id
-        )) AS invoice_numbers, c.cents AS credit_cents,
+        )) AS invoice_numbers,
+        (SELECT group_concat(label, ', ') FROM (
+            SELECT DISTINCT a.invoice_id,
+                coalesce(t.reference || ' (#' || a.invoice_id || ')', '#' || a.invoice_id) AS label
+            FROM invoice_applications a LEFT JOIN terms t ON t.invoice=a.invoice_id
+            WHERE a.payment_id=p.id ORDER BY a.invoice_id
+        )) AS invoice_labels, c.cents AS credit_cents,
         c.cents - coalesce((SELECT sum(cents) FROM credit_applications WHERE payment_id=p.id),0) AS credit_remaining
         FROM payments p LEFT JOIN payment_credits c ON c.payment_id=p.id""")
     db.execute("""CREATE VIEW IF NOT EXISTS opening_credit_summary AS
@@ -131,8 +139,8 @@ def save_time(db, fields):
     if len(description) > TIME_DESCRIPTION_LIMIT:
         raise ValueError(f"Use at most {TIME_DESCRIPTION_LIMIT:,} characters for the time description.")
     for name, label in (("service_customer_label", "service customer"), ("service", "service name")):
-        if name in fields and not valid_service_text(fields[name]):
-            raise ValueError(f"Use one line of up to {SERVICE_TEXT_LIMIT} characters for the {label} or leave it empty.")
+        if name in fields and not valid_label(fields[name]):
+            raise ValueError(f"Use one line of up to {LABEL_LIMIT} characters for the {label} or leave it empty.")
     worked = fields.get("worked_on")
     validate_date(worked)
     minutes = fields.get("minutes")
@@ -177,13 +185,24 @@ def issue(db, fields):
     revisions = fields.get("revisions", {})
     if not isinstance(revisions, dict):
         raise ValueError("Refresh and review the selected time entries.")
-    invoice = db.execute("INSERT INTO invoices(customer, issued_on) VALUES (?, ?)", (customer, issued)).lastrowid
+    reference = fields.get("reference", "")
+    terms = fields.get("terms", "")
+    if not valid_label(reference, 160):
+        raise ValueError("Use one line of up to 160 characters for the invoice reference or leave it empty.")
+    if not valid_label(terms):
+        raise ValueError(f"Use one line of up to {LABEL_LIMIT} characters for payment terms or leave them empty.")
+    reference = reference.strip() or None
+    if reference and db.execute("SELECT 1 FROM terms WHERE reference=?", (reference,)).fetchone():
+        raise ValueError("This invoice reference is already in use.")
     due = fields.get("due") or None
     if due:
         validate_date(due)
         if due < issued:
             raise ValueError("The due date cannot precede the issue date.")
-        db.execute("INSERT INTO terms(invoice,due) VALUES (?,?)", (invoice, due))
+    invoice = db.execute("INSERT INTO invoices(customer, issued_on) VALUES (?, ?)", (customer, issued)).lastrowid
+    if due or reference or terms:
+        db.execute("INSERT INTO terms(invoice,due,reference,payment_terms) VALUES (?,?,?,?)",
+                   (invoice, due, reference, terms or None))
     income_account(db, invoice, fields)
     for position, key in enumerate(ids, 1):
         revision = identifier(revisions.get(str(key), 1))
@@ -346,7 +365,7 @@ def remove_payment(db, fields):
 
 def payments_available(db):
     return db.execute("""
-        SELECT p.id, p.invoice_id, p.invoice_numbers, i.customer, p.paid_on, p.cents, p.credit_remaining
+        SELECT p.id, p.invoice_id, p.invoice_numbers, p.invoice_labels, i.customer, p.paid_on, p.cents, p.credit_remaining
         FROM payment_summary p JOIN invoices i ON i.id = p.invoice_id
         WHERE NOT EXISTS (SELECT 1 FROM deposit_links d WHERE d.payment_id = p.id)
         ORDER BY p.id
@@ -356,7 +375,7 @@ def payments_available(db):
 def listing(db):
     invoices = {r["id"]: {**dict(r), "entries": [], "payments": [], "total": 0, "balance": 0}
                 for r in db.execute("SELECT * FROM invoices ORDER BY issued_on DESC, id DESC")}
-    for term in db.execute("SELECT * FROM terms"):
+    for term in db.execute("SELECT invoice,due,reference,brought,disputed,payment_terms AS terms FROM terms"):
         inv = invoices[term["invoice"]]
         inv.update(dict(term))
         if term["brought"]:
@@ -388,7 +407,7 @@ def listing(db):
             invoice["balance"] += row["cents"]
     for row in db.execute("""
         SELECT p.id, a.invoice_id, a.cents, coalesce(p.paid_on,c.paid_on) AS paid_on,
-               p.cents AS total_cents, p.invoice_numbers, a.opening_credit_id, c.reference AS opening_ref,
+               p.cents AS total_cents, p.invoice_numbers, p.invoice_labels, a.opening_credit_id, c.reference AS opening_ref,
                p.credit_cents, p.credit_remaining, a.applied_on, a.application_id,
                l.account, l.memo FROM invoice_applications a
         LEFT JOIN payment_summary p ON a.payment_id=p.id
@@ -427,7 +446,7 @@ def bring_forward(db, fields):
     if day > close[0] or (due and due < day):
         raise ValueError("Check the issue date against the opening and due dates.")
     if db.execute("SELECT 1 FROM terms WHERE reference=?", (ref,)).fetchone():
-        raise ValueError("This reference has already been brought forward.")
+        raise ValueError("This invoice reference is already in use.")
     cents = amount_in_cents(fields.get("amount"))
     history = []
     if fields.get("history"):
@@ -457,7 +476,8 @@ def bring_forward(db, fields):
     if sum(row[1] for row in history) >= cents:
         raise ValueError("Bring forward only invoices with an unpaid balance.")
     key = db.execute("INSERT INTO invoices(customer,issued_on) VALUES (?,?)", (customer, day)).lastrowid
-    db.execute("INSERT INTO terms VALUES (?,?,?,?,?)", (key, due, ref, cents, int(fields.get("disputed") is True)))
+    db.execute("INSERT INTO terms(invoice,due,reference,brought,disputed) VALUES (?,?,?,?,?)",
+               (key, due, ref, cents, int(fields.get("disputed") is True)))
     income_account(db, key, fields)
     db.executemany("INSERT INTO earlier_payments(invoice,day,cents,ref,applied_on) VALUES (?,?,?,?,?)",
                    [(key, *row) for row in history])

@@ -34,6 +34,10 @@ Use **Customer** for whoever owes the invoice. If Fir Studio pays for two projec
 
 Descriptions can contain up to 2,000 characters, including spaces and line breaks. If you paste more, the editor shows how much to remove and keeps your text available for correction. To record a deliberate blank, clear the field and select **Leave description blank**. The list and invoice show **No description** with the entry number. The saved description stays empty.
 
+In **Create invoice**, enter an **Invoice reference** if the customer uses a specific number. Use a unique reference of up to 160 characters. OpenBooks trims spaces at the ends and keeps the local number alongside the reference. Opening and voided invoices keep their references reserved.
+
+**Payment terms** can hold up to 500 characters on one line, such as “Net 15” or “First milestone”. Enter the agreed **Due date** separately. Aging uses that date. If you leave it empty, the invoice appears under **Missing due date** even when you entered terms.
+
 Choose **View** beside the Willow Studio invoice, then **Record payment**. Replace the suggested $120 with $50 and keep today’s date. Choose **Record payment** to save. The customer now owes **$70**.
 
 When one payment covers several open invoices for the same customer, choose **Apply to multiple invoices**. Enter the full amount received and each portion. Leave unused invoices blank. Check for **Fully allocated** before saving. Match the whole deposit once in Bank review. Undoing the payment from any of its invoices reverses every portion.

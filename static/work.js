@@ -863,6 +863,8 @@
       "Billable time saved"]);
   }
 
+  const invoiceLabel = inv => inv.reference ? inv.reference + " (#" + inv.id + ")" : "#" + inv.id;
+
   function newInvoice() {
     const names = [...new Set(data.unbilled.map(r => r.customer))];
     const customer = choices("customer", names, names[0]);
@@ -872,10 +874,16 @@
     const selected = new Map();
     const positions = new Map();
     let cents = 0;
-    const submit = editor("Create invoice", [field("Customer", customer), date, field("Income account", choices("income", data.income, "Services")), field("Due date (optional)", input("due", "", { type: "date", required: false })),
+    const submit = editor("Create invoice", [field("Customer", customer),
+      field("Invoice reference (optional)", h("textarea", { name: "reference", rows: 1, className: "service-field" })),
+      field("Income account", choices("income", data.income, "Services")),
+      box("pair", date, field("Due date (optional)", input("due", "", { type: "date", required: false }))),
+      field("Payment terms (optional)", h("textarea", { name: "terms", rows: 1, className: "service-field" })),
+      small("Payment terms describe the agreement. Enter a due date separately for aging."),
       note("Select time in invoice order. Uncheck and reselect a line to move it to the end."), list,
       total, small("The invoice stays local. No message will be sent.")], "Create invoice",
-      fields => ["issue", { customer: fields.customer, issued_on: fields.issued_on, due: fields.due, income: fields.income, entries: [...selected.keys()],
+      fields => ["issue", { customer: fields.customer, issued_on: fields.issued_on, due: fields.due, income: fields.income,
+        reference: fields.reference, terms: fields.terms, entries: [...selected.keys()],
         revisions: Object.fromEntries(selected), expected_cents: cents }, "Invoice created"]);
     function update() {
       let line = 1;
@@ -928,7 +936,7 @@
     const creditAccount = field("Income account until applied", account);
     const status = h("strong", { role: "status" });
     const amounts = box("choices", small("Enter the portion for each invoice. Leave unused invoices blank."),
-      ...parts.map(({ invoice, control }) => field((invoice.reference || "Invoice #" + invoice.id) +
+      ...parts.map(({ invoice, control }) => field("Invoice " + invoiceLabel(invoice) +
         " · " + fmt(invoice.issued_on) + " · " + money(invoice.balance) + " due", control)), status);
     const selected = () => parts.filter(p => !p.control.disabled && p.control.value.trim());
     const allocated = () => selected().reduce((sum, p) => sum + (parseBalance(p.control.value) || 0), 0);
@@ -944,7 +952,7 @@
       const applied = allocated();
       const invalid = active.find(p => !(parseBalance(p.control.value) > 0) ||
         parseBalance(p.control.value) > p.invoice.balance);
-      status.textContent = invalid ? "Check the amount for invoice #" + invalid.invoice.id :
+      status.textContent = invalid ? "Check the amount for invoice " + invoiceLabel(invalid.invoice) :
         !(received > 0) ? "Enter the amount received." : money(applied) + " applied · " +
         (applied === received ? "Fully allocated" : money(Math.abs(received - applied)) +
           (received < applied ? " over the payment total" : hold.checked ? " customer credit" : " left to apply"));
@@ -952,7 +960,7 @@
     hold.onchange = split.onchange = total.oninput = amounts.oninput = update;
     update();
     editor("Record payment", [
-      caption(inv.customer + " · Invoice #" + inv.id, "Remaining balance " + money(inv.balance)),
+      caption(inv.customer + " · Invoice " + invoiceLabel(inv), "Remaining balance " + money(inv.balance)),
       box("pair", field("Amount received ($)", total), date),
       others.length ? h("label", { className: "option" }, split, "Apply to multiple invoices") : null,
       h("label", { className: "option" }, hold, "Keep remainder as customer credit"),
@@ -983,7 +991,7 @@
 
   function applyCredit(credit, invoices) {
     const target = h("select", { name: "invoice_id", required: true },
-      invoices.map(i => new Option((i.reference || "Invoice #" + i.id) + " · " + fmt(i.issued_on) +
+      invoices.map(i => new Option("Invoice " + invoiceLabel(i) + " · " + fmt(i.issued_on) +
         " · " + money(i.balance) + " due", i.id)));
     const applied = amount("amount");
     const date = dateField("Application date", "applied_on", "");
@@ -1013,6 +1021,7 @@
       row(strong("Invoice total"), price(inv.total))
     ];
     items.push(note("Income · " + data.labels[inv.income || "Services"]));
+    if (inv.terms) items.push(h("p", { className: "time-description" }, "Payment terms · " + inv.terms));
     if (inv.due) items.push(note("Due " + fmt(inv.due)));
     if (inv.brought) items.push(note("Opening item · " + inv.reference),
       ...inv.earlier.map(p => row(caption("Prior payment · " + fmt(p.day) +
@@ -1020,7 +1029,7 @@
         p.ref ? p.ref + (p.line ? " · Deposited " + fmt(p.posted_on) +
           (p.statement_id ? " · Cleared" : "") : " · Awaiting deposit") : "Settlement unknown"), price(-p.cents))));
     if (inv.voided) {
-      editor("Voided invoice #" + inv.id, [...items, note("This invoice is void. No payment is due.")]);
+      editor("Voided invoice " + invoiceLabel(inv), [...items, note("This invoice is void. No payment is due.")]);
       return;
     }
     for (const p of inv.payments) {
@@ -1036,12 +1045,13 @@
       }
       const split = p.total_cents !== p.cents;
       const detail = p.credit_cents ? " · " + money(p.total_cents) + " received · " + money(p.credit_remaining) +
-        " credit left" : split ? " · " + money(p.total_cents) + " across invoices " + p.invoice_numbers : "";
+        " credit left · Applied to " + p.invoice_labels :
+        split ? " · " + money(p.total_cents) + " across invoices " + p.invoice_labels : "";
       const locked = p.account || p.credit_remaining !== p.credit_cents;
       items.push(row(caption("Payment #" + p.id + " · " + fmt(p.paid_on) + detail,
         p.account ? "Matched · " + p.account + " · " + p.memo : "No deposit linked"),
         price(-p.cents), locked ? null : action("Undo", () => confirmAction("Undo payment?",
-          split ? "Remove the entire " + money(p.total_cents) + " payment from invoices " + p.invoice_numbers +
+          split ? "Remove the entire " + money(p.total_cents) + " payment from invoices " + p.invoice_labels +
             (p.credit_cents ? " and remove the " + money(p.credit_cents) + " credit" : "") +
             "? This restores each balance and moves no funds." :
             "The amount due will increase by " + money(p.cents) + ". This does not move funds.",
@@ -1049,10 +1059,10 @@
     }
     items.push(row(strong("Balance due"), price(inv.balance)));
     if (inv.balance) items.push(action("Record payment", () => payment(inv), "primary"));
-    if (!inv.brought && !inv.payments.length) items.push(action("Void invoice", () => confirmAction("Void invoice #" + inv.id + "?",
+    if (!inv.brought && !inv.payments.length) items.push(action("Void invoice", () => confirmAction("Void invoice " + invoiceLabel(inv) + "?",
       "Its time entries will return to unbilled time so you can correct and invoice them again.",
       "Void invoice", "void", { id: inv.id }, "Invoice voided"), "plain"));
-    editor("Invoice #" + inv.id, items);
+    editor("Invoice " + invoiceLabel(inv), items);
   }
 
   function billing() {
@@ -1064,7 +1074,7 @@
       price(t.cents), action("Edit", () => timeForm(t), "plain")));
     const invoices = data.invoices.map(inv => {
       const status = inv.voided ? "Void" : !inv.balance ? "Paid" : inv.balance === inv.total ? "Open" : "Partial";
-      return row(caption("#" + inv.id + " · " + inv.customer, fmt(inv.issued_on)),
+      return row(caption(invoiceLabel(inv) + " · " + inv.customer, fmt(inv.issued_on)),
         badge(status, status === "Paid" ? "paid" : "neutral"),
         caption(money(inv.balance) + " due", money(inv.total) + " total"),
         action("View", () => invoiceDetail(inv)));
