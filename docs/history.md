@@ -202,6 +202,16 @@ For a journal entry, put the count on the entry. If the purchase history shows j
 
 History warns about count differences and missing, repeated or out-of-range positions. This also checks two identical copies against the supplied total. Leave the total absent or null if unknown. Use zero only for a confirmed empty history. Check the original fields separately, since correct positions alone cannot prove identity, receipt linkage or settlement.
 
+### Check a transfer against its history
+
+When a transfer has a complete count and unique positions, History checks its newest linked activity. Include the transfer date in `changes.effective_date` and the unsigned amount in `changes.amount_cents`. The activity date can be later. A single integer or a one-item list gives the amount. A two-item list gives the previous and resulting amounts.
+
+For example, a void can have `"changes": {"effective_date": "2024-01-31", "amount_cents": [2500, 0]}`. The resulting amount is zero. If the first event on a deleted transfer is a deletion header with `"changes": {"deletion_only": true}`, the check uses row 2. Source positions decide the order even when timestamps match.
+
+If neither field is present, History also recognizes a US transfer summary in `changes.source_fields`, for example `{"Type:": "Transfer", "Date:": "01/31/2024", "Amount:": "1,234.56"}`. Use month/day/year and a decimal point with two digits. Keep the original text.
+
+Preview, Compare and the saved transfer flag conflicts with the transfer date, the magnitude of a two-line posting or the supplied deleted amount. The warning preserves the original records. Missing or unsupported values remain unverified. Check the accounts and original references separately.
+
 ### Keep a deleted transaction's history
 
 A deleted purchase can still appear in the original audit history. Import it as a `deleted_entry` with the original transaction identifier, transaction `date`, `kind` and `deleted_on` date. Include the original amount in `cents` when available. Leave out postings. The record and its events stay out of financial totals.

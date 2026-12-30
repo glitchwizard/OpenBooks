@@ -831,9 +831,9 @@ def check_payment_details(activity, linked, warnings):
 
 
 def check_audit_history(label, expected, positions, warnings):
-    """Only compare positions within one independently counted source history."""
+    """Return true only for a complete, independently counted source history."""
     if expected is None:
-        return
+        return False
     if type(expected) is not int or expected < 0:
         warnings.append(f"Check the {label} history count. Use a nonnegative whole number.")
     elif len(positions) != expected:
@@ -842,6 +842,61 @@ def check_audit_history(label, expected, positions, warnings):
                         "Check all original pages.")
     elif any(type(p) is not int or not 1 <= p <= expected for p in positions) or len(set(positions)) != expected:
         warnings.append(f"Check {label} history positions. Include each source row from 1 to {expected} once.")
+    else:
+        return True
+    return False
+
+
+def transfer_values(fields):
+    """Read explicit snapshots or the original US transfer summary."""
+    if "effective_date" in fields or "amount_cents" in fields:
+        return fields.get("effective_date"), fields.get("amount_cents")
+    raw = fields.get("source_fields")
+    if not isinstance(raw, dict) or raw.get("Type:") != "Transfer":
+        return None, None
+    day, amount_text = raw.get("Date:"), raw.get("Amount:")
+    date_match = isinstance(day, str) and re.fullmatch(r"([0-9]{2})/([0-9]{2})/([0-9]{4})", day)
+    day = "-".join(date_match.group(3, 1, 2)) if date_match else None
+    cents = None
+    if isinstance(amount_text, str) and re.fullmatch(r"(?:[0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2})\.[0-9]{2}", amount_text):
+        cents = int(amount_text.replace(",", "").replace(".", ""))
+    return day, cents
+
+
+def check_transfer_history(row, events, warnings):
+    """Check only the newest transfer details. Earlier versions may legitimately differ."""
+    if not events or row["kind"].strip().casefold() != "transfer":
+        return
+    deleted = kind(row["id"]) == "deleted_entry"
+    latest = next(e for e in events if e["source_order"] == 1)
+    fields = latest.get("changes")
+    if not isinstance(fields, dict):
+        return
+    if deleted and latest["action"].strip().casefold() == "deleted" and fields.get("deletion_only") is True:
+        # A deletion header has no posting. A same-minute edit may also be row 1 itself.
+        fields = next((e.get("changes") for e in events if e["source_order"] == 2), None)
+        if not isinstance(fields, dict):
+            return
+
+    day, cents = transfer_values(fields)
+    try:
+        validate_date(day)
+    except ValueError:
+        day = None
+    if day and day != row["date"]:
+        warnings.append("Transfer date differs from the latest linked history.")
+
+    values = cents if isinstance(cents, list) else [cents]
+    if len(values) not in (1, 2) or any(type(v) is not int or v < 0 for v in values):
+        return
+    if deleted:
+        recorded = row.get("cents")
+    elif len(row["postings"]) == 2:
+        recorded = row["postings"][0]["cents"]
+    else:
+        return
+    if recorded is not None and abs(recorded) != values[-1]:
+        warnings.append("Transfer amount differs from the latest linked history.")
 
 
 def check_deleted_history(row, events, warnings):
@@ -1088,7 +1143,9 @@ def check_links(records, refs, chart, problems, warnings):
             problems[key] = "Unlinked · missing billed invoice line."
         if kind(key) in ("payment", "entry", "deleted_entry") and "audit_event_count" in row:
             positions = [event.get("source_order") for event in audit_events[key]]
-            check_audit_history(kind(key).replace("_", " "), row["audit_event_count"], positions, warnings[key])
+            complete = check_audit_history(kind(key).replace("_", " "), row["audit_event_count"], positions, warnings[key])
+            if complete and kind(key) != "payment":
+                check_transfer_history(row, audit_events[key], warnings[key])
         if kind(key) == "deleted_entry":
             check_deleted_history(row, audit_events[key], warnings[key])
         if kind(key) == "invoice":
