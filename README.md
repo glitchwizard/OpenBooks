@@ -63,6 +63,8 @@ Open **Bank review** in the demo. Four fictional bank entries are waiting. Watch
 
 Choose **Leave pending** if you aren't sure. Suggestions start with the exact date and amount. **Search within 7 days** widens the dates for purchases, transfers and individual payments. Compare the references and dates before choosing one. A transfer also needs the opposite sign in the other account. Confirming a match associates an existing expense with the selected bank account. A new demo waits for your decisions. If you enable automatic posting in Rules, qualifying new imports with stable bank IDs can post immediately.
 
+If two transfers look alike, compare the **Imported ID** and original bank text on each choice with your statement. **Bank #** identifies the row in OpenBooks and remains available when the file has no `id` column. Reviewed transfers and the undo prompt show both bank references. Leave the rows pending if you cannot tell which ones belong together.
+
 **Reviewed → Undo** releases an existing expense without changing it. Undoing a transfer returns both entries to review. Undoing a newly created expense asks for confirmation and removes that expense, including later category changes. Unlink any attached receipt first. Reopen the relevant statement before changing a cleared entry.
 
 ### Import a file

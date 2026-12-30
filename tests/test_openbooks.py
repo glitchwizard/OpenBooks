@@ -453,6 +453,51 @@ class BankReviewTests(LocalServer):
         self.assertEqual(sum(line["kind"] == "match" for line in self.lines()), 1)
         self.assertEqual(self.api("GET")["totals"], {"2024-02": 1200})
 
+    def test_transfer_references_distinguish_identical_pairs_after_restore_and_undo(self):
+        header = "date,description,amount,id,bank_text\n"
+        out = header + "2024-02-29,Move,-25,001,Debit\n2024-02-29,Move,-25,002,Debit"
+        incoming = header + "2024-02-29,Move,25,001,North\n2024-02-29,Move,25,002,South"
+        self.upload(out)
+        self.upload(incoming, "Savings")
+        choices = self.options(2)["transfer"]
+        self.assertEqual([(x["id"], x["imported_id"], x["bank_text"]) for x in choices],
+                         [(3, "001", "North"), (4, "002", "South")])
+        self.decide(2, "transfer", 3)
+        self.decide(4, "transfer", 1)
+        self.assertEqual(self.upload(incoming, "Savings"), {"added": 0, "skipped": 2})
+        copy = self.server.db_path.with_name("pairs.sqlite3")
+        with closing(sqlite3.connect(self.server.db_path)) as source, closing(sqlite3.connect(copy)) as target:
+            source.backup(target)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        rows = {x["id"]: x for x in self.lines()}
+        for left, right in ((1, 4), (2, 3), (3, 2), (4, 1)):
+            self.assertEqual(rows[left]["paired_id"], right)
+            self.assertEqual(rows[left]["paired_imported_id"], rows[right]["imported_id"])
+            self.assertEqual(rows[left]["paired_account"], rows[right]["account"])
+        self.undo(rows[3]["decision_id"])
+        remaining = {x["id"]: x["paired_id"] for x in self.lines()}
+        self.assertEqual(remaining, {1: 4, 2: None, 3: None, 4: 1})
+        self.assertEqual(self.options(2)["transfer"], choices[:1])
+        self.assertEqual(self.api("GET")["expenses"], [])
+
+    def test_transfer_references_keep_batch_keys_out_of_nearby_choices(self):
+        self.upload("date,description,amount,id\n2024-02-29,Move,-25,id:004")
+        self.upload("date,description,amount\n2024-03-01,Move,25", "Savings")
+        self.assertFalse(self.options(1)["transfer"])
+        other, = self.api("GET", path="/api/bank?id=1&near=1")["transfer"]
+        self.assertIsNone(other["imported_id"])
+        self.assertNotIn("source_key", other)
+        self.decide(1, "transfer", 2, near=True)
+        debit, credit = sorted(self.lines(), key=lambda x: x["id"])
+        for row in (debit, credit):
+            self.assertNotIn("source_key", row)
+            self.assertNotIn("paired_key", row)
+        self.assertEqual((debit["imported_id"], credit["paired_imported_id"]), ("id:004", "id:004"))
+        self.assertIsNone(credit["imported_id"])
+        self.assertIsNone(debit["paired_imported_id"])
+        self.assertEqual(debit["paired_id"], credit["id"])
+
     def test_ambiguous_transfer_requires_choice_then_undo_restores_both_sides(self):
         header = "date,description,amount\n"
         self.upload(header + "2024-02-29,Transfer,-500")
