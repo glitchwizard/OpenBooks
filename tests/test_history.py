@@ -2646,6 +2646,74 @@ class HistoryTests(HistoryCase):
                   for i, (name, action) in enumerate([("a", "Deleted"), ("b", "Edited"), ("z", "Added")], 1)]
         return owner, events
 
+    def test_deleted_transfer_history_compares_last_amount_after_void_and_restore(self):
+        owner, events = self.deleted_history()
+        owner["kind"] = "Transfer"
+        events[0]["changes"] = {"deletion_only": True}
+        events[1].update(action="Voided", changes={"effective_date": DAY, "amount_cents": [2500, 0]})
+        events[2]["changes"] = {"effective_date": DAY, "amount_cents": [2500]}
+        rows = [owner, *reversed(events)]
+        expected = ["Transfer amount differs from the latest linked history."]
+        self.save([account("bank", "bank")])
+        before = self.get()["report"]
+        self.assertEqual(self.save(rows)["warnings"], {owner["id"]: expected})
+        self.restore()
+        check = self.post([account("bank", "bank"), *rows], "compare")
+        self.assertFalse(check["agrees"])
+        self.assertFalse(check["differences"])
+        self.assertEqual(self.get("?ref=" + owner["id"])["warnings"], expected)
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": 4})
+        self.save([dict(owner, cents=0)], changed=True)
+        detail = self.get("?ref=" + owner["id"])
+        self.assertFalse(detail["warnings"])
+        self.assertEqual(detail["versions"][1]["record"], owner)
+        self.assertEqual(self.get()["report"], before)
+
+    def test_transfer_history_checks_effective_date_and_amount_across_batches(self):
+        owner = entry("move", "B", "A", 2500, kind="Transfer", audit_event_count=1)
+        self.save([account("A", "bank"), account("B", "bank"), owner])
+        event = dict(id="activity:move", audit_entry=owner["id"], date="2024-02-01", actor="Owner",
+                     action="Added", time="2024-02-01T09:00:00-08:00", source_order=1,
+                     changes={"effective_date": "2024-01-30", "amount_cents": 2600})
+        expected = ["Transfer date differs from the latest linked history.",
+                    "Transfer amount differs from the latest linked history."]
+        self.assertEqual(self.save([event])["warnings"], {owner["id"]: expected})
+        self.assertEqual(self.get("?ref=" + owner["id"])["warnings"], expected)
+        self.save([dict(event, changes={"effective_date": DAY, "amount_cents": [2500]})], changed=True)
+        self.assertFalse(self.get("?ref=" + owner["id"])["warnings"])
+
+    def test_transfer_history_reads_original_us_summary_without_changing_it(self):
+        owner, events = self.deleted_history()
+        owner.update(kind="Transfer", cents=123456)
+        events[0]["changes"] = {"deletion_only": True}
+        fields = {"Type:": "Transfer", "Date:": "01/31/2024", "Amount:": "1,234.56"}
+        events[1]["changes"] = {"source_fields": fields}
+        self.assertFalse(self.save([owner, *events])["warnings"])
+        changed = dict(owner, date="2024-01-30", cents=123455)
+        self.assertEqual(len(self.post([changed])["warnings"][owner["id"]]), 2)
+        self.assertEqual(self.get("?ref=activity:b")["versions"][0]["record"], events[1])
+        for text in ("1,23.45", "12,34", "1.234,56", "unknown", False):
+            alternate = dict(events[1], changes={"source_fields": {**fields, "Amount:": text}})
+            self.assertFalse(self.post([alternate])["warnings"])
+
+    def test_transfer_history_uses_source_positions_and_skips_uncertain_details(self):
+        owner, events = self.deleted_history()
+        owner["kind"] = "Transfer"
+        events[0].update(source_order=2, changes={"deletion_only": True})
+        events[1].update(source_order=1, changes={"effective_date": DAY, "amount_cents": [2000, 2500]})
+        events[2]["changes"] = {"effective_date": "2024-01-01", "amount_cents": 2000}
+        self.assertFalse(self.post([owner, *events])["warnings"])
+        for changes in (None, "unknown", {}, {"amount_cents": []}, {"amount_cents": True},
+                        {"effective_date": "unknown", "amount_cents": [None, 0]}):
+            latest = dict(events[1], changes=changes)
+            self.assertFalse(self.post([owner, events[0], latest, events[2]])["warnings"])
+        events[1]["changes"] = {"amount_cents": 2000}
+        self.assertIn("Transfer amount", str(self.post([owner, *events])["warnings"]))
+        events[1]["source_order"] = 2
+        warnings = self.post([owner, *events])["warnings"][owner["id"]]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("positions", warnings[0])
+
     def test_deleted_entry_restores_its_history_without_recreating_postings(self):
         owner, events = self.deleted_history()
         live = [account("bank", "bank"), account("card", "card"),
