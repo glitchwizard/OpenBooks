@@ -418,6 +418,10 @@ def listing(db):
         invoice = invoices[row["invoice_id"]]
         invoice["payments"].append(dict(row))
         invoice["balance"] -= row["cents"]
+    today = date.today().isoformat()
+    for invoice in invoices.values():
+        due = invoice.get("due")
+        invoice["overdue"] = bool(due and due < today and invoice["balance"] > 0 and not invoice["voided"])
     credits = [dict(row) for row in db.execute("""
         SELECT p.id AS payment_id, NULL AS opening_credit_id, NULL AS opening_ref, NULL AS first_day,
                p.paid_on, p.credit_remaining AS remaining,

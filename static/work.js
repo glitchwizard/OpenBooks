@@ -1023,6 +1023,7 @@
     items.push(note("Income · " + data.labels[inv.income || "Services"]));
     if (inv.terms) items.push(h("p", { className: "time-description" }, "Payment terms · " + inv.terms));
     if (inv.due) items.push(note("Due " + fmt(inv.due)));
+    if (inv.disputed) items.push(note("Disputed"));
     if (inv.brought) items.push(note("Opening item · " + inv.reference),
       ...inv.earlier.map(p => row(caption("Prior payment · " + fmt(p.day) +
         (p.applied_on ? " · Applied " + fmt(p.applied_on) : ""),
@@ -1074,8 +1075,13 @@
       price(t.cents), action("Edit", () => timeForm(t), "plain")));
     const invoices = data.invoices.map(inv => {
       const status = inv.voided ? "Void" : !inv.balance ? "Paid" : inv.balance === inv.total ? "Open" : "Partial";
-      return row(caption(invoiceLabel(inv) + " · " + inv.customer, fmt(inv.issued_on)),
+      const details = ["Issued " + fmt(inv.issued_on)];
+      if (inv.due) details.push("Due " + fmt(inv.due));
+      else if (inv.balance) details.push("Missing due date");
+      if (inv.disputed) details.push("Disputed");
+      return row(caption(invoiceLabel(inv) + " · " + inv.customer, details.join(" · ")),
         badge(status, status === "Paid" ? "paid" : "neutral"),
+        inv.overdue ? badge("Overdue", "overdue") : null,
         caption(money(inv.balance) + " due", money(inv.total) + " total"),
         action("View", () => invoiceDetail(inv)));
     });

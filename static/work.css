@@ -18,6 +18,7 @@ a { font-size: 14px; font-weight: 550; color: var(--green); text-underline-offse
 .price, .metric strong { font-variant-numeric: tabular-nums; letter-spacing: -.2px; }
 .item > button { height: 36px; padding-inline: 13px; color: var(--green); }
 .badge { width: fit-content; font-weight: 550; border-radius: 7px; padding: 5px 9px; font-size: 13px; background: #e7f3ff; color: #265594; }
+.badge.overdue { background: #ffede2; color: #8d3413; }
 .paid { color: #07664f; background: #e6f7ef; }
 .neutral { color: #475b67; background: #eff3f6; }
 .empty { padding: 42px 22px; text-align: center; border-top: 1px solid var(--line); color: #546a71; font-size: 14px; }
