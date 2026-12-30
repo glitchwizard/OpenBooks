@@ -288,6 +288,40 @@ class WorkflowTests(LocalServer):
         self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="0.50", expected_balance=0, status=400)
         self.post("invoices/pay", invoice_id=2, paid_on="2024-02-28", amount="0.50", expected_balance=53, status=400)
 
+    def test_invoice_positions_survive_void_reuse_and_recovery(self):
+        base = dict(customer="Studio", minutes=60, rate="40")
+        for day, label in [(DAY, "Same"), ("2024-01-22", ""), (DAY, "Same"), ("2024-01-22", "")]:
+            self.post("invoices/time", **base, worked_on=day, description=label, blank_description=not label)
+
+        def ids(view):
+            return [t["id"] for t in view]
+
+        first, second = [2, 1, 4, 3], [1, 3, 4, 2]
+        self.assertEqual(ids(self.get("invoices")["unbilled"]), [3, 1, 4, 2])
+        issue = dict(customer="Studio", issued_on=DAY, expected_cents=16000)
+        self.post("invoices/issue", 400, entries=[2, 1, 4, 2], **issue)
+        self.post("invoices/issue", entries=first, **issue)
+        self.assertEqual(ids(self.get("invoices")["invoices"][0]["entries"]), first)
+        self.post("invoices/void", id=1)
+        self.assertEqual(ids(self.get("invoices")["unbilled"]), [3, 1, 4, 2])
+        self.post("invoices/time", id=2, revision=1, **base, worked_on=DAY, description="Updated")
+        self.post("invoices/issue", 400, entries=second, **issue)
+        self.post("invoices/issue", entries=second, revisions={"2": 2}, **issue)
+        self.post("invoices/pay", invoice_id=2, expected_balance=16000, paid_on=DAY, amount="40")
+        restored = self.server.db_path.with_name("ordered-copy.sqlite3")
+        with closing(sqlite3.connect(self.server.db_path)) as src, closing(sqlite3.connect(restored)) as dst:
+            src.backup(dst)
+        self.server.db_path = restored
+        for _ in range(2):
+            openbooks.initialize(restored)
+            by_id = {row["id"]: row for row in self.get("invoices")["invoices"]}
+            self.assertEqual(ids(by_id[1]["entries"]), first)
+            self.assertEqual(ids(by_id[2]["entries"]), second)
+            self.assertEqual(by_id[1]["entries"][0]["description"], "")
+            self.assertEqual(by_id[2]["entries"][-1]["description"], "Updated")
+            self.assertEqual((by_id[1]["balance"], by_id[2]["balance"]), (0, 12000))
+            self.assertEqual(by_id[2]["payments"][0]["cents"], 4000)
+
     def test_changed_hours_with_the_same_total_need_another_review(self):
         work = dict(customer="Studio", worked_on=DAY, description="Design", minutes=120, rate="60")
         for _ in range(2):

@@ -857,12 +857,16 @@
     const total = strong("");
     const date = dateField("Invoice date", "issued_on");
     const selected = new Map();
+    const positions = new Map();
     let cents = 0;
-    const submit = editor("Create invoice", [field("Customer", customer), date, field("Income account", choices("income", data.income, "Services")), field("Due date (optional)", input("due", "", { type: "date", required: false })), note("Select unbilled time"), list,
+    const submit = editor("Create invoice", [field("Customer", customer), date, field("Income account", choices("income", data.income, "Services")), field("Due date (optional)", input("due", "", { type: "date", required: false })),
+      note("Select time in invoice order. Uncheck and reselect a line to move it to the end."), list,
       total, small("The invoice stays local. No message will be sent.")], "Create invoice",
       fields => ["issue", { customer: fields.customer, issued_on: fields.issued_on, due: fields.due, income: fields.income, entries: [...selected.keys()],
         revisions: Object.fromEntries(selected), expected_cents: cents }, "Invoice created"]);
     function update() {
+      let line = 1;
+      for (const id of selected.keys()) positions.get(id).textContent = "Line " + line++;
       const items = data.unbilled.filter(t => selected.has(t.id));
       cents = tally(items, "cents");
       total.textContent = "Invoice total " + money(cents);
@@ -871,11 +875,22 @@
     }
     function show() {
       selected.clear();
+      positions.clear();
       list.replaceChildren();
       for (const t of data.unbilled.filter(t => t.customer === customer.value)) {
         const check = h("input", { type: "checkbox" });
-        check.onchange = () => { if (check.checked) selected.set(t.id, t.revision); else selected.delete(t.id); update(); };
-        list.append(h("label", { className: "option" }, check, caption(timeDescription(t), timeDetail(t)), price(t.cents)));
+        const position = badge("", "line-position");
+        position.hidden = true;
+        positions.set(t.id, position);
+        check.onchange = () => {
+          position.hidden = !check.checked;
+          if (check.checked) selected.set(t.id, t.revision);
+          else selected.delete(t.id);
+          update();
+        };
+        const details = caption(timeDescription(t), timeDetail(t));
+        details.prepend(position);
+        list.append(h("label", { className: "option" }, check, details, price(t.cents)));
       }
       update();
     }
