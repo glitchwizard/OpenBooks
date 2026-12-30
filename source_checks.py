@@ -900,6 +900,25 @@ def received_layout(records):
     return parents, positions, errors
 
 
+def check_transaction_ids(records, problems, warnings):
+    """Compare explicit transaction list identifiers across the current journal only."""
+    owners = defaultdict(list)
+    for key, row in records.items():
+        if key in problems or kind(key) != "entry":
+            continue
+        source = row.get("transaction_list")
+        original = source.get("Transaction ID") if isinstance(source, dict) else None
+        if not isinstance(original, str) or not original.strip():
+            continue
+        owners[original].append(key)
+        if original != key.partition(":")[2]:
+            warnings[key].append("Transaction list ID differs from the entry reference.")
+    for entries in owners.values():
+        if len(entries) > 1:
+            for key in entries:
+                warnings[key].append("Multiple entries share this transaction list ID.")
+
+
 def check_links(records, refs, chart, problems, warnings):
     used, mapped, effective, cleared, settled = {}, {}, {}, {}, {}
     positions, charges = {}, {}
@@ -1061,6 +1080,7 @@ def check_links(records, refs, chart, problems, warnings):
                             "Statement does not balance.")
         except (KeyError, TypeError, ValueError) as exc:
             problems[key] = str(exc) if isinstance(exc, ValueError) else "Check referenced record."
+    check_transaction_ids(records, problems, warnings)
     for key, row in records.items():
         if key in problems:
             continue

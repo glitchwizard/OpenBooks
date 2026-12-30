@@ -67,6 +67,54 @@ class HistoryCase(LocalServer):
 
 
 class HistoryTests(HistoryCase):
+    def test_transaction_list_ids_swapped_between_equal_charges_survive_restore_for_review(self):
+        rows = [account("card", "card"), account("parts", "expense")]
+        for key, original in (("001", "002"), ("002", "001"), ("003", "003")):
+            rows.append(entry(key, "parts", "card", 1900, description="Lunch",
+                              transaction_list={"Transaction ID": original, "Num": "1"}))
+        warning = "Transaction list ID differs from the entry reference."
+        expected = {"entry:001": [warning], "entry:002": [warning]}
+        self.assertEqual(self.save(rows)["warnings"], expected)
+        self.restore()
+        result = self.post(rows[::-1], "compare")
+        self.assertEqual(result["counts"], {"unchanged": 5})
+        self.assertFalse(result["agrees"])
+        self.assertEqual(result["warnings"], expected)
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": 5})
+        for item in rows[2:]:
+            detail = self.get("?ref=" + item["id"])
+            self.assertEqual(detail["warnings"], expected.get(item["id"], []))
+            version, = detail["versions"]
+            self.assertEqual(version["record"], item)
+        self.assertEqual(self.get()["report"]["totals"]["expense"], 5700)
+
+    def test_transaction_list_id_reused_across_batches_warns_each_entry_until_corrected(self):
+        first = entry("1", "parts", "card", 1900, transaction_list={"Transaction ID": "1"})
+        base = [account("card", "card"), account("parts", "expense"), first]
+        self.assertEqual(self.save(base)["warnings"], {})
+        later = entry("01", "parts", "card", 1900, transaction_list={"Transaction ID": "1"})
+        shared = "Multiple entries share this transaction list ID."
+        preview = self.post([later])
+        self.assertEqual(preview["warnings"][first["id"]], [shared])
+        self.assertIn(shared, preview["warnings"][later["id"]])
+        self.save([later])
+        self.assertEqual(self.get("?ref=entry:1")["warnings"], [shared])
+        fixed = dict(later, transaction_list={"Transaction ID": "01"})
+        self.assertEqual(self.save([fixed], changed=True)["warnings"], {})
+        self.assertTrue(self.post(base + [fixed], "compare")["agrees"])
+        self.assertEqual(self.get("?ref=entry:1")["warnings"], [])
+        latest, prior = self.get("?ref=entry:01")["versions"]
+        self.assertEqual([latest["record"], prior["record"]], [fixed, later])
+
+    def test_transaction_list_ids_use_exact_text_and_ignore_unknowns_and_document_numbers(self):
+        rows = [account("card", "card"), account("parts", "expense")]
+        for key, original in (("A", "A"), ("a", "a"), ("B:1", "B:1"), ("no", None), ("blank", "")):
+            rows.append(entry(key, "parts", "card", 1900, transaction_list={"Transaction ID": original, "Num": "A"}))
+        rows.append(entry("other", "parts", "card", 1900, transaction_list={"Num": "A"}))
+        rows.append(entry("alone", "parts", "card", 1900))
+        self.assertEqual(self.save(rows)["warnings"], {})
+        self.assertTrue(self.post(rows, "compare")["agrees"])
+
     def test_compare_three_full_imports_after_restore_without_writing(self):
         customers = [dict(id=f"customer:{i}", name=f"Shop {i}") for i in range(30000)]
         for start in range(0, len(customers), 10000):
