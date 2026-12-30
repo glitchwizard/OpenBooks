@@ -918,7 +918,10 @@
     items.push(note("Income · " + data.labels[inv.income || "Services"]));
     if (inv.due) items.push(note("Due " + fmt(inv.due)));
     if (inv.brought) items.push(note("Opening item · " + inv.reference),
-      ...inv.earlier.map(p => row(caption("Prior payment · " + fmt(p.day), p.ref ? p.ref + (p.line ? " · Deposited " + fmt(p.posted_on) + (p.statement_id ? " · Cleared" : "") : " · Awaiting deposit") : "Settlement unknown"), price(-p.cents))));
+      ...inv.earlier.map(p => row(caption("Prior payment · " + fmt(p.day) +
+        (p.applied_on ? " · Applied " + fmt(p.applied_on) : ""),
+        p.ref ? p.ref + (p.line ? " · Deposited " + fmt(p.posted_on) +
+          (p.statement_id ? " · Cleared" : "") : " · Awaiting deposit") : "Settlement unknown"), price(-p.cents))));
     if (inv.voided) {
       editor("Voided invoice #" + inv.id, [...items, note("This invoice is void. No payment is due.")]);
       return;

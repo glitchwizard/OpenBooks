@@ -48,8 +48,11 @@ def initialize(db):
         brought INTEGER, disputed INTEGER DEFAULT 0)""")
     db.execute("""CREATE TABLE IF NOT EXISTS earlier_payments (
         invoice INTEGER REFERENCES invoices(id), day TEXT NOT NULL, cents INTEGER NOT NULL)""")
-    if "ref" not in {r[1] for r in db.execute("PRAGMA table_info(earlier_payments)")}:
+    earlier = {r[1] for r in db.execute("PRAGMA table_info(earlier_payments)")}
+    if "ref" not in earlier:
         db.execute("ALTER TABLE earlier_payments ADD COLUMN ref TEXT REFERENCES outstanding(ref)")
+    if "applied_on" not in earlier:
+        db.execute("ALTER TABLE earlier_payments ADD COLUMN applied_on TEXT")
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS earlier_ref ON earlier_payments(ref)")
     db.execute("""CREATE TABLE IF NOT EXISTS invoice_income (
         invoice INTEGER PRIMARY KEY REFERENCES invoices(id), account TEXT NOT NULL REFERENCES chart(code))""")
@@ -273,44 +276,67 @@ def bring_forward(db, fields):
     history = []
     if fields.get("history"):
         text = fields["history"]
-        header = "date,amount,reference" if isinstance(text, str) and text.lstrip("\ufeff").startswith(
-            "date,amount,reference") else "date,amount"
-        for paid, amount, *link in chart.parse(text, header):
+        prefix = text.lstrip("\ufeff") if isinstance(text, str) else ""
+        headers = ("date,amount,reference,applied_on", "date,amount,reference")
+        header = next((h for h in headers if prefix.startswith(h)), "date,amount")
+        for paid, amount, *details in chart.parse(text, header):
             validate_date(paid)
-            if not day <= paid <= close[0]:
-                raise ValueError("Earlier payments must fall between issue and the prior close.")
+            outstanding = (details[0] if details else "") or None
+            applied = details[1] if len(details) == 2 else None
+            if applied is not None:
+                validate_date(applied)
+                if not max(day, paid) <= applied <= close[0]:
+                    raise ValueError("Apply the payment on or after both receipt and issue, through the prior close.")
+            elif paid < day:
+                raise ValueError("For a payment before issue, include the verified applied_on date.")
+            elif paid > close[0]:
+                raise ValueError("Earlier payments must be received by the prior close.")
             paid_cents = amount_in_cents(amount)
-            outstanding = (link[0] if link else "") or None
             if outstanding and (any(row[2] == outstanding for row in history) or not db.execute("""
                 SELECT 1 FROM outstanding o JOIN chart c ON c.code=o.account
                 WHERE c.kind='bank' AND o.ref=? AND o.cents=? AND NOT EXISTS
                 (SELECT 1 FROM earlier_payments WHERE ref=o.ref)""", (outstanding, paid_cents)).fetchone()):
                 raise ValueError("Choose one unused opening deposit reference with the same payment amount.")
-            history.append((paid, paid_cents, outstanding))
-    if sum(v for _, v, _ in history) >= cents:
+            history.append((paid, paid_cents, outstanding, applied))
+    if sum(row[1] for row in history) >= cents:
         raise ValueError("Bring forward only invoices with an unpaid balance.")
     key = db.execute("INSERT INTO invoices(customer,issued_on) VALUES (?,?)", (customer, day)).lastrowid
     db.execute("INSERT INTO terms VALUES (?,?,?,?,?)", (key, due, ref, cents, int(fields.get("disputed") is True)))
     income_account(db, key, fields)
-    db.executemany("INSERT INTO earlier_payments VALUES (?,?,?,?)", [(key, *row) for row in history])
+    db.executemany("INSERT INTO earlier_payments(invoice,day,cents,ref,applied_on) VALUES (?,?,?,?,?)",
+                   [(key, *row) for row in history])
+
+
+def aging_group(end, day):
+    if not day:
+        return "Missing due date"
+    days = (date.fromisoformat(end) - date.fromisoformat(day)).days
+    return next((label for limit, label in ((0, "Current"), (30, "1–30"), (60, "31–60"), (90, "61–90"))
+                 if days <= limit), "Over 90")
 
 
 def aging(db, end):
     validate_date(end)
     rows = []
     for inv in listing(db)["invoices"]:
-        if inv["voided"] or inv["issued_on"] > end:
+        if inv["voided"]:
+            continue
+        # A received advance is a customer credit even before its invoice exists.
+        earlier = 0
+        for payment in inv.get("earlier", []):
+            if (payment["applied_on"] or payment["day"]) <= end:
+                earlier += payment["cents"]
+            elif payment["day"] <= end:
+                rows.append(dict(customer=inv["customer"], reference=inv["reference"], due=None, disputed=False,
+                                 received_on=payment["day"], applied_on=payment["applied_on"],
+                                 group=aging_group(end, payment["day"]), cents=-payment["cents"]))
+        if inv["issued_on"] > end:
             continue
         owed = inv["total"] - sum(p["cents"] for p in inv["payments"] if p["paid_on"] <= end)
-        owed -= sum(p["cents"] for p in inv.get("earlier", []) if p["day"] <= end)
+        owed -= earlier
         if not owed:
             continue
         due = inv.get("due")
-        group = "Missing due date"
-        if due:
-            days = (date.fromisoformat(end) - date.fromisoformat(due)).days
-            group = next(label for limit, label in [(0, "Current"), (30, "1–30"), (60, "31–60"),
-                         (90, "61–90"), (4000000, "Over 90")] if days <= limit)
         rows.append(dict(customer=inv["customer"], reference=inv.get("reference") or f'#{inv["id"]}',
-                         due=due, disputed=bool(inv.get("disputed")), group=group, cents=owed))
+                         due=due, disputed=bool(inv.get("disputed")), group=aging_group(end, due), cents=owed))
     return rows
