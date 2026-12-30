@@ -348,6 +348,64 @@ class ParityTests(LocalServer):
         self.assertIn("debit without a description", next(r for r in lines if r["bank_text"] == "Owner draw")["hold"])
         self.assertFalse(self.get("books?start=2024-02-01&end=2024-02-29")["entries"])
 
+    def test_automatic_income_description_is_opt_in_and_follows_the_original_decision(self):
+        def rows():
+            return {r["imported_id"]: r for r in self.get("bank")["lines"]}
+
+        self.rule()
+        self.upload("2024-01-01,First interest,8,old")
+        self.rule(id=1, revision=1, copy_description=True, memo="Rule note")
+        batch = "date,description,amount,id,bank_text\n2024-01-02,Studio interest,14,new,Raw deposit"
+        self.post("bank/import", account="Checking", csv=batch)
+        before = rows()
+        self.assertEqual(before["old"]["income_description"], "")
+        new = before["new"]
+        self.assertIn("Rule note", new["automatic"])
+        self.assertEqual((new["memo"], new["bank_text"], new["income_description"]),
+                         ("Studio interest", "Raw deposit", "Studio interest"))
+        openbooks.initialize(self.server.db_path)
+        saved, = self.get("rules")["ordered"]
+        self.assertTrue(saved["copy_description"])
+        self.rule(id=1, revision=2, copy_description=False)
+        self.post("bank/import", account="Checking", csv=batch)
+        self.assertEqual(rows(), before)
+        self.upload("2024-01-03,Later interest,7,later")
+        self.assertEqual(rows()["later"]["income_description"], "")
+        self.post("bank/undo", decision_id=new["decision_id"])
+        self.post("bank/decide", id=new["id"], kind="income", account="Interest", description="Reviewed")
+        corrected = rows()["new"]
+        self.assertEqual(corrected["income_description"], "Reviewed")
+        self.assertFalse(corrected["automatic"])
+        books = self.get("books?start=2024-01-01&end=2024-01-31")
+        self.assertEqual(books["financials"]["income"], 2900)
+        self.assertEqual([r["income_description"] for r in books["entries"] if r["income_description"]],
+                         ["Reviewed", "Reviewed"])
+
+    def test_copy_uses_full_bank_description_even_on_raw_text_match_and_respects_holds(self):
+        self.rule(copy_description=True, field="bank_text")
+        self.rule(name="Overlap", priority=20, pattern="Review")
+        self.post("bank/import", account="Checking",
+                  csv="date,description,amount,id,bank_text\n2024-01-01,Monthly credit,12,x,Interest 1\n"
+                      "2024-01-02,,13,y,Interest 2\n2024-01-03,Review me,14,z,Interest 3")
+        rows = {r["imported_id"]: r for r in self.get("bank")["lines"]}
+        self.assertEqual(rows["x"]["income_description"], "Monthly credit")
+        self.assertIn("without a description", rows["y"]["hold"])
+        self.assertIn("overlapping", rows["z"]["hold"])
+        self.assertTrue(all(not rows[k]["kind"] for k in ("y", "z")))
+        self.post("bank/decide", id=rows["z"]["id"], kind="income", account="Interest",
+                  description="Manual detail", bank_rule=dict(id=1, revision=1))
+        manual = next(r for r in self.get("bank")["lines"] if r["imported_id"] == "z")
+        self.assertEqual(manual["income_description"], "Manual detail")
+        self.assertTrue(manual["confirmed_rule"])
+
+    def test_only_automatic_income_rules_may_copy_a_description(self):
+        for flag in (None, 1, 0, "yes"):
+            self.rule(400, copy_description=flag)
+        self.rule(400, copy_description=True, auto=False)
+        self.rule(400, copy_description=True, kind="owner", destination="Owner equity")
+        self.rule(400, copy_description=True, kind="transfer", destination="Savings")
+        self.assertFalse(self.get("rules")["ordered"])
+
     def test_automatic_rules_transfer_retry_lock_and_undo(self):
         self.rule()
         self.rule(name="Move", priority=20, direction="out", kind="transfer", destination="Savings",
@@ -957,8 +1015,9 @@ class ParityTests(LocalServer):
         self.upload("2024-01-18,Move,-20,out")
         with closing(sqlite3.connect(self.server.db_path)) as db:
             frozen = json.loads(db.execute("SELECT rule FROM arrivals WHERE line=1").fetchone()[0])
-            # Rules frozen by the previous release have no timing field.
+            # Rules frozen by earlier releases lack these local options.
             frozen.pop("post_first", None)
+            frozen.pop("copy_description", None)
             db.execute("UPDATE arrivals SET rule=? WHERE line=1", (json.dumps(frozen, sort_keys=True),))
             db.commit()
         openbooks.initialize(self.server.db_path)

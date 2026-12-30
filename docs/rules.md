@@ -28,6 +28,14 @@ Use a fresh local company. Save this example as a JSON file, then open **History
 2. Under **Rules from History**, choose **Review as new** for **Interest credit**. Review the destination and save with automatic posting off. The saved definition differs from the original in `auto`. Test the credit again to see the local result alongside the two original matches.
 3. In **Activity**, choose dates that include January 5. The unavailable period appears even when only part of it is in the selected range. It contributes zero events. No one is assigned responsibility for a gap.
 
+## Copy a deposit description to the income line
+
+In **Rules**, choose a bank account, money in, and an income destination. Select **Automatically post eligible new rows**, then **Copy the bank description to the income line**. This second option starts off for new and existing rules.
+
+For example, if the rule looks for `interest` and the bank description says `Studio interest`, the income line receives `Studio interest`. The rule memo and original bank text stay separate, even when the rule matches the original bank text. Check the result in **Reviewed**, **Journal**, or the exported report.
+
+Only new automatic postings use this choice. Blank descriptions and overlapping matches stay pending. During manual review you choose the income description yourself. Changing the rule leaves earlier entries intact.
+
 ## Record the first bank entry automatically
 
 In **Rules**, edit a transfer rule between two bank accounts. Check **Automatically post eligible new rows**, then **Record the transfer before the other bank entry arrives**. Save the rule. Existing rules keep waiting for both entries unless you choose this option. Changing either account or direction clears the choice. Card repayments still need both entries.

@@ -16,8 +16,11 @@ def initialize(db):
         field TEXT NOT NULL, operator TEXT NOT NULL, pattern TEXT NOT NULL,
         kind TEXT NOT NULL, destination TEXT NOT NULL REFERENCES chart(code),
         memo TEXT NOT NULL, enabled INTEGER NOT NULL, auto INTEGER NOT NULL)""")
-    if "post_first" not in {r[1] for r in db.execute("PRAGMA table_info(bank_rules)")}:
+    columns = {r[1] for r in db.execute("PRAGMA table_info(bank_rules)")}
+    if "post_first" not in columns:
         db.execute("ALTER TABLE bank_rules ADD COLUMN post_first INTEGER NOT NULL DEFAULT 0")
+    if "copy_description" not in columns:
+        db.execute("ALTER TABLE bank_rules ADD COLUMN copy_description INTEGER NOT NULL DEFAULT 0")
     # Freeze the suggestion at arrival. Editing a rule cannot enable it retroactively.
     db.execute("""CREATE TABLE IF NOT EXISTS arrivals(
         line INTEGER PRIMARY KEY REFERENCES bank_lines(id), rule TEXT, blocked TEXT)""")
@@ -70,10 +73,15 @@ def definition(db, data):
 
 def configure(db, data):
     key = identifier(data["id"]) if "id" in data else None
-    # Only the local editor can opt into posting before the opposite bank row.
+    # Never infer local posting choices from imported rule definitions.
     fields = dict(data)
     post_first = fields.pop("post_first", False)
+    copy_description = fields.pop("copy_description", False)
     values = definition(db, fields)
+    if type(copy_description) is not bool:
+        raise ValueError("Choose whether to copy the bank description to the income line.")
+    if copy_description and (fields["kind"] != "income" or fields.get("auto") is not True):
+        raise ValueError("Copying the bank description requires an automatic income rule.")
     if type(post_first) is not bool:
         raise ValueError("Choose whether to record the transfer before the other bank entry arrives.")
     if post_first:
@@ -81,15 +89,16 @@ def configure(db, data):
             raise ValueError("Recording the first entry requires an automatic bank transfer rule.")
         chart.check(db, fields["account"], "bank")
         chart.check(db, fields["destination"], "bank")
-    values = (*values, post_first)
+    values = (*values, post_first, copy_description)
     name, priority = values[:2]
     if db.execute("SELECT 1 FROM bank_rules WHERE (name=? OR priority=?) AND id!=?",
                   (name, priority, key or 0)).fetchone():
         raise ValueError("Choose a unique rule name and priority.")
     if key is None:
-        db.execute("INSERT INTO bank_rules VALUES(NULL,1,?,?,?,?,?,?,?,?,?,?,?,?,?)", values)
+        db.execute("INSERT INTO bank_rules VALUES(NULL,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", values)
     elif not db.execute("""UPDATE bank_rules SET revision=revision+1, name=?,priority=?,account=?,
-                        direction=?,field=?,operator=?,pattern=?,kind=?,destination=?,memo=?,enabled=?,auto=?,post_first=?
+                        direction=?,field=?,operator=?,pattern=?,kind=?,destination=?,memo=?,enabled=?,auto=?,
+                        post_first=?,copy_description=?
                         WHERE id=? AND revision=?""", (*values, key, identifier(data.get("revision")))).rowcount:
         raise ValueError("Refresh the rules before changing this version.")
 
@@ -110,7 +119,8 @@ def reason(rule):
     return (f'{rule["name"]} · {rule["field"].replace("_", " ")} {rule["operator"]} '
             f'“{rule["pattern"]}” → {rule["kind"]} · {rule["destination"]}'
             + (" · " + rule["memo"] if rule["memo"] else "")
-            + (" · Post on first entry" if rule.get("post_first") else ""))
+            + (" · Post on first entry" if rule.get("post_first") else "")
+            + (" · Copy bank description on automatic posts" if rule.get("copy_description") else ""))
 
 
 def explain(db, lines):
@@ -154,7 +164,7 @@ def confirm(db, line, fields):
 
 def record_rule(db, line_id, rule, *, manual):
     text = reason(rule)
-    if manual or rule["post_first"]:
+    if manual or rule["post_first"] or rule["copy_description"]:
         text = f'Rule #{rule["id"]} v{rule["revision"]} · {rule["account"]} · Bank #{line_id} · {text}'
     db.execute("""INSERT INTO rule_decisions(decision, rule, reason, confirmed_line)
                   SELECT decision_id, ?, ?, ? FROM bank_lines WHERE id=?""",
@@ -162,9 +172,9 @@ def record_rule(db, line_id, rule, *, manual):
 
 
 def arrival_snapshot(rule):
-    # Preserve exact matches with pending rows saved before the timing option existed.
-    if rule and not rule["post_first"]:
-        rule = {k: v for k, v in rule.items() if k != "post_first"}
+    # Older pending rows omit local options that default to off.
+    if rule:
+        rule = {k: v for k, v in rule.items() if v or k not in ("post_first", "copy_description")}
     return json.dumps(rule, sort_keys=True)
 
 
@@ -239,6 +249,8 @@ def process(db, first):
         if hold:
             db.execute("UPDATE arrivals SET blocked=? WHERE line=?", (hold, key))
         else:
+            if rule["kind"] == "income" and rule["copy_description"]:
+                payload["description"] = row["memo"]
             ready.append((payload, rule))
     for payload, rule in ready:
         with activity.actor(db, "Rule · " + rule["name"]):
@@ -281,6 +293,8 @@ def mapped(db):
             item["differences"] = [k for k in FIELDS if saved[k] != match[k]] if saved else None
             if saved and saved["post_first"]:
                 item["differences"].append("local first-entry timing")
+            if saved and saved["copy_description"]:
+                item["differences"].append("local income description copy")
         except ValueError as exc:
             item["problem"] = str(exc)
     return sorted(rows, key=lambda r: r.get("definition", {}).get("priority", 2**63))
