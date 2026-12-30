@@ -300,6 +300,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = bank.candidates(db, int(key[0]), parse_qs(url.query).get("near") == ["1"])
                 else:
                     result = {"lines": bank.queue(db), "feeds": feed.status(db), "watching": getattr(self.server, "watching", []), "demo": self.server.demo, **chart.options(db)}
+                    for line in result["lines"]:
+                        line.pop("source_key")  # Local automation uses this key. Review uses imported_id.
             return self.send_data(200, result)
 
         actions = ("/api/bank/import", "/api/bank/decide", "/api/bank/undo")

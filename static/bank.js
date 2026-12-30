@@ -13,9 +13,18 @@ function bankDescription(row) {
   return row.memo || "No description";
 }
 
+function bankReference(id, imported) {
+  return "Bank #" + id + (imported ? " · Imported ID " + imported : "");
+}
+
 function transactionReference(row) {
-  if (row.kind === "refund") return "Bank #" + row.id + " · Refund #" + row.decision_id;
-  return row.expense_id ? "Bank #" + row.id + " · Expense #" + row.expense_id : "";
+  const reference = bankReference(row.id, row.imported_id);
+  if (row.paired_id) {
+    return reference + " · Linked to " + (accounts.labels[row.paired_account] || row.paired_account) +
+      " · " + bankReference(row.paired_id, row.paired_imported_id);
+  }
+  if (row.kind === "refund") return reference + " · Refund #" + row.decision_id;
+  return row.expense_id ? reference + " · Expense #" + row.expense_id : reference;
 }
 
 function suggestion(row) {
@@ -67,7 +76,7 @@ function render() {
     title.append(element("strong", bankDescription(row)), element("small", dateLabel(row.posted_on)));
     if (row.bank_text) title.append(element("small", row.bank_text));
     const reference = transactionReference(row);
-    if (reference) title.append(element("small", reference));
+    title.append(element("small", reference));
     if (row.payee && (row.kind === "income" || row.kind === "transfer")) {
       title.append(element("small", "Recorded name · " + row.payee));
     }
@@ -86,7 +95,7 @@ function render() {
     const amount = element("strong", amountLabel(row.cents), "amount" + (row.cents > 0 ? " credit" : ""));
     const button = element("button", reviewed ? "Undo" : "Review", "secondary");
     const action = button.textContent + " " + bankDescription(row) + " on " + row.posted_on + " in " + row.account;
-    button.setAttribute("aria-label", reference ? action + " · " + reference : action);
+    button.setAttribute("aria-label", action + " · " + reference);
     button.onclick = () => reviewed ? showUndo(row) : showReview(row);
     if (row.locked) {
       button.textContent = "Cleared";
@@ -192,6 +201,7 @@ async function showReview(row, near = false) {
   errorText($("#review-form"), "");
   const summary = element("div", bankDescription(row));
   summary.append(element("small", row.account + " · " + dateLabel(row.posted_on)));
+  summary.append(element("small", transactionReference(row)));
   if (row.bank_text) summary.append(element("small", "Bank text · " + row.bank_text));
   $("#summary").replaceChildren(summary, element("strong", amountLabel(row.cents)));
   $("#choices").replaceChildren();
@@ -226,9 +236,10 @@ async function showReview(row, near = false) {
       choice("match", payment.id, "Match " + payeeLabel(payment), hint);
     }
     for (const other of data.transfer) {
-      choice("transfer", other.id, "Link transfer with " + accounts.labels[other.account],
-        dateLabel(other.posted_on) + " · Entry #" + other.id + " · " + bankDescription(other) + " · " + amountLabel(-row.cents) + " · No change to spending",
-        other.card_repayment);
+      const hint = [dateLabel(other.posted_on), bankReference(other.id, other.imported_id),
+        bankDescription(other), other.bank_text && "Bank text · " + other.bank_text,
+        amountLabel(-row.cents), "No change to spending"].filter(Boolean).join(" · ");
+      choice("transfer", other.id, "Link transfer with " + accounts.labels[other.account], hint, other.card_repayment);
     }
     for (const payment of data.payment || []) {
       const split = payment.invoice_numbers.includes(",");

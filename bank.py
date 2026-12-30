@@ -153,6 +153,11 @@ def import_csv(db, account, content):
     return {"added": added, "skipped": len(rows) - added}
 
 
+def imported_id(key):
+    """Only id: keys carry a bank-supplied reference. Batch fingerprints are internal."""
+    return key[3:] if key and key.startswith("id:") else None
+
+
 def queue(db):
     """One row per account entry, with both sides of a transfer sharing a decision."""
     db.row_factory = sqlite3.Row
@@ -164,7 +169,8 @@ def queue(db):
                CASE WHEN d.kind='refund' THEN d.refund_payee
                     WHEN d.kind IN ('income','transfer') THEN d.recorded_name ELSE e.payee END AS payee,
                d.category_rule_id, d.rule_account, d.rule_memo, d.rule_category,
-               d.expense_id, e.category, other.account AS paired_account,
+               d.expense_id, e.category, other.account AS paired_account, other.id AS paired_id,
+               other.source_key AS paired_key,
                coalesce(c.statement_id, oc.statement_id) AS locked
         FROM bank_lines l
         LEFT JOIN deposit_links dep ON dep.line_id = l.id
@@ -187,6 +193,8 @@ def queue(db):
     cards = set(chart.codes(db, "card"))
     accounts = [r[0] for r in db.execute("SELECT code FROM chart WHERE kind IN ('bank','card')")]
     for line in lines:
+        line["imported_id"] = imported_id(line["source_key"])
+        line["paired_imported_id"] = imported_id(line.pop("paired_key"))
         if line["kind"]:
             continue
         account, day, cents = line["account"], line["posted_on"], line["cents"]
@@ -226,7 +234,7 @@ def candidates(db, key, near=False):
         ORDER BY id
     """, (*values, line["account"]))
     transfers = db.execute("""
-        SELECT id, account, memo, posted_on FROM bank_lines
+        SELECT id, account, memo, posted_on, bank_text, source_key FROM bank_lines
         WHERE abs(julianday(posted_on)-julianday(?)) <= ? AND cents = ? AND account != ? AND decision_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM deposit_links WHERE line_id = bank_lines.id) ORDER BY id
     """, (*values, line["account"]))
@@ -235,6 +243,7 @@ def candidates(db, key, near=False):
         # A repayment moves money out of a bank account and onto a card.
         kinds = dict(db.execute("SELECT code, kind FROM chart"))
         for other in result["transfer"]:
+            other["imported_id"] = imported_id(other.pop("source_key"))
             pair = (kinds[line["account"]], kinds[other["account"]])
             other["card_repayment"] = pair == (("bank", "card") if line["cents"] < 0 else ("card", "bank"))
     for group, field in (("match", "paid_on"), ("transfer", "posted_on")):
