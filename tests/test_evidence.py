@@ -39,6 +39,17 @@ class EvidenceTests(LocalServer):
         return self.post("rules/preview", dict(dict(account="Checking", description="Interest earned",
                                                      direction="in", bank_text=""), **fields))
 
+    def test_copying_an_income_description_is_a_local_rule_choice(self):
+        self.save(accounts() + [rule()])
+        original, = self.get("rules")["source_rules"]
+        self.assertNotIn("copy_description", original["definition"])
+        self.post("rules/configure", dict(original["definition"], copy_description=True))
+        compared, = self.get("rules")["source_rules"]
+        self.assertEqual(compared["differences"], ["local income description copy"])
+        result = self.preview()
+        self.assertIn("Copy bank description", result["local"][0]["summary"])
+        self.assertNotIn("Copy bank description", result["original"][0]["summary"])
+
     def test_first_entry_timing_stays_local_when_comparing_an_automatic_transfer_rule(self):
         self.save(accounts() + [rule(kind="transfer", name="Move", pattern="Sweep", direction="out",
                                      destination="account:Savings")])
