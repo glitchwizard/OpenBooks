@@ -470,6 +470,66 @@ class ParityTests(LocalServer):
         self.post("bank/undo", decision_id=1)
         self.assertFalse(any(r.get("repayment_id") for r in self.get("reconcile?account=card1")["lines"]))
 
+    def test_equity_line_survives_restore_and_correction_without_relabeling_the_original(self):
+        self.add_cards()
+        csv = "date,description,amount,id,bank_text\n2024-06-05,Studio reversal,26,studio-26,Original bank text"
+        self.post("bank/import", account="card1", csv=csv)
+        credit = dict(id=1, kind="record_card_credit", account="Owner equity")
+        first = 'Owner supplies return\nRef "A", 26'
+        self.post("bank/decide", **credit, description=first)
+        report = "books?start=2024-06-01&end=2024-06-30"
+        books = self.get(report)
+        row, = self.get("bank")["lines"]
+        self.assertEqual((row["memo"], row["bank_text"], row["imported_id"], row["equity_description"]),
+                         ("Studio reversal", "Original bank text", "studio-26", first))
+        self.assertEqual([(r["account"], r["equity_description"]) for r in books["entries"]],
+                         [("card1", ""), ("Owner equity", first)])
+        self.assertTrue(all(r["bank_description"] == row["memo"] and r["bank_text"] == row["bank_text"]
+                            and not r["income_description"] for r in books["entries"]))
+        self.post("reconcile/finish", account="card1", entries=[1], opening="0", closing="26", ended_on="2024-06-05")
+        copy = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(copy)) as target:
+            db.backup(target)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        self.assertEqual(self.post("bank/import", account="card1", csv=csv)["skipped"], 1)
+        self.post("bank/undo", 400, decision_id=1)
+        self.assertEqual(self.get(report)["entries"], books["entries"])
+        self.assertEqual(self.get("bank")["lines"][0]["equity_description"], first)
+        self.post("reconcile/reopen", account="card1", id=1)
+        self.post("bank/undo", decision_id=1)
+        self.assertFalse(self.get("bank")["lines"][0]["equity_description"])
+        self.post("bank/decide", **credit, description="Corrected")
+        openbooks.initialize(copy)
+        self.assertEqual(self.post("bank/import", account="card1", csv=csv)["skipped"], 1)
+        current = self.get(report)
+        self.assertEqual(current["financials"]["income"], 0)
+        self.assertEqual(current["financials"]["expense"], 0)
+        entries = current["entries"]
+        self.assertEqual(len(entries), 6)
+        self.assertEqual([(r["cents"], r["equity_description"]) for r in entries if r["account"] == "Owner equity"],
+                         [(-2600, "Corrected"), (2600, first), (-2600, first)])
+        self.assertTrue(all(not r["equity_description"] for r in entries if r["account"] == "card1"))
+        self.assertEqual(self.get("bank")["lines"][0]["equity_description"], "Corrected")
+
+    def test_equity_description_is_optional_and_only_valid_for_an_equity_credit(self):
+        self.add_cards()
+        for ref in ("blank", "long", "other"):
+            self.upload(f"2024-06-05,Studio reversal,26,{ref}", "card1")
+        credit = dict(kind="record_card_credit", account="Owner equity")
+        for bad in (None, False, [], "a\x00b", "x" * 2001):
+            self.post("bank/decide", 400, id=1, **credit, description=bad)
+        self.post("bank/decide", 400, id=1, kind="record_card_credit", account="Checking", description="Stale")
+        self.assertTrue(all(not r["kind"] for r in self.get("bank")["lines"]))
+        self.post("bank/decide", id=1, **credit)
+        self.post("bank/decide", id=2, **credit, description="é" * 2000)
+        self.post("bank/decide", id=3, kind="record_card_credit", account="Checking")
+        rows = {r["imported_id"]: r["equity_description"] for r in self.get("bank")["lines"]}
+        self.assertEqual(rows, {"blank": "", "long": "é" * 2000, "other": ""})
+        entries = self.get("books?start=2024-06-01&end=2024-06-30")["entries"]
+        self.assertEqual([(r["account"], r["equity_description"]) for r in entries if r["equity_description"]],
+                         [("Owner equity", "é" * 2000)])
+
     def test_equity_card_credit_keeps_both_postings_and_only_the_card_register(self):
         self.add_cards()
         csv = "2024-06-05,Studio reversal,26,studio-26"

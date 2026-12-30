@@ -311,7 +311,10 @@ class Handler(BaseHTTPRequestHandler):
         actions = ("/api/bank/import", "/api/bank/decide", "/api/bank/undo")
         if self.command != "POST" or url.path not in actions:
             return self.send_data(404, {"error": "Page not found."})
-        fields = self.read_fields(bank.MAX_FILE * 6 + 1024 if url.path == "/api/bank/import" else 8192)
+        # A JSON-escaped character can use two six-byte surrogate escapes.
+        limits = {"/api/bank/import": bank.MAX_FILE * 6 + 1024,
+                  "/api/bank/decide": 8192 + 12 * bank.TRANSACTION_DESCRIPTION_LIMIT}
+        fields = self.read_fields(limits.get(url.path, 8192))
         with closing(sqlite3.connect(self.server.db_path)) as db, db:
             db.execute("PRAGMA foreign_keys = ON")
             db.execute("BEGIN IMMEDIATE")

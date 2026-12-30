@@ -148,7 +148,8 @@
         caption(entryLabel(r), r.day + " · #" + r.id + " · " +
           (r.reversal_of ? "Reverses #" + r.reversal_of + " · " : "") + r.reason),
         strong(money(lines.reduce((n, x) => n + Math.max(0, x.cents), 0)))),
-        lines.map(x => row(data.labels[x.account], small(x.cents > 0 ? "Debit" : "Credit"), strong(money(Math.abs(x.cents))))));
+        lines.map(x => row(x.equity_description ? caption(data.labels[x.account], "Equity line · " + x.equity_description)
+          : data.labels[x.account], small(x.cents > 0 ? "Debit" : "Credit"), strong(money(Math.abs(x.cents))))));
     });
     page.replaceChildren(period(), card("Cash basis · " + items.length + " entries",
       items.length ? items : panel("No activity in these dates.")));
@@ -256,10 +257,12 @@
       ["Trial balance", "Account", "Type", "Opening", "Debits", "Credits", "Ending"],
       ...activity.map(r => [r.code, data.labels[r.code], r.kind, r.opening / 100, r.debit / 100, r.credit / 100, r.ending / 100]),
       ["Journal", "Date", "Source", "Memo", "Account", "Debit", "Credit",
-        "Expense description", "Bank description", "Original bank text", "Income line description", "Recorded name"],
+        "Expense description", "Bank description", "Original bank text", "Income line description", "Recorded name",
+        "Equity line description"],
       ...data.entries.map(r => [r.id, r.day, r.source, r.memo, r.account,
         Math.max(r.cents, 0) / 100, Math.max(-r.cents, 0) / 100,
-        r.description || "", r.bank_description || "", r.bank_text || "", r.income_description || "", r.recorded_name || ""])
+        r.description || "", r.bank_description || "", r.bank_text || "", r.income_description || "", r.recorded_name || "",
+        r.equity_description || ""])
     ]));
     const position = r => accountDetail(r, r.ending * (["bank", "asset"].includes(r.kind) ? 1 : -1), r.kind);
     const compare = area("account,balance\nChecking,860.00\ncard1,-60.00\nOwner equity,-800.00", 3);

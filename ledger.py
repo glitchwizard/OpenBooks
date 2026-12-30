@@ -23,6 +23,9 @@ def initialize(db):
         entry INTEGER REFERENCES journal(id), account TEXT REFERENCES chart(code),
         cents INTEGER NOT NULL CHECK(typeof(cents)='integer' AND cents!=0),
         PRIMARY KEY (entry,account))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS equity_credit_lines (
+        entry INTEGER PRIMARY KEY, account TEXT NOT NULL, description TEXT NOT NULL,
+        FOREIGN KEY (entry,account) REFERENCES postings(entry,account))""")
     db.execute("""CREATE TABLE IF NOT EXISTS current_events (
         source TEXT PRIMARY KEY, entry INTEGER UNIQUE REFERENCES journal(id), version TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS expense_reclassifications (
@@ -148,6 +151,13 @@ def sync(db, reason):
     # A single user, local books. Rebuilding the expected event index also
     # handles old databases and undo operations without firing SQL triggers.
     previous = {s: (k, v) for s, k, v in db.execute("SELECT * FROM current_events")}
+    # A credit is immutable. Correcting it requires undo and a new decision
+    # number in the memo. Keep its equity text on the original posting.
+    equity_lines = {source: (account, text) for source, account, text in db.execute("""
+        SELECT 'Bank ' || b.id, d.target, cc.equity_description
+        FROM card_credits cc JOIN bank_decisions d ON d.id=cc.decision_id
+        JOIN bank_lines b ON b.decision_id=d.id WHERE cc.equity_description!=''
+    """)}
 
     def reverse(source, old):
         entry, version = old
@@ -163,6 +173,8 @@ def sync(db, reason):
         if old:
             reverse(source, old)
         entry = post(db, source, day, memo, reason, amounts)
+        if source in equity_lines:
+            db.execute("INSERT INTO equity_credit_lines VALUES (?,?,?)", (entry, *equity_lines[source]))
         db.execute("INSERT INTO current_events VALUES (?,?,?)", (source, entry, version))
     for source, old in previous.items():
         reverse(source, old)
@@ -217,10 +229,12 @@ def history(db, start, end):
             SELECT 'Bank ' || b.id, NULL, b.memo, b.bank_text, d.income_description, d.recorded_name
             FROM bank_lines b LEFT JOIN bank_decisions d ON d.id=b.decision_id
         )
-        SELECT j.*,p.account,p.cents,o.description,o.bank_description,o.bank_text,o.income_description,o.recorded_name
+        SELECT j.*,p.account,p.cents,o.description,o.bank_description,o.bank_text,o.income_description,o.recorded_name,
+               coalesce(eq.description,'') AS equity_description
         FROM journal j JOIN postings p ON p.entry=j.id
         LEFT JOIN current_events c ON c.entry=j.id
         LEFT JOIN originals o ON o.source=c.source
+        LEFT JOIN equity_credit_lines eq ON eq.entry=coalesce(j.reversal_of,j.id) AND eq.account=p.account
         WHERE j.day BETWEEN ? AND ? ORDER BY j.day DESC,j.id DESC,p.cents DESC
     """, (start, end))]
 
