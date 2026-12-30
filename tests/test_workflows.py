@@ -2,6 +2,7 @@ import base64
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import date, timedelta
 from http.client import HTTPConnection
 
 import openbooks
@@ -127,6 +128,53 @@ class WorkflowTests(LocalServer):
         self.assertIsNone(latest["reference"])
         self.assertIsNone(latest["terms"])
         self.assertEqual(latest["due"], DAY)
+
+    def test_current_overdue_flag_changes_with_payments_without_rewriting_aging(self):
+        today = date.today()
+        issued = (today - timedelta(days=3)).isoformat()
+        yesterday = (today - timedelta(days=1)).isoformat()
+        for n, days in enumerate((-1, 0, 1, None), 1):
+            self.post("invoices/time", customer="Studio", worked_on=issued, minutes=60, rate="40", description="Design")
+            due = (today + timedelta(days=days)).isoformat() if days is not None else ""
+            self.post("invoices/issue", customer="Studio", issued_on=issued, entries=[n],
+                      expected_cents=4000, terms="Due on receipt", due=due)
+
+        def check(balance, overdue):
+            invoices = {i["id"]: i for i in self.get("invoices")["invoices"]}
+            self.assertEqual(invoices[1]["balance"], balance)
+            self.assertEqual({k for k, v in invoices.items() if v["overdue"]}, {1} if overdue else set())
+
+        check(4000, True)
+        report = "books?start=" + issued + "&end=" + yesterday
+        original = self.get(report)["aging"]
+        self.assertEqual(next(i["group"] for i in original if i["reference"] == "#1"), "Current")
+        for amount, before, after in [("25", 4000, 1500), ("15", 1500, 0)]:
+            self.post("invoices/pay", invoice_id=1, paid_on=today.isoformat(), amount=amount, expected_balance=before)
+            check(after, bool(after))
+            self.assertEqual(self.get(report)["aging"], original)
+        self.post("invoices/remove-payment", id=2)
+        check(1500, True)
+        self.post("invoices/remove-payment", id=1)
+        check(4000, True)
+        self.post("invoices/void", id=1)
+        check(0, False)
+
+    def test_overdue_disputed_opening_preserves_partial_payment_after_restore(self):
+        opening = dict(day="2024-01-31", csv="account,balance,statement\nChecking,100,100\nOwner equity,-100,")
+        self.post("books/open", token=self.post("books/start", **opening)["token"], **opening)
+        self.post("books/invoice", customer="Studio", reference="W-12", issued_on="2024-01-01",
+                  amount="80", disputed=True, due="2024-01-31", history="date,amount\n2024-01-22,30")
+        copy = self.server.db_path.with_name("disputed.sqlite3")
+        with closing(sqlite3.connect(self.server.db_path)) as src, closing(sqlite3.connect(copy)) as dst:
+            src.backup(dst)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        invoice, = self.get("invoices")["invoices"]
+        self.assertTrue(invoice["disputed"])
+        self.assertTrue(invoice["overdue"])
+        self.assertEqual((invoice["total"], invoice["balance"]), (8000, 5000))
+        self.post("invoices/pay", invoice_id=1, amount="50", expected_balance=5000, paid_on="2024-02-01")
+        self.assertFalse(self.get("invoices")["invoices"][0]["overdue"])
 
     def test_invoice_due_date_and_aging(self):
         for day, minutes in enumerate((30, 90, 60), 1):

@@ -38,6 +38,8 @@ In **Create invoice**, enter an **Invoice reference** if the customer uses a spe
 
 **Payment terms** can hold up to 500 characters on one line, such as “Net 15” or “First milestone”. Enter the agreed **Due date** separately. Aging uses that date. If you leave it empty, the invoice appears under **Missing due date** even when you entered terms.
 
+The invoice list shows **Overdue** beside **Open** or **Partial** when a balance remains past its due date. The list uses your computer’s local date when it loads. A disputed invoice keeps its **Disputed** label. Viewing the list sends no reminders. For balances on a specific date, use **Aging**.
+
 Choose **View** beside the Willow Studio invoice, then **Record payment**. Replace the suggested $120 with $50 and keep today’s date. Choose **Record payment** to save. The customer now owes **$70**.
 
 When one payment covers several open invoices for the same customer, choose **Apply to multiple invoices**. Enter the full amount received and each portion. Leave unused invoices blank. Check for **Fully allocated** before saving. Match the whole deposit once in Bank review. Undoing the payment from any of its invoices reverses every portion.
