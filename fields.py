@@ -1,7 +1,7 @@
 """Input checks shared across the local workflows."""
 
 ACCOUNTS = ("Checking", "Savings")
-TIME_DESCRIPTION_LIMIT = 200
+TIME_DESCRIPTION_LIMIT = 2000
 TRANSACTION_DESCRIPTION_LIMIT = 2000
 
 

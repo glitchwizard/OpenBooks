@@ -2011,7 +2011,7 @@ class HistoryTests(HistoryCase):
 
     def test_long_time_endings_survive_compare_search_and_restore(self):
         customer = dict(id="customer:c", name="Studio")
-        prefix = "a" * 500
+        prefix = "a" * 2000
         work = dict(id="time:a", date=DAY, customer=customer["id"], description=prefix + "X", status="open")
         other = dict(work, id="time:b", description=prefix + "Y", status="unbilled", minutes=60, rate=500, cents=500)
         rows = [customer, work, other]
@@ -2029,6 +2029,29 @@ class HistoryTests(HistoryCase):
         self.assertEqual([i["fields"] for i in review["items"] if i["state"] == "changed"], [["description"]])
         self.assertFalse(self.post([dict(work, description="bad\x00data")])["ready"])
         self.assertFalse(self.api("GET", path="/api/invoices")["unbilled"])
+
+    def test_eligible_long_time_restores_once_with_verbatim_text(self):
+        customer = dict(id="customer:c", name="Studio")
+        original = "  " + "x" * 495 + "\nEND"
+        work = dict(id="time:a", date=DAY, customer=customer["id"], description=original,
+                    status="unbilled", minutes=60, rate=500, cents=500)
+        rows = [customer, work, dict(work, id="time:b", description=""),
+                dict(work, id="time:c", status="converted"), dict(work, id="time:d", cents=600),
+                dict(work, id="time:e", status="open"), dict(work, id="time:f", description=" ")]
+        self.save(rows)
+        self.restore()
+        for row in rows[1:]:
+            item = self.get("?ref=" + row["id"])
+            args = dict(ref=row["id"], version=item["versions"][0]["version"])
+            self.assertEqual(bool(item["warnings"]), row != work)
+            self.api("POST", dict(args, blank_description=True), path="/api/history/time",
+                     status=200 if row == work else 400)
+            self.api("POST", args, path="/api/history/time", status=400)
+        self.assertEqual(self.save(rows)["counts"], {"unchanged": len(rows)})
+        self.restore()
+        restored, = self.api("GET", path="/api/invoices")["unbilled"]
+        self.assertEqual(restored["description"], original)
+        self.assertEqual(self.get("?ref=time:a")["versions"][0]["record"], work)
 
     def test_identify_sends_among_same_minute_edits_in_both_history_views(self):
         sale = invoice("A", "one", 1200, invoice_activity=dict(sent_count=2))

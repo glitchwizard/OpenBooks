@@ -59,6 +59,13 @@ summary .price { min-width: 122px; text-align: right; }
 #editor .item { padding: 15px 0 0; }
 #editor .caption { flex-basis: auto; }
 #editor .error { color: #a62a36; }
+#time-description {
+  display: block; width: 100%; margin-top: 7px; padding: 10px 11px;
+  border: 1px solid #cfd9dc; border-radius: 8px; resize: vertical;
+  font-size: 16px; font-weight: 430; line-height: 1.4;
+}
+#time-description:disabled { background: #f4f7f7; }
+.time-description { white-space: pre-wrap; overflow-wrap: anywhere; }
 .choices { gap: 10px; }
 .option { padding: 13px; border: 1px solid #d6dee0; border-radius: 10px; }
 .option:has(:checked) { border-color: var(--green); }

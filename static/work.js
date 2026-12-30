@@ -800,6 +800,8 @@
 
   const duration = minutes => Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
   const timeDetail = t => fmt(t.worked_on) + " · " + duration(t.minutes) + " at " + money(t.rate) + "/h";
+  const timeDescription = t => h("span", { className: "time-description" },
+    t.description || "No description · Entry #" + t.id);
 
   function timeForm(entry = {}) {
     const minutes = input("minutes", entry.minutes ?? 60, { type: "number", min: 1, max: 1440, step: 1 });
@@ -814,13 +816,37 @@
     update();
     const customer = input("customer", entry.customer, { maxLength: 100 });
     customer.setAttribute("list", "customers");
+    const original = entry.description ?? "";
+    const description = h("textarea", { name: "description", value: original, rows: 3, id: "time-description" });
+    // A textarea normalizes line endings. Keep the source text when only other fields change.
+    const initial = description.value;
+    const text = () => description.value === initial ? original : description.value;
+    const blank = input("blank_description", "yes", { type: "checkbox", required: false, checked: entry.description === "" });
+    const hint = h("small", { id: "time-length", role: "status" });
+    description.setAttribute("aria-describedby", hint.id);
+    const limit = data.time_description_limit;
+    function checkText() {
+      blank.disabled = description.value !== "";
+      description.disabled = blank.checked;
+      description.required = !blank.checked;
+      const count = Array.from(text()).length;
+      const excess = count - limit;
+      const message = excess > 0 ? "Remove " + excess + (excess === 1 ? " character" : " characters") + " before saving." : "";
+      description.setCustomValidity(message);
+      hint.className = message ? "error" : "";
+      hint.textContent = count + " / " + limit + " characters" + (message ? " · " + message : "");
+    }
+    description.oninput = blank.onchange = checkText;
+    checkText();
     const names = [...new Set([...data.unbilled, ...data.invoices].map(r => r.customer))];
     editor(entry.id ? "Edit billable time" : "Log billable time", [
       field("Customer", customer), h("datalist", { id: "customers" }, names.map(n => new Option(n))),
       dateField("Work date", "worked_on", entry.worked_on),
-      field("Description", input("description", entry.description, { maxLength: 200 })),
+      field("Description", description), hint,
+      h("label", { className: "option" }, blank, "Leave description blank"),
       box("pair", field("Minutes", minutes), field("Hourly rate ($)", rate)), total
-    ], "Save time", f => ["time", { ...f, minutes: Number(f.minutes), id: entry.id, revision: entry.revision },
+    ], "Save time", f => ["time", { ...f, description: text(), blank_description: blank.checked,
+      minutes: Number(f.minutes), id: entry.id, revision: entry.revision },
       "Billable time saved"]);
   }
 
@@ -849,7 +875,7 @@
       for (const t of data.unbilled.filter(t => t.customer === customer.value)) {
         const check = h("input", { type: "checkbox" });
         check.onchange = () => { if (check.checked) selected.set(t.id, t.revision); else selected.delete(t.id); update(); };
-        list.append(h("label", { className: "option" }, check, caption(t.description, timeDetail(t)), price(t.cents)));
+        list.append(h("label", { className: "option" }, check, caption(timeDescription(t), timeDetail(t)), price(t.cents)));
       }
       update();
     }
@@ -955,7 +981,7 @@
   function invoiceDetail(inv) {
     const items = [
       caption(inv.customer, "Issued " + fmt(inv.issued_on)),
-      ...inv.entries.map(t => row(caption(t.description, timeDetail(t)), price(t.cents))),
+      ...inv.entries.map(t => row(caption(timeDescription(t), timeDetail(t)), price(t.cents))),
       row(strong("Invoice total"), price(inv.total))
     ];
     items.push(note("Income · " + data.labels[inv.income || "Services"]));
@@ -1006,7 +1032,7 @@
     const create = action("+ Create invoice", newInvoice, "primary");
     create.disabled = !data.unbilled.length;
     actions.append(h("a", { href: "/books#Aging" }, "Aging →"), action("Log time", () => timeForm()), create);
-    const unbilled = data.unbilled.map(t => row(caption(t.customer, t.description), small(timeDetail(t)),
+    const unbilled = data.unbilled.map(t => row(caption(t.customer, timeDescription(t)), small(timeDetail(t)),
       price(t.cents), action("Edit", () => timeForm(t), "plain")));
     const invoices = data.invoices.map(inv => {
       const status = inv.voided ? "Void" : !inv.balance ? "Paid" : inv.balance === inv.total ? "Open" : "Partial";

@@ -112,7 +112,15 @@ def initialize(db):
 
 def save_time(db, fields):
     customer = required_text(fields, "customer", 100)
-    description = required_text(fields, "description", TIME_DESCRIPTION_LIMIT)
+    description = fields.get("description")
+    blank = fields.get("blank_description", False)
+    if type(blank) is not bool or not isinstance(description, str) or "\x00" in description:
+        raise ValueError("Check the time description.")
+    if (blank and description != "") or (not blank and not description.strip()):
+        raise ValueError("Enter a description or clear the field and choose Leave description blank.")
+    # Check the full value, including whitespace, so verified text survives restoration and edits.
+    if len(description) > TIME_DESCRIPTION_LIMIT:
+        raise ValueError(f"Use at most {TIME_DESCRIPTION_LIMIT:,} characters for the time description.")
     worked = fields.get("worked_on")
     validate_date(worked)
     minutes = fields.get("minutes")
@@ -382,7 +390,8 @@ def listing(db):
                paid_on, remaining, cents, account, customer FROM opening_credit_summary
         ORDER BY paid_on,payment_id,opening_credit_id""")]
     received = db.execute("SELECT coalesce(sum(cents),0) FROM payments").fetchone()[0]
-    return {"invoices": list(invoices.values()), "unbilled": unbilled, "credits": credits, "received": received}
+    return {"invoices": list(invoices.values()), "unbilled": unbilled, "credits": credits, "received": received,
+            "time_description_limit": TIME_DESCRIPTION_LIMIT}
 
 
 def bring_forward(db, fields):
