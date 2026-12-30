@@ -288,6 +288,56 @@ class WorkflowTests(LocalServer):
         self.post("invoices/pay", invoice_id=1, paid_on=DAY, amount="0.50", expected_balance=0, status=400)
         self.post("invoices/pay", invoice_id=2, paid_on="2024-02-28", amount="0.50", expected_balance=53, status=400)
 
+    def test_line_services_stay_with_the_work_after_void_and_rebilling(self):
+        work = dict(customer="Fir Studio", worked_on=DAY, minutes=60, rate="40")
+        rows = [("North", "Design", "Same"), ("South", "Design", "Same"),
+                ("West", "Initial review", ""), ("West", "Final review", ""), ("", "", "Same")]
+        for label, service, description in rows:
+            self.post("invoices/time", **work, description=description, blank_description=not description,
+                      service_customer_label=label, service=service)
+
+        def details(lines):
+            return [(t["service_customer_label"], t["service"], t["description"]) for t in lines]
+
+        self.assertEqual(details(self.get("invoices")["unbilled"]), rows[::-1])
+        issue = dict(issued_on=DAY, customer="Fir Studio", entries=[1, 2, 3, 4, 5], expected_cents=20000)
+        self.post("invoices/issue", 400, **dict(issue, customer="North"))
+        self.post("invoices/issue", **issue)
+        self.post("invoices/void", id=1)
+        self.assertEqual(details(self.get("invoices")["unbilled"]), rows[::-1])
+        # The same total cannot authorize an invoice with a different project or service.
+        edit = dict(work, description="Same", id=1)
+        self.post("invoices/time", **edit, revision=1, service_customer_label="East")
+        self.post("invoices/issue", 400, **issue)
+        self.post("invoices/time", **edit, revision=2, service="Review")
+        self.post("invoices/issue", 400, **issue, revisions={"1": 2})
+        self.post("invoices/issue", **issue, revisions={"1": 3})
+        copy = self.server.db_path.with_name("service-copy.sqlite3")
+        with closing(sqlite3.connect(self.server.db_path)) as src, closing(sqlite3.connect(copy)) as dst:
+            src.backup(dst)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        latest, original = self.get("invoices")["invoices"]
+        self.assertEqual(details(original["entries"]), rows)
+        self.assertEqual(details(latest["entries"]), [("East", "Review", "Same"), *rows[1:]])
+        self.assertEqual((original["balance"], latest["balance"], latest["income"]), (0, 20000, "Services"))
+        due, = self.get("books?start=2024-02-01&end=" + DAY)["aging"]
+        self.assertEqual((due["customer"], due["cents"]), ("Fir Studio", 20000))
+
+    def test_service_fields_validate_without_truncation_and_clear_independently(self):
+        work = dict(customer="Studio", worked_on=DAY, minutes=60, rate="40", description="Review")
+        name = " " + "🌲" * 498 + " "
+        self.post("invoices/time", **work, service_customer_label=name, service="Final")
+        for key in ("service", "service_customer_label"):
+            for bad in (True, 1, None, [], "A\x00B", "A\nB", "A\rB", " ", name + "x"):
+                self.post("invoices/time", 400, **work, id=1, revision=1, **{key: bad})
+        self.post("invoices/time", **work, id=1, revision=1, service="")
+        item, = self.get("invoices")["unbilled"]
+        self.assertEqual((item["service_customer_label"], item["service"], item["revision"]), (name, "", 2))
+        self.post("invoices/time", **work, id=1, revision=2, service_customer_label="", service=name)
+        item, = self.get("invoices")["unbilled"]
+        self.assertEqual((item["service_customer_label"], item["service"]), ("", name))
+
     def test_invoice_positions_survive_void_reuse_and_recovery(self):
         base = dict(customer="Studio", minutes=60, rate="40")
         for day, label in [(DAY, "Same"), ("2024-01-22", ""), (DAY, "Same"), ("2024-01-22", "")]:
@@ -354,6 +404,7 @@ class WorkflowTests(LocalServer):
         openbooks.initialize(path)
         entry = self.get("invoices")["unbilled"][0]
         self.assertEqual((entry["id"], entry["revision"], entry["cents"]), (7, 1, 5000))
+        self.assertEqual((entry["service_customer_label"], entry["service"]), ("", ""))
         self.post("invoices/time", id=7, revision=1, customer="Studio", worked_on=DAY,
                   description="Correction", minutes=90, rate="50")
         openbooks.initialize(path)

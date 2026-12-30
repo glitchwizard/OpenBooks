@@ -30,6 +30,8 @@ Check entries in the order you want them on the invoice. Each selected entry sho
 
 To add your own example, use **Log time**. Enter minutes and an hourly rate in US dollars. OpenBooks rounds each line to the nearest cent, with half a cent rounded up. An invoice can include several entries for the same customer.
 
+Use **Customer** for whoever owes the invoice. If Fir Studio pays for two projects, enter Fir Studio on both entries. Put North or South in **Service customer** and the type of work, such as Design, in **Service name**. Both labels are optional and accept one line of up to 500 characters each. They appear when you choose work and review the invoice. Editing released work after a void leaves the original invoice labels intact.
+
 Descriptions can contain up to 2,000 characters, including spaces and line breaks. If you paste more, the editor shows how much to remove and keeps your text available for correction. To record a deliberate blank, clear the field and select **Leave description blank**. The list and invoice show **No description** with the entry number. The saved description stays empty.
 
 Choose **View** beside the Willow Studio invoice, then **Record payment**. Replace the suggested $120 with $50 and keep today’s date. Choose **Record payment** to save. The customer now owes **$70**.

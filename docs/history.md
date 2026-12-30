@@ -445,6 +445,8 @@ Time descriptions retain their full text within the import size limit. The invoi
 
 To bill work that has never been invoiced, inspect an unbilled time record and select **Restore unbilled time**. This creates one editable time entry in Invoices. It preserves the customer ID in the label. It never sends an invoice. Repeating the import cannot restore that work a second time. Check the original before restoring it. A later change to its source record requires review outside this workflow.
 
+For an unbilled time record, include `service_customer_label` and `service` when the original provides a project or recipient label and a service name. Each is optional. The editor accepts one line of up to 500 characters per label. If a supplied value cannot be copied, the record stays in History with a warning. Restoring eligible time copies these labels without changing the billed customer or creating customer links.
+
 ## Statement lists
 
 Choose **History → Find records → Record type → statement list**. Filter by account and capture date. Open a list to inspect **Unreconciled** and **Reconciled** separately. The categories record what the source displayed. Importing a list leaves balances, transactions and reconciliation status unchanged.

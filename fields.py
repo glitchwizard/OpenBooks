@@ -3,6 +3,13 @@
 ACCOUNTS = ("Checking", "Savings")
 TIME_DESCRIPTION_LIMIT = 2000
 TRANSACTION_DESCRIPTION_LIMIT = 2000
+SERVICE_TEXT_LIMIT = 500
+
+
+def valid_service_text(value):
+    """Optional single-line labels must round-trip through the time editor."""
+    return (isinstance(value, str) and len(value) <= SERVICE_TEXT_LIMIT
+            and (value == "" or bool(value.strip())) and not any(c in value for c in "\r\n\x00"))
 
 
 def identifier(value):

@@ -60,7 +60,7 @@ summary .price { min-width: 122px; text-align: right; }
 #editor .caption { flex-basis: auto; }
 #editor .line-position { display: block; margin-bottom: 6px; }
 #editor .error { color: #a62a36; }
-#time-description {
+#time-description, .service-field {
   display: block; width: 100%; margin-top: 7px; padding: 10px 11px;
   border: 1px solid #cfd9dc; border-radius: 8px; resize: vertical;
   font-size: 16px; font-weight: 430; line-height: 1.4;
