@@ -21,6 +21,60 @@ class ParityTests(LocalServer):
     def upload(self, rows, account="Checking", status=200):
         return self.post("bank/import", status, account=account, csv="date,description,amount,id\n" + rows)
 
+    def test_opening_advance_keeps_receipt_and_application_dates_on_restore(self):
+        opening = dict(day="2024-02-29", csv="account,balance,statement\nChecking,125,100\nOwner equity,-125,",
+                       carry="account,reference,amount\nChecking,advance,25")
+        self.post("books/open", token=self.post("books/start", **opening)["token"], **opening)
+        invoice = dict(reference="X-40", customer="Fir", amount="90", issued_on="2024-02-03", due="2024-02-15")
+        header = "date,amount,reference,applied_on\n"
+        for fields in ("date,amount\n2024-01-29,25", header + "2024-01-29,25,,",
+                       header + "2024-01-29,25,,2024-02-02", header + "2024-02-12,25,,2024-02-11",
+                       header + "2024-01-29,25,,2024-03-01", header + "2024-01-29,25,,2024-02-30"):
+            self.post("books/invoice", 400, **invoice, history=fields)
+        payment = header + "2024-01-29,25,advance,2024-02-07"
+        self.post("books/invoice", **invoice, history=payment)
+        self.post("books/invoice", 400, **dict(invoice, reference="X-41"), history=payment)
+        restored = self.server.db_path.with_name("advance.sqlite3")
+        with closing(sqlite3.connect(self.server.db_path)) as source, closing(sqlite3.connect(restored)) as db:
+            source.backup(db)
+        self.server.db_path = restored
+        openbooks.initialize(restored)
+        inv, = self.get("invoices")["invoices"]
+        prior, = inv["earlier"]
+        self.assertEqual((prior["day"], prior["applied_on"], inv["balance"]), ("2024-01-29", "2024-02-07", 6500))
+
+        def aging(end):
+            rows = self.get("books?start=2024-01-01&end=" + end)["aging"]
+            return sorted((r["cents"], r["group"], r.get("received_on")) for r in rows)
+
+        credit = (-2500, "1–30", "2024-01-29")
+        self.assertEqual(aging("2024-01-28"), [])
+        self.assertEqual(aging("2024-01-29"), [(-2500, "Current", "2024-01-29")])
+        self.assertEqual(aging("2024-01-31"), [credit])
+        self.assertEqual(aging("2024-02-03"), [credit, (9000, "Current", None)])
+        self.assertEqual(aging("2024-02-07"), [(6500, "Current", None)])
+        self.upload("2024-03-01,Collection,25,arrival")
+        self.post("bank/decide", id=1, kind="carry", ref="advance")
+        self.post("invoices/pay", invoice_id=inv["id"], paid_on="2024-03-03", amount="65", expected_balance=6500)
+        self.assertEqual(aging("2024-03-03"), [])
+        self.assertEqual(aging("2024-01-31"), [credit])
+        with closing(sqlite3.connect(restored)) as db:
+            self.assertEqual(db.execute("SELECT sum(cents) FROM postings WHERE account='Services'").fetchone()[0], -6500)
+
+    def test_opening_credits_age_independently_until_each_is_applied(self):
+        opening = dict(day="2024-03-31", csv="account,balance,statement\nChecking,100,100\nOwner equity,-100,")
+        self.post("books/open", token=self.post("books/start", **opening)["token"], **opening)
+        self.post("books/invoice", customer="Pine", reference="F1", amount="100", issued_on="2024-03-01",
+                  history="\ufeffdate,amount,reference,applied_on\n2024-01-01,20,,2024-03-01\n2024-03-01,15,,2024-03-31")
+
+        def rows(end):
+            result = self.get("books?start=2024-01-01&end=" + end)["aging"]
+            return sorted((r["cents"], r["group"]) for r in result)
+
+        self.assertEqual(rows("2024-02-29"), [(-2000, "31–60")])
+        self.assertEqual(rows("2024-03-01"), [(-1500, "Current"), (8000, "Missing due date")])
+        self.assertEqual(rows("2024-03-31"), [(6500, "Missing due date")])
+
     def test_payment_crossing_opening_and_reopen_survive_restore(self):
         opening = dict(day="2024-01-31", csv="account,balance,statement\nChecking,160,100\nOwner equity,-160,",
                        carry="account,reference,amount\nChecking,incoming,60")

@@ -169,7 +169,8 @@
       box("filters", field("Customer", customer), field("Original reference", ref), field("Original amount ($)", original), field("Income account", income),
         field("Issue date", issued), field("Due date, if known", due), field("Disputed", disputed)),
       box("panel book-inputs", field("Payments through the prior close (optional)", history),
-        small("Use date,amount or add a reference column to link an outstanding opening deposit. Leave the reference blank when uncertain."), save));
+        small("Use date,amount or add a reference column to link an outstanding opening deposit. Leave the reference blank when uncertain."),
+        small("For advances use date,amount,reference,applied_on. Enter the date received first and the verified application date last for every row. Both must be through the prior close."), save));
   }
 
   function aging() {
@@ -186,7 +187,8 @@
       const total = list.reduce((n, r) => n + r.cents, 0);
       return node("details", "", node("summary", "", caption(group, list.length + " open"), strong(money(total))),
         list.map(r => row(caption(r.customer + " · " + r.reference,
-          (r.due ? "Due " + r.due : "Review terms") + (r.disputed ? " · Disputed" : "")), strong(money(r.cents)))));
+          r.received_on ? "Credit received " + r.received_on + " · Applies " + r.applied_on :
+            (r.due ? "Due " + r.due : "Review terms") + (r.disputed ? " · Disputed" : "")), strong(money(r.cents)))));
     });
     page.replaceChildren(box("card filters", field("As of", through), run,
       metric("Outstanding", money(data.aging.reduce((n, r) => n + r.cents, 0)))),

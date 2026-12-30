@@ -70,6 +70,19 @@ Use verified balance sheet accounts. Do not enter income, expenses or earlier ba
 2. In **Invoices**, view Studio and record a $20 payment dated February 10. Rerun Aging as of January 31 and February 15. Expect $70 current, then $50 in the 1–30 day group. The January payment belongs to the prior books. Review disputes and missing dates separately.
 3. Under **Receipts**, add a $20 Paper receipt dated February 9. Attach a small fictional PDF, PNG or JPEG if available. Review it and create one **Other** expense. Its funding remains unassigned until the bank match.
 
+### When a customer paid before the invoice
+
+For an open invoice with an advance applied by the prior close, use four columns. Enter the receipt date first. Supply a verified application date for every row, on or after both receipt and invoice issue. Leave the deposit reference empty unless you can identify the matching outstanding bank item.
+
+For example, in a separate February 29 opening, a customer paid $25 on January 29 toward a $90 invoice issued February 3. The credit was applied February 7.
+
+```csv
+date,amount,reference,applied_on
+2024-01-29,25,,2024-02-07
+```
+
+Aging shows a $25 credit on January 31. On February 3 it shows the $90 invoice and a separate $25 credit. On February 7 the invoice has $65 due. The opening already includes cash received. Only record new collections after the close. Keep advances with unknown application dates or no invoice at the close separate for review.
+
 ## Review three files
 
 In **Bank review → Import CSV**, import each block into the named account. Keep signed amounts. Reimport the first block and check that it adds nothing.
