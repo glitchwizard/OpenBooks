@@ -403,6 +403,115 @@ class ParityTests(LocalServer):
         self.post("bank/undo", decision_id=1)
         self.assertTrue(all(not r["kind"] for r in self.get("bank")["lines"]))
 
+    def test_existing_transfer_waiting_for_its_pair_keeps_its_original_eligibility(self):
+        self.rule(name="Move", pattern="Move", direction="out", kind="transfer", destination="Savings")
+        self.upload("2024-01-18,Move,-20,out")
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            frozen = json.loads(db.execute("SELECT rule FROM arrivals WHERE line=1").fetchone()[0])
+            # Rules frozen by the previous release have no timing field.
+            frozen.pop("post_first", None)
+            db.execute("UPDATE arrivals SET rule=? WHERE line=1", (json.dumps(frozen, sort_keys=True),))
+            db.commit()
+        openbooks.initialize(self.server.db_path)
+        self.assertIsNone(self.get("bank")["lines"][0]["kind"])
+        self.upload("2024-01-19,Deposit,20,in", "Savings")
+        rows = self.get("bank")["lines"]
+        self.assertTrue(all(r["automatic"] for r in rows))
+        self.assertEqual({r["decision_id"] for r in rows}, {1})
+
+    def test_automatic_first_transfer_survives_rule_change_restore_and_unmatch(self):
+        rule = dict(name="Reserve", pattern="Sweep", direction="out", kind="transfer",
+                    destination="Savings", post_first=True)
+        self.rule(**rule)
+        self.upload("2024-01-31,Sweep,-20,out")
+        first, = self.get("bank")["lines"]
+        self.assertEqual((first["kind"], first["target"], first["paired_id"]), ("transfer", "Savings", None))
+        self.assertIn("Rule #1 v1", first["automatic"])
+        self.assertIsNone(first["confirmed_rule"])
+        period = "books?start=2024-01-01&end=2024-02-29"
+        entries = self.get(period)["entries"]
+        self.assertEqual([(p["account"], p["cents"]) for p in entries], [("Savings", 2000), ("Checking", -2000)])
+        self.rule(**dict(rule, id=1, revision=1, name="Renamed", post_first=False))
+        self.rule(name="Credit", priority=20, account="Savings", pattern="Deposit")
+        self.upload("2024-02-01,Deposit,20,in", "Savings")
+        self.assertIsNone(self.get("bank")["lines"][0]["kind"])
+        self.post("bank/decide", id=2, kind="match_transfer", target=1, near=True)
+        restored = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(restored)) as target:
+            db.backup(target)
+        self.server.db_path = restored
+        openbooks.initialize(restored)
+        later, origin = self.get("bank")["lines"]
+        self.assertEqual(origin["automatic"], first["automatic"])
+        self.assertIsNone(later["automatic"])
+        self.post("bank/undo", decision_id=later["decision_id"])
+        self.assertEqual(self.get("bank")["lines"][1], first)
+        self.assertEqual(self.upload("2024-01-31,Sweep,-20,out")["added"], 0)
+        self.assertEqual(self.upload("2024-02-01,Deposit,20,in", "Savings")["added"], 0)
+        self.assertEqual(self.get(period)["entries"], entries)
+        event, = self.get("activity?entity=rule_decisions")["events"]
+        self.assertEqual(event["actor"], "Rule · Reserve")
+        self.assertEqual(json.loads(event["after_data"]["rule"])["revision"], 1)
+        self.assertTrue(json.loads(event["after_data"]["rule"])["post_first"])
+
+    def test_incoming_first_transfer_and_opposite_rule_do_not_post_twice(self):
+        self.rule(name="Deposit", account="Savings", pattern="Deposit", kind="transfer",
+                  destination="Checking", post_first=True)
+        self.rule(name="Sweep", direction="out", priority=20, pattern="Sweep", kind="transfer",
+                  destination="Savings", post_first=True)
+        self.upload("2024-03-11,Deposit,20,in", "Savings")
+        first, = self.get("bank")["lines"]
+        self.assertIn("Deposit", first["automatic"])
+        self.upload("2024-03-11,Sweep,-20,out")
+        self.assertIsNone(self.get("bank")["lines"][0]["kind"])
+        self.post("bank/decide", id=2, kind="match_transfer", target=1)
+        self.assertEqual(len(self.get("activity?entity=rule_decisions")["events"]), 1)
+        self.assertEqual(len(self.get("books?start=2024-03-01&end=2024-03-31")["entries"]), 2)
+        self.post("bank/undo", decision_id=2)
+        self.post("bank/undo", decision_id=1)
+        self.upload("2024-03-11,Deposit,20,in", "Savings")
+        self.assertFalse(any(r["kind"] for r in self.get("bank")["lines"]))
+
+    def test_first_transfer_is_explicit_and_does_not_revisit_pending_rows(self):
+        rule = dict(name="Move", direction="out", pattern="Sweep", kind="transfer", destination="Savings")
+        self.rule(400, post_first=True)
+        for flag in (1, "yes", None):
+            self.rule(400, **rule, post_first=flag)
+        self.rule(400, **rule, post_first=True, auto=False)
+        chart = "code,name,type,parent,active\ncard1,Studio card,card,,yes"
+        self.post("books/chart", csv=chart, token=self.post("books/preview", csv=chart)["token"])
+        self.rule(400, **dict(rule, post_first=True, destination="card1"))
+        self.rule(400, **dict(rule, post_first=True, account="card1"))
+        self.rule(**rule)
+        self.upload("2024-03-01,Sweep,-15,old")
+        self.rule(**rule, id=1, revision=1, post_first=True)
+        self.upload("2024-03-02,Sweep,-20,new")
+        new, old = self.get("bank")["lines"]
+        self.assertIn("Rule #1 v2", new["automatic"])
+        self.assertIsNone(old["kind"])
+        self.upload("2024-03-04,Deposit,15,late", "Savings")
+        self.assertEqual(sum(bool(r["kind"]) for r in self.get("bank")["lines"]), 1)
+
+    def test_first_transfer_holds_conflicts_duplicates_and_both_closed_accounts(self):
+        self.rule(name="Sweep", direction="out", pattern="Sweep", kind="transfer",
+                  destination="Savings", post_first=True)
+        self.rule(name="Overlap", direction="out", pattern="Check", kind="owner",
+                  destination="Owner equity", priority=20, auto=False)
+        self.post("reconcile/finish", account="Checking", opening="0", closing="0", ended_on="2024-01-15", entries=[])
+        self.post("reconcile/finish", account="Savings", opening="0", closing="0", ended_on="2024-01-31", entries=[])
+        self.upload("2024-01-14,Sweep,-10,closed\n2024-01-28,Sweep,-11,other-closed\n"
+                    "2024-02-01,Sweep,-12,a\n2024-02-01,Sweep,-12,b\n2024-02-02,Check Sweep,-13,c")
+        self.post("bank/import", account="Checking", csv="date,description,amount\n2024-02-03,Sweep,-14")
+        self.upload("2024-02-04,Other,20,one\n2024-02-04,Other,20,two", "Savings")
+        self.upload("2024-02-04,Sweep,-20,ambiguous")
+        self.assertFalse(any(r["kind"] for r in self.get("bank")["lines"]))
+        self.upload("2024-02-05,Deposit,21,unique", "Savings")
+        self.upload("2024-02-05,Sweep,-21,paired")
+        posted = [r for r in self.get("bank")["lines"] if r["kind"]]
+        self.assertEqual(len(posted), 2)
+        self.assertEqual({r["decision_id"] for r in posted}, {1})
+        self.assertTrue(all(r["automatic"] and not r["target"] for r in posted))
+
     def test_confirmed_bank_rule_keeps_manual_transfer_and_original_side_after_restore(self):
         rule = dict(name="Weekend fund", kind="transfer", direction="out", destination="Savings",
                     operator="exact", pattern="Sweep", memo="Reserve", auto=False)

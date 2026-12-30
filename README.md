@@ -97,7 +97,7 @@ Use **Rules → Test bank rules** to try a description without posting. You can 
 
 In **Rules → + Bank rule**, give a Checking rule priority 10, select money in, and test whether the description contains `interest earned`. Choose income and the Interest account. Leave automatic posting unchecked. Import a fictional $6 credit with that description and a stable ID. Check the suggestion in **Bank review** before recording anything.
 
-Lower numbers run first. Exact and contains conditions ignore case. A bank text condition needs the original `bank_text` field. Choose the destination separately. A description that mentions a transfer might describe a movement in owner equity. Automatic transfer posting needs an opposite entry in the specified second account.
+Lower numbers run first. Exact and contains conditions ignore case. A bank text condition needs the original `bank_text` field. Choose the destination separately. A description that mentions a transfer might describe a movement in owner equity. By default an automatic transfer waits for the opposite entry in the other account. For transfers between two bank accounts, you can [record the first entry automatically](docs/rules.md#record-the-first-bank-entry-automatically) and match the other one later.
 
 Automatic posting requires a separate opt-in for each rule. Edits leave old imports alone. Overlapping rules, possible matches, duplicate candidates, missing bank IDs and dates covered by a completed statement stay in review. A unique transfer counterpart can arrive later. Find the rule on the reviewed entry and inspect **Activity** for changes. Undoing a decision keeps its history. Category suggestions still require confirmation.
 

@@ -524,23 +524,44 @@
       target.replaceChildren(new Option("Choose…", ""),
         ...options[kind.value].map(k => new Option(data.labels[k], k, false, k === old.destination)));
     };
-    kind.onchange = destinations;
-    destinations();
     const check = (name, checked) => input(name, "yes", { type: "checkbox", checked: !!checked, required: false });
+    const source = choices("account", data.accounts, old.account);
+    const direction = choices("direction", ["in", "out"], old.direction || "in");
+    const automatic = check("auto", old.auto);
+    const first = check("post_first", old.post_first);
+    const timing = field("Record the transfer before the other bank entry arrives", first);
+    const hint = note("");
+    function showTiming() {
+      const bank = code => data.accounts.includes(code) && !data.cards.includes(code);
+      const supported = automatic.checked && kind.value === "transfer" && bank(source.value)
+        && bank(target.value) && source.value !== target.value;
+      timing.hidden = first.disabled = !supported;
+      if (!supported) first.checked = false;
+      hint.textContent = supported && first.checked
+        ? "Both balances change on the first entry’s date. Match the other entry manually when it arrives."
+        : "Automatic posting requires a bank ID. Transfers wait for both entries. Conflicts stay in review.";
+    }
+    function resetTiming() {
+      first.checked = false;
+      showTiming();
+    }
+    kind.onchange = () => { destinations(); resetTiming(); };
+    source.onchange = target.onchange = direction.onchange = resetTiming;
+    automatic.onchange = first.onchange = showTiming;
+    destinations();
+    showTiming();
     editor("Bank rule", [
       field("Rule name", input("name", old.name)), field("Priority · lowest first",
         input("priority", old.priority || ((data.ordered.at(-1)?.priority || 0) + 10), { type: "number", min: 1 })),
-      field("Account", choices("account", data.accounts, old.account)),
-      field("Money", choices("direction", ["in", "out"], old.direction || "in")),
+      field("Account", source), field("Money", direction),
       field("Test", choices("field", ["description", "bank_text"], old.field || "description")),
       field("Condition", choices("operator", ["contains", "exact"], old.operator || "contains")),
       field("Text to find", input("pattern", old.pattern)), field("Post as", kind), field("Destination", target),
       field("Memo", input("memo", old.memo, { required: false })),
       field("Enabled", check("enabled", old.enabled ?? true)),
-      field("Automatically post eligible new rows", check("auto", old.auto)),
-      note("Only new imports with stable bank IDs qualify. Overlaps and incomplete transfers stay in review.")
+      field("Automatically post eligible new rows", automatic), timing, hint
     ], "Save bank rule", f => ["configure", { id: old.id, revision: old.revision, ...f, priority: Number(f.priority),
-      enabled: !!f.enabled, auto: !!f.auto }, "Bank rule saved"]);
+      enabled: !!f.enabled, auto: !!f.auto, post_first: !!f.post_first }, "Bank rule saved"]);
   }
 
   function rulePreview() {
@@ -598,7 +619,8 @@
     const bankRules = data.ordered.map(r => row(caption(r.priority + " · " + r.name,
       data.labels[r.account] + " · Money " + r.direction + " · " + r.field.replace("_", " ") + " " + r.operator +
       " “" + r.pattern + "” → " + r.kind + " · " + data.labels[r.destination] + (r.memo ? " · " + r.memo : "")),
-      badge(!r.enabled ? "Disabled" : r.auto ? "Automatic" : "Suggest"), action("Edit", () => orderedForm(r))));
+      badge(!r.enabled ? "Disabled" : r.post_first ? "Automatic · First entry" : r.auto ? "Automatic" : "Suggest"),
+      action("Edit", () => orderedForm(r))));
     actions.append(action("+ New rule", () => ruleForm(), "primary"));
     const rows = data.rules.map(r => row(caption(r.memo, data.labels[r.account] + " · Money out"), badge(data.labels[r.category]),
       action("Edit", () => ruleForm(r)), action("Remove", () => confirmAction("Remove rule?",
