@@ -404,6 +404,27 @@ Open **History → Timesheet report** and choose a **Source report**. This view 
 
 A missing position, including a first row numbered above 1, or an unknown duration stops the running total. Later durations remain visible. The report shows **Incomplete report** and the export leaves the affected totals blank. A recorded zero counts as zero. Compare the last row number to the original report. An omitted final page can leave no gap in the imported sequence.
 
+### Work billed to another customer
+
+An invoice can bill one customer for work done for several projects. Keep the customer who owes the money in the invoice's `customer` field. When the original records identify both parties, add `service_billing` to each affected line. For example, this line bills Elm Studio for work on its North project.
+
+```json
+{
+  "id": "sketch",
+  "cents": 5000,
+  "time": "time:task",
+  "service_billing": {
+    "service_customer": "customer:north",
+    "billed_customer": "customer:elm",
+    "evidence": "Project log, ticket 75"
+  }
+}
+```
+
+Both customer records must exist in History. The billed customer must match the invoice. Give a source reference of up to 500 characters in `evidence`. Open the invoice in History and expand **Lines** and **Service billing** to review the pair. **Linked records** connects the invoice to both customers. Only the billed customer owes the balance.
+
+Include `time` only when the original charge is independently identified. The charge must belong to the service customer and point back to the invoice. Without `service_billing`, the charge must belong to the invoice customer. If only a label is available, keep it as `service_customer_label` and leave unverified links out. A matching name, description or amount cannot establish a link.
+
 ### Preserve time charges
 
 Use the original time ID, even when the date and description repeat. Enter `0` only for an explicit zero. Omit unavailable values or use `null`. For example, `{"id":"time:42","customer":"customer:7","date":"2024-01-31","status":"open","cents":0}` preserves a zero total with unknown minutes and rate. Open, incomplete or zero-value time stays in History for review. Verify the details independently before accepting a corrected revision with the same ID.

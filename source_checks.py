@@ -619,6 +619,13 @@ def references(row, warning, *, incoming=True):
             name = required_text(item, "id", 180)
             require(name not in seen, "Duplicate invoice line.")
             seen.add(name)
+            if "service_billing" in item:
+                billing = item["service_billing"]
+                require(isinstance(billing, dict), "Check the service billing details.")
+                link(billing.get("service_customer"), "customer")
+                require(billing.get("billed_customer") == row["customer"],
+                        "Check the billed customer against the invoice.")
+                required_text(billing, "evidence", 500)
             if "time" in item:
                 link(item["time"], "time")
             if "income" in item:
@@ -964,7 +971,8 @@ def check_links(records, refs, chart, problems, warnings):
                     if "time" in item:
                         unique(used, item["time"])
                         work = records[item["time"]]
-                        require(work.get("invoice") == key and work["customer"] == row["customer"]
+                        service_customer = item.get("service_billing", {}).get("service_customer", row["customer"])
+                        require(work.get("invoice") == key and work["customer"] == service_customer
                                 and work["date"] <= row["date"], "Check billed work, date and customer.")
                         require(item.get("date", work["date"]) == work["date"], "Check the invoice service date.")
                         if work.get("cents") is not None and item["cents"] != work["cents"]:
