@@ -21,7 +21,10 @@ def initialize(db):
         line INTEGER PRIMARY KEY REFERENCES bank_lines(id), rule TEXT, blocked TEXT)""")
     db.execute("""CREATE TABLE IF NOT EXISTS rule_decisions(
         decision INTEGER PRIMARY KEY REFERENCES bank_decisions(id) ON DELETE CASCADE,
-        rule TEXT NOT NULL, reason TEXT NOT NULL)""")
+        rule TEXT NOT NULL, reason TEXT NOT NULL, confirmed_line INTEGER REFERENCES bank_lines(id))""")
+    if "confirmed_line" not in {r[1] for r in db.execute("PRAGMA table_info(rule_decisions)")}:
+        # Previous versions recorded only automatic actions in this table.
+        db.execute("ALTER TABLE rule_decisions ADD COLUMN confirmed_line INTEGER REFERENCES bank_lines(id)")
 
 
 def rules(db):
@@ -98,16 +101,48 @@ def reason(rule):
 
 def explain(db, lines):
     ordered = rules(db)
-    posted = dict(db.execute("SELECT decision,reason FROM rule_decisions"))
+    posted = {key: (text, line) for key, text, line in db.execute(
+        "SELECT decision,reason,confirmed_line FROM rule_decisions")}
     blocked = dict(db.execute("SELECT line,blocked FROM arrivals WHERE blocked IS NOT NULL"))
     for line in lines:
         if line["kind"]:
-            line["automatic"] = posted.get(line["decision_id"])
+            text, confirmed = posted.get(line["decision_id"], (None, None))
+            line["automatic"] = text if confirmed is None else None
+            line["confirmed_rule"] = text if confirmed is not None else None
         else:
             rule = next(matches(ordered, line), None)
             if rule:
                 line["proposal"] = reason(rule)
+                line["proposal_rule"] = {k: rule[k] for k in ("id", "revision", "kind", "destination")}
                 line["hold"] = blocked.get(line["id"])
+
+
+def confirm(db, line, fields):
+    """Recheck an explicit choice inside the bank decision transaction."""
+    selection = fields["bank_rule"]
+    rule = next(matches(rules(db), line), None)
+    if (not isinstance(selection, dict) or set(selection) != {"id", "revision"} or not rule
+            or identifier(selection["id"]) != rule["id"] or identifier(selection["revision"]) != rule["revision"]
+            or fields.get("kind") != rule["kind"]):
+        raise ValueError("Refresh bank review and check the suggested rule before confirming.")
+    chart.check(db, line["account"], "bank", "card")
+    if rule["kind"] == "transfer":
+        target = db.execute("SELECT account FROM bank_lines WHERE id=?", (identifier(fields.get("target")),)).fetchone()
+        destination = chart.check(db, target[0] if target else None, "bank", "card")
+    else:
+        destination = fields.get("account")
+    if destination != rule["destination"]:
+        raise ValueError("Check the destination before confirming this bank rule.")
+    return rule
+
+
+def record_rule(db, line_id, rule, *, manual):
+    text = reason(rule)
+    if manual:
+        text = f'Rule #{rule["id"]} v{rule["revision"]} · {rule["account"]} · Bank #{line_id} · {text}'
+    db.execute("""INSERT INTO rule_decisions(decision, rule, reason, confirmed_line)
+                  SELECT decision_id, ?, ?, ? FROM bank_lines WHERE id=?""",
+               (json.dumps(rule), text, line_id if manual else None, line_id))
 
 
 def process(db, first):
@@ -176,8 +211,7 @@ def process(db, first):
     for payload, rule in ready:
         with activity.actor(db, "Rule · " + rule["name"]):
             bank.decide(db, payload)
-            db.execute("""INSERT INTO rule_decisions SELECT decision_id,?,? FROM bank_lines WHERE id=?""",
-                       (json.dumps(rule), reason(rule), payload["id"]))
+            record_rule(db, payload["id"], rule, manual=False)
 
 def mapped(db):
     """Resolve explicit source account references without guessing from names."""

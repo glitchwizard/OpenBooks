@@ -289,6 +289,85 @@ class ParityTests(LocalServer):
         self.assertEqual(len(self.get("activity?entity=rule_decisions&action=insert")["events"]), 2)
         self.assertEqual(self.get("activity?entity=rule_decisions&action=delete")["events"][0]["actor"], "Manual")
 
+    def test_confirmed_bank_rule_keeps_manual_transfer_and_original_side_after_restore(self):
+        rule = dict(name="Weekend fund", kind="transfer", direction="out", destination="Savings",
+                    operator="exact", pattern="Sweep", memo="Reserve", auto=False)
+        self.rule(**rule)
+        self.upload("2024-01-20,Sweep,-20,out")
+        self.upload("2024-01-20,Deposit,20,in1\n2024-01-20,Deposit,20,in2", "Savings")
+        line = next(r for r in self.get("bank")["lines"] if r["id"] == 1)
+        self.assertEqual(line["proposal_rule"], dict(id=1, revision=1, kind="transfer", destination="Savings"))
+        self.post("bank/decide", id=1, kind="transfer", target=3, bank_rule=dict(id=1, revision=1))
+        self.rule(id=1, revision=1, **{**rule, "name": "Changed", "auto": True})
+        copy = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(copy)) as target:
+            db.backup(target)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        rows = {r["id"]: r for r in self.get("bank")["lines"]}
+        self.assertIsNone(rows[2]["kind"])
+        for left, right in ((1, 3), (3, 1)):
+            self.assertEqual(rows[left]["paired_id"], right)
+            self.assertIsNone(rows[left]["automatic"])
+            self.assertIn("Weekend fund", rows[left]["confirmed_rule"])
+            self.assertIn("Checking · Bank #1", rows[left]["confirmed_rule"])
+        self.post("bank/undo", decision_id=rows[3]["decision_id"])
+        self.upload("2024-01-20,Deposit,20,in2", "Savings")
+        self.assertTrue(all(not r["kind"] for r in self.get("bank")["lines"]))
+        deleted, saved = self.get("activity?entity=rule_decisions")["events"]
+        self.assertEqual((deleted["action"], saved["action"]), ("delete", "insert"))
+        self.assertEqual(saved["actor"], "Manual")
+        self.assertEqual(deleted["before_data"], saved["after_data"])
+        self.assertEqual(saved["after_data"]["confirmed_line"], 1)
+        original = json.loads(saved["after_data"]["rule"])
+        self.assertEqual((original["name"], original["revision"], original["memo"]), ("Weekend fund", 1, "Reserve"))
+
+    def test_confirmed_bank_rule_checks_real_transfer_accounts_and_enabled_state(self):
+        chart = "code,name,type,parent,active\ncard1,Studio card,card,,yes"
+        preview = self.post("books/preview", csv=chart)
+        self.post("books/chart", csv=chart, token=preview["token"])
+        rule = dict(name="Sweep", kind="transfer", direction="out", destination="Savings",
+                    pattern="sweep", auto=False)
+        self.rule(**rule)
+        self.upload("2024-01-05,Sweep,-20,out")
+        self.upload("2024-01-05,Return,20,in", "Savings")
+        self.upload("2024-01-05,Repay,20,card", "card1")
+        confirm = dict(id=1, revision=1)
+        for source, partner in [(1, 3), (2, 1)]:
+            self.post("bank/decide", 400, id=source, kind="transfer", account="Savings",
+                      target=partner, bank_rule=confirm)
+        self.rule(**rule, id=1, revision=1, enabled=False)
+        self.post("bank/decide", 400, id=1, kind="transfer", target=2, bank_rule=dict(id=1, revision=2))
+        self.assertFalse(any(r["kind"] for r in self.get("bank")["lines"]))
+        self.assertFalse(self.get("activity?entity=rule_decisions")["events"])
+
+    def test_confirmed_bank_rule_rechecks_priority_revision_and_chosen_destination(self):
+        self.rule(auto=False)
+        self.upload("2024-01-04,Interest,25,x")
+        confirm = dict(id=1, revision=1)
+        for args in [dict(kind="owner", account="Owner equity"), dict(kind="income", account="Services")]:
+            self.post("bank/decide", 400, id=1, bank_rule=confirm, **args)
+        income = dict(id=1, kind="income", account="Interest")
+        self.rule(id=1, revision=1, auto=False, memo="Updated")
+        self.post("bank/decide", 400, bank_rule=confirm, **income)
+        self.rule(name="Earlier", priority=1, auto=False)
+        self.post("bank/decide", 400, bank_rule=dict(id=1, revision=2), **income)
+        self.assertIsNone(self.get("bank")["lines"][0]["kind"])
+        self.post("bank/decide", bank_rule=dict(id=2, revision=1), **income)
+        self.assertIn("Earlier", self.get("bank")["lines"][0]["confirmed_rule"])
+
+    def test_confirmed_bank_rule_requires_explicit_consent_even_at_same_destination(self):
+        self.rule(name="Owner", pattern="draw", kind="owner", destination="Owner equity",
+                  auto=False, direction="out")
+        self.upload("2024-01-01,Draw,-20,x\n2024-01-02,Draw,-20,y")
+        self.post("bank/decide", id=1, kind="owner", account="Owner equity")
+        self.post("bank/decide", id=2, kind="owner", account="Owner equity", bank_rule=dict(id=1, revision=1))
+        confirmed, ordinary = self.get("bank")["lines"]
+        self.assertIn("Owner", confirmed["confirmed_rule"])
+        self.assertIsNone(ordinary.get("confirmed_rule"))
+        self.assertIsNone(confirmed["automatic"])
+        self.assertEqual(len(self.get("activity?entity=rule_decisions")["events"]), 1)
+
     def test_overlapping_disabled_and_suggest_only_rules(self):
         self.rule(400, operator="regex")
         self.rule(400, conditions=["unrecognized second condition"])
