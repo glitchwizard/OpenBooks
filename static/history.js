@@ -105,32 +105,45 @@
     return details.concat(transactionDocuments(receipt));
   }
 
+  function receiptComparison(title, visits, appearances, showPosition) {
+    const group = detail(title);
+    group.ontoggle = () => {
+      if (!group.open || group.childElementCount > 1) return;
+      for (const { visit: number, position } of appearances) {
+        const visit = visits[number - 1];
+        const receipt = visit.rows[position - visit.first];
+        const label = "Visit " + number + (showPosition ? " · Position " + position : "");
+        group.append(block("source-line",
+          strong(label + " · " + receipt.date + " · " + money(receipt.cents)),
+          small(receipt.description ? "Description · " + receipt.description : "Description not recorded"),
+          ...receiptDetails(receipt),
+          observedTransaction(receipt) || small("Purchase reference unchecked")));
+      }
+    };
+    return group;
+  }
+
   function changedPositions(visits, changes) {
     if (!changes.length) return null;
     return detail("Changed positions · " + changes.length,
       small("The same position showed different receipt dates, amounts, descriptions, actions, previews, purchases or purchase documents. Check the original links."),
-      changes.map(({ position, visits: numbers }) => {
-        const group = detail("Position " + position);
-        group.ontoggle = () => {
-          if (!group.open || group.childElementCount > 1) return;
-          for (const number of numbers) {
-            const visit = visits[number - 1];
-            const receipt = visit.rows[position - visit.first];
-            group.append(block("source-line",
-              strong("Visit " + number + " · " + receipt.date + " · " + money(receipt.cents)),
-              small(receipt.description ? "Description · " + receipt.description : "Description not recorded"),
-              ...receiptDetails(receipt),
-              observedTransaction(receipt) || small("Purchase reference unchecked")));
-          }
-        };
-        return group;
-      }));
+      changes.map(({ position, visits: numbers }) => receiptComparison("Position " + position, visits,
+        numbers.map(visit => ({ visit, position })), false)));
   }
 
-  function reviewedReceipts(visits, changes) {
+  function repeatedPreviews(visits, repeats) {
+    if (!repeats.length) return null;
+    return detail("Previews at multiple positions · " + repeats.length,
+      small("Check the original files and purchase links. A shared preview alone cannot identify a duplicate receipt."),
+      repeats.map(({ preview_ref, appearances }) =>
+        receiptComparison("Preview · " + preview_ref, visits, appearances, true)));
+  }
+
+  function reviewedReceipts(visits, changes, repeats) {
     const count = visits.reduce((total, visit) => total + visit.rows.length, 0);
     return panel(small("Page visits · " + visits.length + " · Row appearances · " + count),
       changedPositions(visits, changes),
+      repeatedPreviews(visits, repeats),
       ...visits.map((visit, index) => {
         const group = detail("Visit " + (index + 1) + " · " + visit.first + "–" + visit.last +
           " of " + visit.total + " · " + visit.rows.length + " visible");
@@ -250,7 +263,8 @@
       } else if (key.startsWith("attachment_list:")) {
         values = [small("Captured " + record.date), attachmentList(record.rows, record.row_count)];
       } else if (key.startsWith("reviewed_receipts:")) {
-        values = [small("Captured " + record.date), reviewedReceipts(record.visits, saved.position_changes)];
+        values = [small("Captured " + record.date),
+          reviewedReceipts(record.visits, saved.position_changes, saved.preview_repeats)];
       } else {
         values = fields(record, checked_detail, account_section);
       }

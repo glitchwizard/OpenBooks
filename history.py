@@ -14,7 +14,8 @@ import statements
 from expenses import validate_date
 from fields import required_text
 from source_checks import (DELETED_POSTING, DOCUMENTS, TYPES, check_links, check_reconciliation_detail,
-                           kind, marked_deleted, received_layout, references, require, reviewed_position_changes, timesheet_key)
+                           kind, marked_deleted, received_layout, references, require, reviewed_position_changes,
+                           reviewed_preview_repeats, timesheet_key)
 
 LIMIT = 16 * 1024 * 1024
 IMPORT_RECORDS = 10_000
@@ -709,6 +710,7 @@ def listing(db, query):
         if kind(selected) == "reviewed_receipts":
             for version in versions:
                 version["position_changes"] = reviewed_position_changes(version["record"]["visits"])
+                version["preview_repeats"] = reviewed_preview_repeats(version["record"]["visits"])
         if kind(selected) == "reconciliation":
             for version in versions:
                 if "detail" in version["record"]:

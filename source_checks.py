@@ -241,6 +241,17 @@ def check_observation(row, link):
         return observed["document_refs"]
 
 
+def reviewed_preview_repeats(visits):
+    """Group exact references within one saved list, keeping each visit in observation order."""
+    by_preview = defaultdict(list)
+    for number, visit in enumerate(visits, 1):
+        for position, row in enumerate(visit["rows"], visit["first"]):
+            if "preview_ref" in row:
+                by_preview[row["preview_ref"]].append((number, position))
+    return [dict(preview_ref=ref, appearances=[dict(visit=n, position=p) for n, p in readings])
+            for ref, readings in by_preview.items() if len({p for _, p in readings}) > 1]
+
+
 def reviewed_position_changes(visits):
     """Compare observations within one capture. An unchecked destination says nothing about identity."""
     by_position = defaultdict(list)
@@ -308,6 +319,9 @@ def check_reviewed_receipts(record, link, warning):
         warning("Displayed totals differ across visits.")
     if inconsistent:
         warning(f"Visits with empty or inconsistent page ranges · {inconsistent}")
+    repeats = reviewed_preview_repeats(record["visits"])
+    if repeats:
+        warning(f"Previews at multiple positions · {len(repeats)}")
     if appearances > len(positions):
         warning(f"Repeated positions · {appearances - len(positions)} additional appearances.")
         changes = reviewed_position_changes(record["visits"])
