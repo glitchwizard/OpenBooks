@@ -28,6 +28,12 @@ function transactionReference(row) {
 }
 
 function suggestion(row) {
+  if (row.kind === "transfer") {
+    const other = accounts.labels[row.target || row.paired_account];
+    const label = "Transfer " + (row.cents < 0 ? "to " : "from ") + other;
+    if (row.target && !row.paired_id) return label + " · Awaiting bank match";
+    return row.matched_transfer ? "Matched · " + label : label;
+  }
   if (row.kind === "refund") return "Refund · " + payeeLabel(row) + " · " + accounts.labels[row.target];
   if (row.target) return ({ carry: "Opening item", income: "Income", owner: "Owner" })[row.kind]
     + " · " + (row.kind === "carry" ? row.target : accounts.labels[row.target]);
@@ -38,7 +44,6 @@ function suggestion(row) {
       " · " + money(row.credit_remaining) + " credit left";
     return split ? "Payment #" + row.payment_id + " · " + invoices : invoices + " · Deposit";
   }
-  if (row.kind === "transfer") return "Transfer " + (row.cents < 0 ? "to " : "from ") + row.paired_account;
   if (row.kind) return (row.kind === "match" ? "Matched" : "Created") + " · " + payeeLabel(row);
   const count = row.transfers + row.matches;
   if (count > 1) return count + " possible matches";
@@ -52,7 +57,7 @@ function suggestion(row) {
 function render() {
   const state = $("#bank-state").value;
   const filtered = lines.filter(r => {
-    const match = ["match", "transfer", "carry", "payment"].includes(r.kind);
+    const match = ["match", "carry", "payment"].includes(r.kind) || (r.kind === "transfer" && !r.target);
     return (!$("#bank-account").value || r.account === $("#bank-account").value)
       && (!$("#bank-start").value || r.posted_on >= $("#bank-start").value)
       && (!$("#bank-end").value || r.posted_on <= $("#bank-end").value)
@@ -94,10 +99,17 @@ function render() {
     else if (row.similar || row.matches + row.transfers > 1) detail.classList.add("caution");
     else if (row.matches || row.transfers || row.suggested) detail.classList.add(row.transfers ? "transfer" : "match");
     const amount = element("strong", amountLabel(row.cents), "amount" + (row.cents > 0 ? " credit" : ""));
-    const button = element("button", reviewed ? "Undo" : "Review", "secondary");
+    const undo = row.matched_transfer ? "Unmatch" : "Undo";
+    const button = element("button", reviewed ? undo : "Review", "secondary");
     const action = button.textContent + " " + bankDescription(row) + " on " + row.posted_on + " in " + row.account;
     button.setAttribute("aria-label", action + " · " + reference);
     button.onclick = () => reviewed ? showUndo(row) : showReview(row);
+    if (row.kind === "transfer" && row.target && row.paired_id) {
+      title.append(element("small", "Unmatch in " + accounts.labels[row.target] + " before undoing this transfer."));
+      button.textContent = "Linked";
+      button.setAttribute("aria-label", "Unmatch the later bank entry first");
+      button.disabled = true;
+    }
     if (row.locked) {
       button.textContent = "Cleared";
       button.setAttribute("aria-label", "Cleared · reopen the statement to edit");
@@ -162,7 +174,8 @@ function updateRuleConfirmation() {
   const rule = active.proposal_rule;
   const option = $("#choices input:checked");
   const destination = option?.value === "transfer" ? option.dataset.account : $("#posting").value;
-  const matches = rule && option?.value === rule.kind && destination === rule.destination;
+  const kind = option?.value === "record_transfer" ? "transfer" : option?.value;
+  const matches = rule && kind === rule.kind && destination === rule.destination;
   $("#confirm-rule").checked = false;
   $("#rule-confirmation").hidden = $("#confirm-rule").disabled = !matches;
   $("#rule-description").textContent = matches ? active.proposal : "";
@@ -179,19 +192,23 @@ function choice(kind, id, title, hint, repayment = false, account = "") {
   radio.dataset.id = id;
   radio.dataset.account = account;
   radio.onchange = () => {
-    const destinations = { income: accounts.income, refund: accounts.categories,
+    const destinations = { record_transfer: active.transferAccounts, income: accounts.income, refund: accounts.categories,
       owner: accounts.equity.filter(code => code !== "Retained earnings") }[kind];
     $("#destination").hidden = $("#posting").disabled = !destinations;
+    $("#posting-label").textContent = kind === "record_transfer"
+      ? (active.cents < 0 ? "Transfer to" : "Transfer from") : "Post to";
     $("#income-fields").hidden = $("#income-description").disabled = kind !== "income";
     $("#recorded-name-field").hidden = $("#recorded-name").disabled = kind !== "income" && !repayment;
     $("#recorded-name").value = "";
     if (destinations) $("#posting").replaceChildren(new Option("Choose account…", ""),
       ...destinations.map(code => new Option(accounts.labels[code], code)));
+    if (kind === "record_transfer" && destinations.length === 1) $("#posting").value = destinations[0];
     updateRuleConfirmation();
     $("#create-fields").hidden = $("#payee").disabled = kind !== "create" && kind !== "refund";
     $("#category-field").hidden = $("#category").disabled = kind !== "create";
     $("#expense-fields").hidden = $("#expense-description").disabled = kind !== "create";
     $("#apply").textContent = { match: "Match expense", transfer: "Link transfer", create: "Create expense",
+      record_transfer: "Record transfer", match_transfer: "Match transfer",
       payment: "Match deposit", carry: "Clear item", owner: "Confirm equity", income: "Record income", refund: "Record refund" }[kind];
     $("#apply").disabled = false;
   };
@@ -232,7 +249,9 @@ async function showReview(row, near = false) {
     const data = await request("/api/bank?id=" + row.id + (near ? "&near=1" : ""));
     if (version !== reviewRequest || active !== row || !$("#review").open) return;
     row.reviewedMatches = data.match.map(expense => expense.id);
-    const count = data.match.length + data.transfer.length + (data.payment?.length || 0);
+    row.transferAccounts = data.transfer_accounts || [];
+    const recorded = data.match_transfer || [];
+    const count = data.match.length + data.transfer.length + recorded.length + (data.payment?.length || 0);
     if (row.similar || count > 1) {
       $("#warning").hidden = false;
       $("#warning").textContent = row.similar
@@ -251,12 +270,24 @@ async function showReview(row, near = false) {
         purchaseDetail(payment), "No change to spending"].filter(Boolean).join(" · ");
       choice("match", payment.id, "Match " + payeeLabel(payment), hint);
     }
+    for (const other of recorded) {
+      const hint = [dateLabel(other.posted_on), bankReference(other.id, other.imported_id),
+        bankDescription(other), other.bank_text && "Bank text · " + other.bank_text,
+        amountLabel(-row.cents), "Already recorded · No change to balances"].filter(Boolean).join(" · ");
+      choice("match_transfer", other.decision_id, "Match recorded transfer with " + accounts.labels[other.account], hint);
+    }
     for (const other of data.transfer) {
       const hint = [dateLabel(other.posted_on), bankReference(other.id, other.imported_id),
         bankDescription(other), other.bank_text && "Bank text · " + other.bank_text,
         amountLabel(-row.cents), "No change to spending"].filter(Boolean).join(" · ");
       choice("transfer", other.id, "Link transfer with " + accounts.labels[other.account], hint,
         other.card_repayment, other.account);
+    }
+    if (row.transferAccounts.length) {
+      const direction = row.cents < 0 ? "to " : "from ";
+      const other = row.transferAccounts.length === 1 ? accounts.labels[row.transferAccounts[0]] : "another bank account";
+      choice("record_transfer", "", "Record transfer " + direction + other,
+        "Update both balances on " + dateLabel(row.posted_on) + ". Match the other bank entry when it arrives.");
     }
     for (const payment of data.payment || []) {
       const split = payment.invoice_numbers.includes(",");
@@ -297,10 +328,17 @@ function showUndo(row) {
     match: "The original expense stays in your records. The bank entry will return to review.",
     create: "This removes the expense created from this bank entry, including any category change. The bank entry will return to review.",
   };
+  if (row.matched_transfer) {
+    explanation.transfer = "Only this bank entry will return to review. The recorded transfer and both balances stay unchanged.";
+  } else if (row.kind === "transfer" && row.target) {
+    explanation.transfer = suggestion(row) + ". Undo reverses this transfer in both accounts and returns this entry to review.";
+  }
+  $("#undo-title").textContent = row.matched_transfer ? "Unmatch bank entry?" : "Undo review?";
   const details = [bankDescription(row), row.account, amountLabel(row.cents), transactionReference(row), row.confirmed_rule];
   $("#undo-text").textContent = details.filter(Boolean).join(" · ") + ". " +
     (explanation[row.kind] || "Reverse this decision and return the row to review.");
-  $("#confirm-undo").textContent = row.kind === "create" ? "Remove expense" : "Undo review";
+  $("#confirm-undo").textContent = row.matched_transfer ? "Unmatch"
+    : row.kind === "create" ? "Remove expense" : "Undo review";
   $("#undo").showModal();
 }
 
@@ -375,12 +413,13 @@ $("#review-form").onsubmit = event => {
   else if (!$("#posting").disabled) body.account = $("#posting").value;
   else body.target = Number(option.dataset.id);
   save(event.target, "decide", body, { match: "Expense matched", transfer: "Transfer linked",
+    record_transfer: "Transfer recorded", match_transfer: "Transfer matched",
     create: "Expense created", payment: "Deposit matched" }[body.kind] || "Entry reviewed");
 };
 $("#undo-form").onsubmit = event => {
   event.preventDefault();
   const link = active.deposit_id ? { deposit_id: active.deposit_id } : { decision_id: active.decision_id };
-  save(event.target, "undo", link, "Review undone");
+  save(event.target, "undo", link, active.matched_transfer ? "Transfer unmatched" : "Review undone");
 };
 for (const dialog of document.querySelectorAll("dialog")) {
   dialog.querySelector(".cancel").onclick = () => dialog.close();

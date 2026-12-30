@@ -120,13 +120,15 @@ def explain(db, lines):
 def confirm(db, line, fields):
     """Recheck an explicit choice inside the bank decision transaction."""
     selection = fields["bank_rule"]
+    action = fields.get("kind")
+    kind = "transfer" if action == "record_transfer" else action
     rule = next(matches(rules(db), line), None)
     if (not isinstance(selection, dict) or set(selection) != {"id", "revision"} or not rule
             or identifier(selection["id"]) != rule["id"] or identifier(selection["revision"]) != rule["revision"]
-            or fields.get("kind") != rule["kind"]):
+            or kind != rule["kind"]):
         raise ValueError("Refresh bank review and check the suggested rule before confirming.")
     chart.check(db, line["account"], "bank", "card")
-    if rule["kind"] == "transfer":
+    if action == "transfer":
         target = db.execute("SELECT account FROM bank_lines WHERE id=?", (identifier(fields.get("target")),)).fetchone()
         destination = chart.check(db, target[0] if target else None, "bank", "card")
     else:

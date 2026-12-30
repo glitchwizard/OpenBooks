@@ -68,6 +68,11 @@ def initialize(db):
         db.execute("ALTER TABLE bank_decisions ADD COLUMN income_description TEXT NOT NULL DEFAULT ''")
     if "recorded_name" not in columns:
         db.execute("ALTER TABLE bank_decisions ADD COLUMN recorded_name TEXT NOT NULL DEFAULT ''")
+    # A later bank match has its own undo ID. The original transfer owns the posting.
+    if "matched_transfer" not in columns:
+        db.execute("ALTER TABLE bank_decisions ADD COLUMN matched_transfer INTEGER REFERENCES bank_decisions(id)")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_transfer_match ON bank_decisions(matched_transfer)
+                  WHERE matched_transfer IS NOT NULL""")
     # Keep the suggestion as confirmed, even after the rule is replaced or deleted.
     for name, kind in (("category_rule_id", "INTEGER"), ("rule_account", "TEXT"),
                        ("rule_memo", "TEXT"), ("rule_category", "TEXT")):
@@ -159,12 +164,13 @@ def imported_id(key):
 
 
 def queue(db):
-    """One row per account entry, with both sides of a transfer sharing a decision."""
+    """One row per bank entry. Only a pair reviewed together shares a decision."""
     db.row_factory = sqlite3.Row
     lines = [dict(row) for row in db.execute("""
         SELECT l.id, l.account, l.posted_on, l.memo, l.bank_text, l.source_key, l.cents, l.decision_id,
                CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
-               d.target, d.income_description, dep.id AS deposit_id, dep.payment_id, p.invoice_id, p.invoice_numbers,
+               d.target, d.matched_transfer, d.income_description, dep.id AS deposit_id, dep.payment_id,
+               p.invoice_id, p.invoice_numbers,
                p.invoice_labels, p.credit_remaining,
                CASE WHEN d.kind='refund' THEN d.refund_payee
                     WHEN d.kind IN ('income','transfer') THEN d.recorded_name ELSE e.payee END AS payee,
@@ -177,12 +183,16 @@ def queue(db):
         LEFT JOIN payment_summary p ON p.id = dep.payment_id
         LEFT JOIN bank_decisions d ON d.id = l.decision_id
         LEFT JOIN expenses e ON e.id = d.expense_id
-        LEFT JOIN bank_lines other ON other.decision_id = l.decision_id AND other.id != l.id
+        LEFT JOIN bank_decisions later ON later.matched_transfer = d.id
+        LEFT JOIN bank_lines other ON other.id != l.id
+          AND other.decision_id = coalesce(d.matched_transfer, later.id, l.decision_id)
         LEFT JOIN cleared c ON c.line_id = l.id
-        LEFT JOIN cleared oc ON oc.line_id = other.id
+        LEFT JOIN cleared oc ON oc.line_id = other.id AND other.decision_id = l.decision_id
         ORDER BY l.posted_on DESC, l.account, l.id
     """)]
     available = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines if not r["kind"])
+    waiting = Counter((r["target"], r["posted_on"], -r["cents"]) for r in lines
+                      if r["kind"] == "transfer" and r["target"] and not r["paired_id"])
     deposits = Counter((r["paid_on"], r["cents"]) for r in billing.payments_available(db))
     rules = {(r["account"], r["normalized"]): r for r in db.execute("SELECT * FROM category_rules")}
     all_rows = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines)
@@ -199,7 +209,8 @@ def queue(db):
             continue
         account, day, cents = line["account"], line["posted_on"], line["cents"]
         line["similar"] = all_rows[account, day, cents] > 1
-        line["transfers"] = sum(available[a, day, -cents] for a in accounts if a != account)
+        line["transfers"] = (waiting[account, day, cents]
+                             + sum(available[a, day, -cents] for a in accounts if a != account))
         line["matches"] = expenses[day, cents, account] + expenses[day, cents, None]
         if account not in cards:
             line["matches"] += deposits[day, cents]
@@ -233,21 +244,9 @@ def candidates(db, key, near=False):
           AND NOT EXISTS (SELECT 1 FROM funding WHERE expense=expenses.id AND account!=?)
         ORDER BY id
     """, (*values, line["account"]))
-    transfers = db.execute("""
-        SELECT id, account, memo, posted_on, bank_text, source_key FROM bank_lines
-        WHERE abs(julianday(posted_on)-julianday(?)) <= ? AND cents = ? AND account != ? AND decision_id IS NULL
-        AND NOT EXISTS (SELECT 1 FROM deposit_links WHERE line_id = bank_lines.id) ORDER BY id
-    """, (*values, line["account"]))
-    result = {"match": with_items(db, expenses), "transfer": [dict(row) for row in transfers]}
-    if result["transfer"]:
-        # A repayment moves money out of a bank account and onto a card.
-        kinds = dict(db.execute("SELECT code, kind FROM chart"))
-        for other in result["transfer"]:
-            other["imported_id"] = imported_id(other.pop("source_key"))
-            pair = (kinds[line["account"]], kinds[other["account"]])
-            other["card_repayment"] = pair == (("bank", "card") if line["cents"] < 0 else ("card", "bank"))
-    for group, field in (("match", "paid_on"), ("transfer", "posted_on")):
-        result[group].sort(key=lambda r: r[field] != day)
+    result = transfer_candidates(db, line, near)
+    result["match"] = with_items(db, expenses)
+    result["match"].sort(key=lambda r: r["paid_on"] != day)
     carry = [r for r in opening.available(db) if r["account"] == line["account"] and r["cents"] == line["cents"]]
     if carry:
         result["carry"] = carry
@@ -260,12 +259,55 @@ def candidates(db, key, near=False):
     return result
 
 
+def transfer_candidates(db, line, near):
+    day = line["posted_on"]
+    values = day, 7 if near else 0, -line["cents"]
+    transfers = db.execute("""
+        SELECT id, account, memo, posted_on, bank_text, source_key FROM bank_lines
+        WHERE abs(julianday(posted_on)-julianday(?)) <= ? AND cents = ? AND account != ? AND decision_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM deposit_links WHERE line_id = bank_lines.id) ORDER BY id
+    """, (*values, line["account"]))
+    result = {"transfer": [dict(row) for row in transfers]}
+    recorded = db.execute("""
+        SELECT b.id, b.decision_id, b.account, b.memo, b.posted_on, b.bank_text, b.source_key
+        FROM bank_decisions d JOIN bank_lines b ON b.decision_id=d.id
+        WHERE d.kind='transfer' AND d.target=? AND b.account!=d.target
+          AND abs(julianday(b.posted_on)-julianday(?)) <= ? AND b.cents=?
+          AND NOT EXISTS (SELECT 1 FROM bank_decisions m WHERE m.matched_transfer=d.id)
+        ORDER BY b.posted_on!=?, b.id
+    """, (line["account"], *values, day))
+    for row in recorded:
+        item = dict(row)
+        item["imported_id"] = imported_id(item.pop("source_key"))
+        result.setdefault("match_transfer", []).append(item)
+    if result["transfer"]:
+        # A repayment moves money out of a bank account and onto a card.
+        kinds = dict(db.execute("SELECT code, kind FROM chart"))
+        for other in result["transfer"]:
+            other["imported_id"] = imported_id(other.pop("source_key"))
+            pair = (kinds[line["account"]], kinds[other["account"]])
+            other["card_repayment"] = pair == (("bank", "card") if line["cents"] < 0 else ("card", "bank"))
+    result["transfer"].sort(key=lambda r: r["posted_on"] != day)
+    return result
+
+
+def transfer_accounts(db, key):
+    """Do not start another transfer when the other side is already available."""
+    line = pending(db, key)
+    accounts = chart.codes(db, "bank")
+    if line["account"] not in accounts:
+        return []
+    nearby = transfer_candidates(db, line, near=True)
+    unavailable = {r["account"] for kind in ("transfer", "match_transfer") for r in nearby.get(kind, [])}
+    return [a for a in accounts if a != line["account"] and a not in unavailable]
+
+
 def decide(db, fields):
     line = pending(db, fields.get("id"))
     rule_choice = automation.confirm(db, line, fields) if "bank_rule" in fields else None
     kind = fields.get("kind")
     ids = [line["id"]]
-    expense_id = target_code = None
+    expense_id = target_code = matched_transfer = None
     income_description = ""
     recorded_name = ""
     suggestion = (None, None, None, None)
@@ -280,7 +322,21 @@ def decide(db, fields):
             raise ValueError("This suggestion no longer matches. Refresh and review the category again.")
         suggestion = tuple(rule)
     near = fields.get("near") is True
-    if kind == "carry":
+    if kind == "record_transfer":
+        target_code = fields.get("account")
+        if target_code not in transfer_accounts(db, line["id"]) or "target" in fields or fields.get("payee"):
+            raise ValueError("Choose a different bank account or check for an existing transfer within seven days.")
+        kind = "transfer"
+    elif kind == "match_transfer":
+        matched_transfer = identifier(fields.get("target"))
+        options = candidates(db, line["id"], near).get("match_transfer", [])
+        chosen = next((r for r in options if r["decision_id"] == matched_transfer), None)
+        if not chosen or "account" in fields or fields.get("payee"):
+            raise ValueError("That transfer match is unavailable. Refresh and check both bank references.")
+        chart.check(db, line["account"], "bank")
+        chart.check(db, chosen["account"], "bank")
+        kind = "transfer"
+    elif kind == "carry":
         target_code = fields.get("ref")
         if not any(row["ref"] == target_code for row in candidates(db, line["id"]).get("carry", [])):
             raise ValueError("Check the outstanding reference, account and amount.")
@@ -332,9 +388,9 @@ def decide(db, fields):
     refund_payee = validated_payee(fields.get("payee", "")) if kind == "refund" else ""
     decision = db.execute("""
         INSERT INTO bank_decisions(kind, expense_id, target, refund_payee, income_description, recorded_name,
-                                   category_rule_id, rule_account, rule_memo, rule_category)
-        VALUES (?,?,?,?,?,?,?,?,?,?)
-    """, (kind, expense_id, target_code, refund_payee, income_description, recorded_name, *suggestion))
+                                   category_rule_id, rule_account, rule_memo, rule_category, matched_transfer)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)
+    """, (kind, expense_id, target_code, refund_payee, income_description, recorded_name, *suggestion, matched_transfer))
     db.executemany("UPDATE bank_lines SET decision_id = ? WHERE id = ?",
                    [(decision.lastrowid, key) for key in ids])
     if rule_choice:
@@ -356,6 +412,8 @@ def undo(db, key):
     decision = db.execute("SELECT kind, expense_id FROM bank_decisions WHERE id = ?", (key,)).fetchone()
     if decision is None:
         raise ValueError("That decision has already been undone. Refresh the list.")
+    if db.execute("SELECT 1 FROM bank_decisions WHERE matched_transfer=?", (key,)).fetchone():
+        raise ValueError("Undo the later bank match before removing the original transfer.")
     if decision[0] == "owner" and db.execute(
         "SELECT 1 FROM receipts WHERE withdrawal_id = ?", (key,)
     ).fetchone():

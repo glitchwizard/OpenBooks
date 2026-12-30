@@ -65,7 +65,9 @@ Choose **Leave pending** if you aren't sure. Suggestions start with the exact da
 
 If two transfers look alike, compare the **Imported ID** and original bank text on each choice with your statement. **Bank #** identifies the row in OpenBooks and remains available when the file has no `id` column. Reviewed transfers and the undo prompt show both bank references. Leave the rows pending if you cannot tell which ones belong together.
 
-**Reviewed → Undo** releases an existing expense without changing it. Undoing a transfer returns both entries to review. Undoing a newly created expense asks for confirmation and removes that expense, including later category changes. Unlink any attached receipt first. Reopen the relevant statement before changing a cleared entry.
+If only one bank has reported a transfer, choose **Record transfer** and confirm the other bank account. OpenBooks updates both balances on the first entry’s date. **Reviewed** shows **Awaiting bank match**. When the opposite entry arrives, choose **Match recorded transfer** to link it without posting again. Use **Unmatch** on that later entry to correct the link. The transfer stays in the books. If the opposite entry is already available within seven days, use the matching options instead.
+
+**Reviewed → Undo** releases an existing expense without changing it. Undoing two entries reviewed together returns both to review. To reverse a transfer recorded from one entry, unmatch any later entry first. Undoing a newly created expense asks for confirmation and removes that expense, including later category changes. Unlink any attached receipt first. Reopen the relevant statement before changing a cleared entry.
 
 ### Import a file
 
@@ -95,7 +97,7 @@ Use **Rules → Test bank rules** to try a description without posting. You can 
 
 In **Rules → + Bank rule**, give a Checking rule priority 10, select money in, and test whether the description contains `interest earned`. Choose income and the Interest account. Leave automatic posting unchecked. Import a fictional $6 credit with that description and a stable ID. Check the suggestion in **Bank review** before recording anything.
 
-Lower numbers run first. Exact and contains conditions ignore case. A bank text condition needs the original `bank_text` field. Choose the destination separately. A description that mentions a transfer might describe a movement in owner equity. A true transfer needs an opposite entry in the specified second account.
+Lower numbers run first. Exact and contains conditions ignore case. A bank text condition needs the original `bank_text` field. Choose the destination separately. A description that mentions a transfer might describe a movement in owner equity. Automatic transfer posting needs an opposite entry in the specified second account.
 
 Automatic posting requires a separate opt-in for each rule. Edits leave old imports alone. Overlapping rules, possible matches, duplicate candidates, missing bank IDs and dates covered by a completed statement stay in review. A unique transfer counterpart can arrive later. Find the rule on the reviewed entry and inspect **Activity** for changes. Undoing a decision keeps its history. Category suggestions still require confirmation.
 
