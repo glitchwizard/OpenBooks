@@ -145,7 +145,9 @@ date,description,amount,id
 | Shop and Return | Create an $80 Software expense. Record a $15 refund to Software. | $65 net card spending |
 | Interest | Record income to Interest | $8.65 income |
 
-Check references before confirming. An equal amount can belong to another transaction. Nearby payments must be received on or before their deposit date. An unmatched receipt of customer money stays in **Undeposited payments**. A transfer crossing month-end stays in **Transfers in transit** between its two posting dates. Investigate each remaining balance. Leave unexplained rows pending.
+Check references before confirming. An equal amount can belong to another transaction. For one customer payment, **Search within 7 days** includes dates before and after the credit. If the payment is dated later, the register uses the payment date. The credit stays outstanding on a statement ending between those dates. For a [combined deposit](walkthrough.md#4-match-the-deposit-without-applying-a-second-payment), choose payments dated on the deposit day or up to seven days earlier.
+
+An unmatched receipt of customer money stays in **Undeposited payments**. A transfer crossing month-end stays in **Transfers in transit** between its two posting dates. Investigate each remaining balance. Leave unexplained rows pending.
 
 ## Close February
 
