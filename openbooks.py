@@ -169,7 +169,8 @@ class Handler(BaseHTTPRequestHandler):
                 content, filename = history.download(db, version)
             return self.send_data(200, content, "application/octet-stream", filename)
         if self.command == "POST" and path in ("/history/preview", "/history/compare", "/history/save"):
-            fields = self.read_fields(history.LIMIT)
+            compare = path == "/history/compare"
+            fields = self.read_fields(history.COMPARE_LIMIT if compare else history.LIMIT)
             save = path == "/history/save"
             if "token" in fields or "accept_changes" in fields:
                 raise ValueError("Keep review choices outside the source file.")
@@ -177,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
             with closing(sqlite3.connect(self.server.db_path)) as db, db:
                 db.row_factory = sqlite3.Row
                 db.execute("BEGIN IMMEDIATE" if save else "BEGIN")
-                result = history.plan(db, fields, compare=path == "/history/compare", save=save, period=query)
+                result = history.plan(db, fields, compare=compare, save=save, period=query)
             return self.send_data(200, result)
         if self.command == "POST" and path == "/receipts/suggest":
             fields = self.read_fields()
