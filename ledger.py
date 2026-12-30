@@ -75,17 +75,21 @@ def events(db):
         if original != category:
             yield f"Expense {key} category", day, payee, {original: -cents, category: cents}
     payments = db.execute("""
-        SELECT p.id,p.paid_on,p.cents,p.invoice_id,i.id,i.customer,coalesce(a.account,'Services'),part.cents
+        SELECT p.id,p.paid_on,p.cents,p.invoice_id,i.id,i.customer,coalesce(a.account,'Services'),part.cents,
+               c.account,c.cents
         FROM payments p LEFT JOIN payment_allocations part ON part.payment_id=p.id
+        LEFT JOIN payment_credits c ON c.payment_id=p.id
         LEFT JOIN invoices i ON i.id=part.invoice_id LEFT JOIN invoice_income a ON a.invoice=i.id
         ORDER BY p.id,i.id
     """)
     for key, group in groupby(payments, lambda row: row[0]):
         rows = list(group)
-        _, day, total, first, _, customer, _, _ = rows[0]
+        _, day, total, first, _, customer, _, _, held, credit = rows[0]
         amounts = defaultdict(int, {"Undeposited payments": total})
+        if credit:
+            amounts[held] -= credit
         numbers = []
-        for _, _, _, _, invoice, party, income, cents in rows:
+        for _, _, _, _, invoice, party, income, cents, _, _ in rows:
             if not invoice or party != customer:
                 raise ValueError("Check the invoices attached to this payment.")
             amounts[income] -= cents
@@ -95,6 +99,14 @@ def events(db):
         # Preserve the original memo and posting for an upgraded single payment.
         label = "Invoice " if len(numbers) == 1 else "Invoices "
         yield f"Payment {key}", day, label + ", ".join(map(str, numbers)) + " · " + customer, amounts
+    # Applying credit only moves previously received income between classifications.
+    for key, payment, invoice, day, cents, held, income in db.execute("""
+        SELECT a.id,a.payment_id,a.invoice_id,a.applied_on,a.cents,c.account,coalesce(i.account,'Services')
+        FROM credit_applications a JOIN payment_credits c ON c.payment_id=a.payment_id
+        LEFT JOIN invoice_income i ON i.invoice=a.invoice_id ORDER BY a.id
+    """):
+        if income != held:
+            yield f"Credit application {key}", day, f"Payment {payment} · Invoice {invoice}", {held: cents, income: -cents}
     for key, day, account, cents, memo, kind, target, payment in db.execute("""
         SELECT b.id,b.posted_on,b.account,b.cents,b.memo,d.kind,d.target,p.payment_id
         FROM bank_lines b LEFT JOIN bank_decisions d ON d.id=b.decision_id

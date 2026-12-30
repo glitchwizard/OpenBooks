@@ -31,6 +31,102 @@ class AllocationTests(LocalServer):
     def balances(self):
         return {r["id"]: r["balance"] for r in self.get("invoices")["invoices"]}
 
+    def advance(self, **kwargs):
+        fields = dict(paid_on="2024-01-29", amount="85", allocations=[self.first],
+                      credit=dict(amount="25", account="Unapplied cash payment income"))
+        self.post("invoices/pay", **dict(fields, **kwargs))
+        return dict(payment_id=1, invoice_id=2, amount="25", applied_on="2024-02-03",
+                    expected_credit=2500, expected_balance=4000)
+
+    def test_customer_credit_keeps_the_receipt_and_one_deposit_across_restore(self):
+        credit = self.advance()
+        prior = self.books("2024-01-31")
+        self.assertEqual(prior["financials"]["income"], 8500)
+        self.assertEqual({r["account"]: r["cents"] for r in prior["entries"]},
+                         {"Undeposited payments": 8500, "Services": -6000, "Unapplied cash payment income": -2500})
+        before, = [r for r in prior["aging"] if r["cents"] < 0]
+        self.assertEqual((before["customer"], before["received_on"], before["group"], before["cents"]),
+                         ("Studio", "2024-01-29", "1–30", -2500))
+        self.assertFalse(any(r["cents"] < 0 for r in self.books("2024-01-28")["aging"]))
+        self.post("bank/import", account="Checking", csv="date,description,amount,id\n2024-01-29,Studio,85,one")
+        candidate, = self.get("bank?id=1")["payment"]
+        self.assertEqual((candidate["cents"], candidate["credit_remaining"]), (8500, 2500))
+        self.post("bank/decide", id=1, kind="payment", target=1)
+        journal = self.books("2024-01-31")["entries"]
+        self.post("invoices/apply-credit", **credit)
+        self.post("invoices/apply-credit", 400, **credit)
+        self.post("invoices/pay", 400, **dict(self.second, paid_on="2024-02-04"))
+        self.post("invoices/void", 400, id=2)
+        restored = self.server.db_path.with_name("credit-copy.sqlite3")
+        with closing(sqlite3.connect(self.server.db_path)) as source, closing(sqlite3.connect(restored)) as db:
+            source.backup(db)
+        self.server.db_path = restored
+        openbooks.initialize(restored)
+        self.assertEqual(self.books("2024-01-31")["entries"], journal)
+        self.assertEqual(self.books("2024-01-31")["aging"], prior["aging"])
+        self.assertEqual(self.balances(), {1: 0, 2: 1500, 3: 2000})
+        self.assertFalse(any(r["cents"] < 0 for r in self.books()["aging"]))
+        february = self.get("books?start=2024-02-01&end=2024-02-28")
+        self.assertEqual(february["financials"]["income"], 0)
+        self.assertEqual({r["account"]: r["cents"] for r in february["entries"]},
+                         {"Interest": -2500, "Unapplied cash payment income": 2500})
+        matched, = self.get("bank")["lines"]
+        self.assertEqual((matched["payment_id"], matched["invoice_numbers"], matched["credit_remaining"]), (1, "1, 2", 0))
+        self.post("invoices/remove-payment", 400, id=1)
+        self.post("invoices/unapply-credit", id=1)
+        self.assertEqual(self.balances()[2], 4000)
+        self.assertEqual(self.get("invoices")["credits"][0]["remaining"], 2500)
+        self.assertEqual(self.get("bank")["lines"][0]["deposit_id"], matched["deposit_id"])
+        self.post("invoices/apply-credit", **credit)
+        self.post("invoices/unapply-credit", 400, id=1)
+        self.post("bank/undo", deposit_id=matched["deposit_id"])
+        self.post("invoices/remove-payment", 400, id=1)
+        self.post("invoices/unapply-credit", id=2)
+        self.post("invoices/remove-payment", id=1)
+        self.assertEqual(self.get("invoices")["credits"], [])
+        self.assertEqual(self.books()["financials"]["income"], 0)
+        self.assertEqual(self.balances(), {1: 6000, 2: 4000, 3: 2000})
+
+    def test_customer_credit_validates_amount_party_dates_and_stale_balances(self):
+        for account, amount in [("Checking", "25"), ("Services", "0"), ("Services", "25.01")]:
+            self.post("invoices/pay", 400, paid_on="2024-01-29", amount="85", allocations=[self.first],
+                      credit=dict(account=account, amount=amount))
+        credit = self.advance()
+        for change in [dict(expected_credit=True), dict(expected_credit=1), dict(expected_balance=3999),
+                       dict(amount="25.01"), dict(amount="0"), dict(applied_on="2024-01-28"),
+                       dict(applied_on="2024-02-30"), dict(payment_id=2),
+                       dict(invoice_id=3, amount="20", expected_balance=2000)]:
+            self.post("invoices/apply-credit", 400, **dict(credit, **change))
+        self.post("invoices/apply-credit", **dict(credit, amount="10"))
+        self.assertEqual(self.get("invoices")["credits"][0]["remaining"], 1500)
+        self.post("invoices/apply-credit", 400, **dict(credit, amount="10"))
+        self.post("invoices/apply-credit", **dict(credit, amount="15", applied_on="2024-03-01",
+                                                  expected_balance=3000, expected_credit=1500))
+        self.assertEqual([r["cents"] for r in self.books()["aging"] if r["cents"] < 0], [-1500])
+        self.assertEqual(self.balances()[2], 1500)
+        self.post("invoices/pay", invoice_id=2, amount="15", expected_balance=1500, paid_on="2024-03-02")
+        self.assertEqual(self.books("2024-03-31")["financials"]["income"], 10000)
+
+    def test_apply_only_after_issue_and_skip_reclassification_for_same_account(self):
+        credit = self.advance(credit=dict(amount="25", account="Services"))
+        self.post("invoices/time", worked_on="2024-02-01", description="Follow-up", customer="Studio",
+                  minutes=60, rate="20")
+        self.post("invoices/issue", issued_on="2024-02-03", customer="Studio", entries=[4], expected_cents=2000)
+        credit.update(invoice_id=4, amount="20", expected_balance=2000)
+        self.post("invoices/apply-credit", 400, **dict(credit, applied_on="2024-02-02"))
+        self.post("invoices/apply-credit", 400, **dict(credit, amount="20.01"))
+        before = self.books()["entries"]
+        self.post("invoices/apply-credit", **credit)
+        self.post("invoices/void", 400, id=4)
+        self.assertEqual(self.get("invoices")["received"], 8500)
+        self.assertEqual(self.get("invoices")["credits"][0]["remaining"], 500)
+        self.assertEqual(self.books()["entries"], before)
+        self.assertEqual(self.balances()[4], 0)
+        self.post("invoices/unapply-credit", id=1)
+        self.assertEqual(self.balances()[4], 2000)
+        self.assertEqual(self.get("invoices")["received"], 8500)
+        self.assertEqual(len(self.get("activity?entity=credit_applications&action=delete")["events"]), 1)
+
     def test_single_deposit_multiple_invoices_and_income_accounts(self):
         self.post("invoices/pay", **self.body)
         self.assertEqual(self.balances(), {1: 0, 2: 1500, 3: 2000})
@@ -77,6 +173,18 @@ class AllocationTests(LocalServer):
         self.post("invoices/pay", invoice_id=2, amount="1", expected_balance=4000, paid_on="2024-01-29")
         self.post("invoices/pay", 400, **self.body)
         self.assertEqual(self.balances(), {1: 6000, 2: 3900, 3: 2000})
+
+    def test_credit_account_upgrade_has_one_system_entry_and_preserves_the_actor(self):
+        with closing(sqlite3.connect(self.server.db_path)) as db, db:
+            db.execute("DELETE FROM chart WHERE code='Unapplied cash payment income'")
+            start = db.execute("SELECT count(*) FROM activity").fetchone()[0]
+        for _ in range(2):
+            openbooks.initialize(self.server.db_path)
+            with closing(sqlite3.connect(self.server.db_path)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM activity").fetchone()[0], start + 1)
+                self.assertEqual(db.execute("SELECT actor,entity,action FROM activity ORDER BY id DESC LIMIT 1").fetchone(),
+                                 ("OpenBooks upgrade", "chart", "insert"))
+                self.assertEqual(db.execute("SELECT actor FROM activity_context").fetchone(), ("Manual",))
 
     def test_legacy_payment_upgrade_and_repeat_start_preserve_journal(self):
         self.post("invoices/pay", paid_on="2024-01-31", **self.first)

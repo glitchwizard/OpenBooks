@@ -14,6 +14,7 @@ TYPES = ("bank", "card", "income", "expense", "asset", "liability", "equity")
 SYSTEM = {
     **dict.fromkeys(ACCOUNTS, "bank"), **dict.fromkeys(CATEGORIES, "expense"),
     "Interest": "income", "Services": "income", "Owner equity": "equity",
+    "Unapplied cash payment income": "income",
     "Retained earnings": "equity", "Unassigned funding": "asset",
     "Undeposited payments": "asset", "Transfers in transit": "asset",
 }

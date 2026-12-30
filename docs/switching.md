@@ -83,6 +83,16 @@ date,amount,reference,applied_on
 
 Aging shows a $25 credit on January 31. On February 3 it shows the $90 invoice and a separate $25 credit. On February 7 the invoice has $65 due. The opening already includes cash received. Only record new collections after the close. Keep advances with unknown application dates or no invoice at the close separate for review.
 
+### Keep credit for a later invoice
+
+Try this separate example in a practice file with no opening balance. Fir Studio pays $85 on January 29 for a $60 invoice.
+
+1. In **Invoices**, open the invoice and select **Record payment**. Enter $85 and January 29. Check **Keep remainder as customer credit**, apply $60 and confirm the income account for the $25 remainder. Match the full $85 deposit once in **Bank review**.
+2. Issue a $40 invoice to Fir Studio on February 3. Under **Available customer credit**, choose **Apply credit**. Select the new invoice, enter $25 and use February 3 if that is the verified application date.
+3. Check **Books → Aging**. January 31 still shows $25 in credit. February 3 shows $15 due. Applying credit moves the $25 to the invoice income account if it differs. Payments received stays at $85.
+
+To correct the application, open the second invoice and choose **Undo credit**. This returns $25 to available credit and leaves the deposit matched. To remove the entire payment, first undo all its credit applications and unlink its deposit.
+
 ## Review three files
 
 In **Bank review → Import CSV**, import each block into the named account. Keep signed amounts. Reimport the first block and check that it adds nothing.

@@ -55,6 +55,7 @@ WRITES = {
     "/rules/save": receipts.save_rule, "/rules/remove": receipts.remove_rule,
     "/invoices/time": billing.save_time, "/invoices/issue": billing.issue, "/invoices/void": billing.void,
     "/invoices/pay": billing.pay, "/invoices/remove-payment": billing.remove_payment,
+    "/invoices/apply-credit": billing.apply_credit, "/invoices/unapply-credit": billing.unapply_credit,
     "/reconcile/finish": statements.finish, "/reconcile/reopen": statements.reopen,
 }
 
@@ -101,7 +102,12 @@ def initialize(path, demo=False):
         # rebuilding their existing expenses table.
         db.execute("CREATE TABLE IF NOT EXISTS retired_expense_ids (id INTEGER PRIMARY KEY)")
         db.row_factory = sqlite3.Row
-        chart.initialize(db)
+        # On upgrades the existing activity triggers record any new built-in accounts.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='activity_context'").fetchone():
+            with activity.actor(db, "OpenBooks upgrade"):
+                chart.initialize(db)
+        else:
+            chart.initialize(db)
         bank.initialize(db)
         automation.initialize(db)
         feed.initialize(db)
