@@ -68,7 +68,7 @@
     }
   }
 
-  function editor(title, content, submitText, submit) {
+  function editor(title, content, submitText, submit, { refresh = true } = {}) {
     const error = h("p", { className: "error", role: "alert", hidden: true });
     const cancel = action(submit ? "Cancel" : "Close", () => dialog.close());
     const save = submit ? h("button", { className: "primary" }, submitText) : null;
@@ -84,7 +84,7 @@
         const [endpoint, body, message, afterSave] = await submit(fields);
         const result = await request("/api" + path + "/" + endpoint, "POST", body);
         dialog.close();
-        await load();
+        if (refresh) await load();
         if (afterSave) afterSave(result);
         notify(message);
       } catch (err) {
@@ -681,7 +681,7 @@
       const computed = before === null ? null : before + cleared * sign;
       const delta = computed === null || after === null ? null : after - computed;
       summary.replaceChildren(metric("Selected · " + selected.size, displayBalance(cleared)),
-        metric("Cleared balance", computed === null ? "—" : money(computed)),
+        metric("Selected balance", computed === null ? "—" : money(computed)),
         metric("Difference", delta === null ? "—" : money(delta)));
       summary.lastChild.classList.toggle("positive", delta === 0);
       const exceptions = data.pending.filter(r => r.posted_on <= date.value);
@@ -696,6 +696,23 @@
         : delta !== 0 ? "Select entries until the difference is zero." : "Balances agree.";
     }
 
+    function changeClearing(r, button) {
+      const status = h("select", { name: "clearing" });
+      for (const value of ["Unknown", "Uncleared", "Cleared"]) {
+        status.add(new Option(value, value, false, value === r.clearing));
+      }
+      editor("Clearing status", [
+        caption(r.memo + " · " + money(r.cents), data.labels[account] + " · " + entryDates(r)),
+        field("Status in this account", status),
+        note("Use Cleared when the bank or card issuer confirms the entry. Choose Unknown if you lack evidence. Only finishing a statement makes an entry Reconciled.")
+      ], "Save status", fields => ["mark", {
+        account, id: r.id, token: r.clearing_token, clearing: fields.clearing
+      }, "Clearing status saved", result => {
+        r.clearing = button.textContent = result.clearing;
+        r.clearing_token = result.clearing_token;
+      }], { refresh: false });
+    }
+
     function displayEntries() {
       entries.replaceChildren();
       const visible = available.filter(r => bookDate(r) <= date.value);
@@ -703,7 +720,10 @@
       for (const r of visible) {
         const check = h("input", { type: "checkbox", checked: selected.has(r.id) });
         check.onchange = () => { if (check.checked) selected.add(r.id); else selected.delete(r.id); calculate(); };
-        entries.append(h("label", { className: "item pick" }, check, caption(r.memo, entryDates(r)), price(r.cents)));
+        const button = action(r.clearing, () => changeClearing(r, button), "secondary clearing");
+        button.title = "Change clearing status for " + r.memo;
+        const pick = h("label", { className: "pick" }, check, caption(r.memo, entryDates(r)), price(r.cents));
+        entries.append(box("item register-entry", pick, button));
       }
       if (!visible.length) entries.append(empty("No reviewed entries through this date. Check Bank review for pending transactions."));
       calculate();
@@ -722,8 +742,8 @@
         Object.assign(body, { count: Number(count.value), inflow: credits.value, outflow: debits.value, start: sourceStart.value });
       }
       confirmAction("Finish statement?", account + " · " + fmt(date.value) + " · " + selected.size +
-        " cleared entries. Closing balance " + money(parseBalance(closing.value)) +
-        ". Reopen the statement before changing a cleared entry.", "Finish", "finish", body, "Statement reconciled");
+        " selected. Closing balance " + money(parseBalance(closing.value)) +
+        ". Reopen the statement before changing a reconciled entry.", "Finish", "finish", body, "Statement reconciled");
     }
 
     date.oninput = displayEntries;
@@ -737,9 +757,9 @@
     function followUp(r) {
       const { state, next, current } = r.follow_up;
       if (state === "unverified") return small("Row link unverified");
-      if (current && next?.id === current.id) return small("Cleared again · " + session(current));
-      const status = current ? "Cleared · " + session(current) : state === "pending" ? "For review" : "Outstanding";
-      return [next ? small("Next cleared · " + session(next)) : null, small("Now · " + status)];
+      if (current && next?.id === current.id) return small("Reconciled again · " + session(current));
+      const status = current ? "Reconciled · " + session(current) : state === "pending" ? "For review" : "Outstanding";
+      return [next ? small("Next reconciled · " + session(next)) : null, small("Now · " + status)];
     }
     const history = data.history.map(s => {
       const detail = h("details", {}, h("summary", {}, caption(session(s), s.entries +
@@ -747,10 +767,10 @@
         displayBalance(s.opening)), price(sign * s.closing)));
       detail.append(panelNote(s));
       for (const r of data.lines.filter(line => line.statement_id === s.id)) {
-        detail.append(row(caption(r.memo, entryLabel(r)), price(r.cents)));
+        detail.append(row(caption(r.memo, entryLabel(r)), badge(r.clearing), price(r.cents)));
       }
       if (s.id === prior.id) detail.append(box("panel", action("Reopen statement", () =>
-        confirmAction("Reopen latest statement?", "Release the cleared entries for " + account + " on " +
+        confirmAction("Reopen latest statement?", "Restore the prior clearing status of each entry for " + account + " on " +
           fmt(s.ended_on) + ". A read-only copy of the original report will remain. The bank entries remain available.",
           "Reopen", "reopen", { account, id: s.id }, "Statement reopened"))));
       return detail;
@@ -761,7 +781,9 @@
         box("panel", small("Check the original statement independently. Leave all four fields empty to mark coverage unverified.")),
         box("filters", field("Statement start", sourceStart), field("Statement row count", count),
           field(cardAccount ? "Charges ($)" : "Money out ($)", debits), field(cardAccount ? "Payments and credits ($)" : "Money in ($)", credits))),
-      card("Entries to check", entries, box("panel between", hint, submit)),
+      card("Entries to check",
+        box("panel", small("Choose a status to update clearing for this account. Check the boxes for this statement only.")),
+        entries, box("panel between", hint, submit)),
       card("Completed statements", history.length ? history : empty("No completed statements for " + account + ".")),
       data.retired.length ? card("Previously reopened", data.retired.map(s =>
         h("details", {}, h("summary", {}, caption(session(s), "Reopened " + s.reopened + " UTC · Opening " +
@@ -1081,7 +1103,7 @@
       ...inv.earlier.map(p => row(caption("Prior payment · " + fmt(p.day) +
         (p.applied_on ? " · Applied " + fmt(p.applied_on) : ""),
         p.ref ? p.ref + (p.line ? " · Deposited " + fmt(p.posted_on) +
-          (p.statement_id ? " · Cleared" : "") : " · Awaiting deposit") : "Settlement unknown"), price(-p.cents))));
+          (p.statement_id ? " · Reconciled" : "") : " · Awaiting deposit") : "Settlement unknown"), price(-p.cents))));
     if (inv.voided) {
       editor("Voided invoice " + invoiceLabel(inv), [...items, note("This invoice is void. No payment is due.")]);
       return;
@@ -1103,7 +1125,7 @@
         split ? " · " + money(p.total_cents) + " across invoices " + p.invoice_labels : "";
       const locked = p.account || p.statement_id || p.credit_remaining !== p.credit_cents;
       const bank = data.labels[p.direct_account] || p.direct_account;
-      const status = p.direct_account ? "Recorded in " + bank + (p.statement_id ? " · Cleared" : " · Uncleared") +
+      const status = p.direct_account ? "Recorded in " + bank + " · " + (p.statement_id ? "Reconciled" : p.clearing || "Uncleared") +
         (p.account ? " · Matched · " + p.memo : " · No bank match") :
         p.account ? "Matched · " + p.account + " · " + p.memo : "No deposit linked";
       items.push(row(caption("Payment #" + p.id + " · " + fmt(p.paid_on) + detail, status),

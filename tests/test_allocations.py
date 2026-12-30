@@ -157,6 +157,30 @@ class AllocationTests(LocalServer):
         self.assertEqual(self.books()["financials"]["income"], 1500)
         self.assertEqual(len(self.get("activity?entity=payment_allocations&action=delete")["events"]), 2)
 
+    def test_clearing_status_follows_a_direct_payment_independently_of_the_import(self):
+        self.post("invoices/pay", **self.body, deposit_to="Savings")
+        register = "reconcile?account=Savings"
+        manual, = self.get(register)["lines"]
+        self.assertEqual(manual["clearing"], "Uncleared")
+        self.post("bank/import", account="Savings", csv="date,description,amount,id\n2024-01-31,Deposit,85,s1")
+        self.post("bank/decide", id=1, kind="payment", target=1)
+        request = dict(account="Savings", id=manual["id"], token=manual["clearing_token"], clearing="Cleared")
+        self.post("reconcile/mark", 400, **request)
+        linked, = self.get(register)["lines"]
+        self.assertEqual(linked["clearing"], "Uncleared")
+        self.post("reconcile/mark", **dict(request, token=linked["clearing_token"]))
+        self.assertEqual(self.get("bank")["lines"][0]["clearing"], "Cleared")
+        self.post("reconcile/finish", account="Savings", entries=[], payment_ids=[1],
+                  opening="0", closing="85", ended_on="2024-01-31")
+        self.assertEqual(self.get("bank")["lines"][0]["clearing"], "Reconciled")
+        self.post("reconcile/reopen", account="Savings", id=1)
+        self.post("bank/undo", deposit_id=1)
+        self.assertEqual(self.get(register)["lines"][0]["clearing"], "Cleared")
+        self.post("invoices/remove-payment", id=1)
+        self.assertFalse(self.get(register)["lines"])
+        self.post("bank/decide", id=1, kind="income", account="Services")
+        self.assertEqual(self.get(register)["lines"][0]["clearing"], "Unknown")
+
     def test_direct_payment_keeps_one_bank_posting_through_match_restore_and_unmatch(self):
         self.post("invoices/pay", **self.body, deposit_to="Savings")
         self.assertFalse(self.get("bank")["lines"])
@@ -373,12 +397,14 @@ class AllocationTests(LocalServer):
         openbooks.initialize(restored)
         self.assertEqual(self.post("bank/import", account="Checking", csv=csv)["skipped"], 1)
         saved, = self.get("bank")["lines"]
-        self.assertEqual(saved, dict(row, locked=1))
+        self.assertEqual(row["clearing"], "Unknown")
+        self.assertEqual(saved, dict(row, locked=1, statement_id=1, clearing="Reconciled"))
         self.assertEqual(self.books()["entries"], journal)
         for payment in (1, 2):
             self.post("invoices/remove-payment", 400, id=payment)
         self.post("bank/undo", 400, deposit_id=row["deposit_id"])
         self.post("reconcile/reopen", account="Checking", id=1)
+        self.assertEqual(self.get("bank")["lines"], [row])
         self.post("bank/undo", deposit_id=row["deposit_id"])
         self.assertEqual(self.get("bank?id=1"), options)
         self.assertTrue(all(i["payments"][0]["account"] is None for i in self.get("invoices")["invoices"]))

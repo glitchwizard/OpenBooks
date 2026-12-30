@@ -13,6 +13,7 @@ import billing
 from expenses import amount_in_cents, check_reviewed_matches, record, validate_date, validated_payee, with_items
 import chart
 import opening
+import statements
 from fields import TRANSACTION_DESCRIPTION_LIMIT, identifier, selection
 
 MAX_FILE = 256 * 1024
@@ -185,6 +186,8 @@ def queue(db):
                d.category_rule_id, d.rule_account, d.rule_memo, d.rule_category,
                d.expense_id, e.category, other.account AS paired_account, other.id AS paired_id,
                other.source_key AS paired_key,
+               coalesce(c.statement_id, pc.statement_id,
+                        CASE WHEN d.matched_transfer IS NOT NULL THEN rep.statement_id END) AS statement_id,
                coalesce(c.statement_id, oc.statement_id, pc.statement_id, rep.statement_id) AS locked
         FROM bank_lines l
         LEFT JOIN deposit_summary dep ON dep.line_id = l.id
@@ -231,10 +234,19 @@ def queue(db):
     """))
     cards = set(chart.codes(db, "card"))
     accounts = [r[0] for r in db.execute("SELECT code FROM chart WHERE kind IN ('bank','card')")]
+    marks = statements.clearing_marks(db)
     for line in lines:
         line["imported_id"] = imported_id(line["source_key"])
         line["paired_imported_id"] = imported_id(line.pop("paired_key"))
         if line["kind"]:
+            # A paired transfer can be locked because its other side was
+            # reconciled. Only this account's own entry supplies its status.
+            key = line["id"]
+            if line["direct_account"]:
+                key = f"Payment #{line['payment_id']}"
+            elif line["repayment_id"] and line["matched_transfer"]:
+                key = f"Repayment #{line['repayment_id']}"
+            line["clearing"] = statements.clearing_status(marks, key, line["statement_id"])
             continue
         account, day, cents = line["account"], line["posted_on"], line["cents"]
         line["similar"] = all_rows[account, day, cents] > 1

@@ -65,7 +65,7 @@ function render() {
     return (!$("#bank-account").value || r.account === $("#bank-account").value)
       && (!$("#bank-start").value || r.posted_on >= $("#bank-start").value)
       && (!$("#bank-end").value || r.posted_on <= $("#bank-end").value)
-      && (!state || { match, post: r.kind && !match, auto: r.automatic, lock: r.locked }[state]);
+      && (!state || r.clearing === state || { match, post: r.kind && !match, auto: r.automatic, lock: r.locked }[state]);
   });
   const pending = filtered.filter(line => !line.kind).length;
   $("#pending span").textContent = pending;
@@ -89,6 +89,7 @@ function render() {
     if (row.payee && (row.kind === "income" || row.kind === "transfer")) {
       title.append(element("small", "Recorded name · " + row.payee));
     }
+    if (row.clearing) title.append(element("small", "Register · " + row.clearing));
     if (row.income_description) title.append(element("small", "Income line · " + row.income_description));
     if (row.automatic) title.append(element("small", "Automatic · " + row.automatic));
     else if (row.kind) title.append(element("small", row.confirmed_rule ? "Manual · " + row.confirmed_rule : "Manual"));
@@ -118,8 +119,8 @@ function render() {
       button.disabled = true;
     }
     if (row.locked) {
-      button.textContent = "Cleared";
-      button.setAttribute("aria-label", "Cleared · reopen the statement to edit");
+      button.textContent = "Locked";
+      button.setAttribute("aria-label", "Locked · reopen the relevant statement to edit");
       button.disabled = true;
     }
     item.append(label, element("span", accounts.labels[row.account], "account"), detail, amount, button);
@@ -321,8 +322,8 @@ async function showReview(row, near = false) {
       : near ? "No nearby match found. Check your records before creating an expense." : "No exact match found. Check for a different payment date before creating an expense.";
     if (data.cleared_payments) {
       const ids = data.cleared_payments.map(p => "#" + p.id).join(", ");
-      $("#reason").textContent = "Already cleared in this account · Payment " + ids +
-        ". Check for duplicate income. Reopen the relevant statement before matching a cleared payment.";
+      $("#reason").textContent = "Already reconciled in this account · Payment " + ids +
+        ". Check for duplicate income. Reopen the relevant statement before matching a reconciled payment.";
     }
     for (const item of data.carry || []) {
       choice("carry", item.ref, "Clear opening item · " + item.ref, item.invoice_ref ? "Invoice " + item.invoice_ref + " · Paid " + item.paid_on + " · No new income" : "Already included in the opening balance");
@@ -335,7 +336,7 @@ async function showReview(row, near = false) {
     for (const other of recorded) {
       if (other.statement_id) {
         $("#choices").append(element("p", "Repayment #" + other.repayment_id + " with " + accounts.labels[other.account] +
-          " has cleared in this account. Reopen its statement before matching."));
+          " is reconciled in this account. Reopen its statement before matching."));
         continue;
       }
       const hint = [dateLabel(other.posted_on), bankReference(other.id, other.imported_id), other.recorded_name,

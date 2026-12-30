@@ -58,6 +58,7 @@ WRITES = {
     "/invoices/pay": billing.pay, "/invoices/remove-payment": billing.remove_payment,
     "/invoices/apply-credit": billing.apply_credit, "/invoices/unapply-credit": billing.unapply_credit,
     "/invoices/remove-credit": billing.remove_credit,
+    "/reconcile/mark": statements.mark,
     "/reconcile/finish": statements.finish, "/reconcile/reopen": statements.reopen,
 }
 
@@ -230,6 +231,8 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/books/reclassify":
                     reason = f"Correct expense category · Statement #{fields['statement_id']}"
                 ledger.sync(db, reason)
+            if path == "/reconcile/mark":
+                return self.send_data(200, result)
             if path == "/receipts/add":
                 return self.send_data(200, {"saved": True, "id": result})
             return self.send_data(200, {"saved": True})
