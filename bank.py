@@ -88,6 +88,8 @@ def initialize(db):
         clearing TEXT NOT NULL DEFAULT 'Uncleared' CHECK(clearing IN ('Unknown','Uncleared','Cleared')),
         revision INTEGER NOT NULL DEFAULT 0
     )""")
+    if "equity_description" not in {r[1] for r in db.execute("PRAGMA table_info(card_credits)")}:
+        db.execute("ALTER TABLE card_credits ADD COLUMN equity_description TEXT NOT NULL DEFAULT ''")
     # Keep the suggestion as confirmed, even after the rule is replaced or deleted.
     for name, kind in (("category_rule_id", "INTEGER"), ("rule_account", "TEXT"),
                        ("rule_memo", "TEXT"), ("rule_category", "TEXT")):
@@ -181,7 +183,7 @@ def queue(db):
                CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
                d.target, d.matched_transfer, d.income_description, dep.id AS deposit_id, dep.payment_id,
                dep.later_payment_on, dep.direct_account, rep.decision_id AS repayment_id,
-               cc.decision_id AS card_credit_id,
+               cc.decision_id AS card_credit_id, cc.equity_description,
                (cc.decision_id IS NOT NULL AND coalesce(destination.kind='equity',0)) AS equity_credit,
                p.invoice_id, p.invoice_numbers,
                p.invoice_labels, p.credit_remaining,
@@ -426,6 +428,12 @@ def decide(db, fields):
             allowed = options.get("card_credit_accounts", []) + options.get("card_credit_equity", [])
             if "target" in fields or target_code not in allowed:
                 raise ValueError("Choose active owner equity or a bank without an existing match within seven days.")
+        equity_description = fields.get("description", "")
+        if (not isinstance(equity_description, str) or "\x00" in equity_description
+                or len(equity_description) > TRANSACTION_DESCRIPTION_LIMIT):
+            raise ValueError(f"Use up to {TRANSACTION_DESCRIPTION_LIMIT} characters for the equity line.")
+        if equity_description and target_code not in chart.codes(db, "equity"):
+            raise ValueError("Only a card credit against equity can have an equity line description.")
         chart.check(db, line["account"], "card")
         kind = "transfer"
     elif repayment:
@@ -524,7 +532,8 @@ def decide(db, fields):
     if repayment:
         db.execute("INSERT INTO card_repayments(decision_id) VALUES (?)", (decision.lastrowid,))
     if credit:
-        db.execute("INSERT INTO card_credits(decision_id) VALUES (?)", (decision.lastrowid,))
+        db.execute("INSERT INTO card_credits(decision_id,equity_description) VALUES (?,?)",
+                   (decision.lastrowid, equity_description))
         if offset is not None:
             # Keep a separate undo for the bank evidence, just like a later match.
             decide(db, dict(id=offset, kind="match_transfer", target=decision.lastrowid, near=near))

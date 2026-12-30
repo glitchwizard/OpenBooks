@@ -96,6 +96,7 @@ function render() {
     }
     if (row.clearing) title.append(element("small", "Register · " + row.clearing));
     if (row.income_description) title.append(element("small", "Income line · " + row.income_description));
+    if (row.equity_description) title.append(element("small", "Equity line · " + row.equity_description));
     if (row.automatic) title.append(element("small", "Automatic · " + row.automatic));
     else if (row.kind) title.append(element("small", row.confirmed_rule ? "Manual · " + row.confirmed_rule : "Manual"));
     else if (row.proposal) title.append(element("small", "Suggested · " + row.proposal + (row.hold ? " · " + row.hold : "")));
@@ -183,17 +184,20 @@ function errorText(form, text) {
   error.textContent = text;
 }
 
-function updateRuleConfirmation() {
+function updatePostingFields() {
   const rule = active.proposal_rule;
   const option = $("#choices input[name=action]:checked");
   const destination = option?.value === "transfer" ? option.dataset.account : $("#posting").value;
   const kind = option?.value === "record_transfer" ? "transfer" : option?.value;
+  const equity = kind === "record_card_credit" && active.creditEquity.includes(destination);
+  $("#equity-fields").hidden = $("#equity-description").disabled = !equity;
+  if (!equity) $("#equity-description").value = "";
   const matches = rule && kind === rule.kind && destination === rule.destination;
   $("#confirm-rule").checked = false;
   $("#rule-confirmation").hidden = $("#confirm-rule").disabled = !matches;
   $("#rule-description").textContent = matches ? active.proposal : "";
 }
-$("#posting").onchange = updateRuleConfirmation;
+$("#posting").onchange = updatePostingFields;
 
 function choice(kind, id, title, hint, repayment = false, account = "") {
   const label = element("label", undefined, "choice");
@@ -228,7 +232,7 @@ function choice(kind, id, title, hint, repayment = false, account = "") {
       }
       if (["record_transfer", "record_repayment"].includes(kind) && destinations.length === 1) select.value = destinations[0];
     }
-    updateRuleConfirmation();
+    updatePostingFields();
     $("#create-fields").hidden = $("#payee").disabled = kind !== "create" && kind !== "refund";
     $("#category-field").hidden = $("#category").disabled = kind !== "create";
     $("#expense-fields").hidden = $("#expense-description").disabled = kind !== "create";
@@ -310,7 +314,7 @@ async function showReview(row, near = false) {
   if (row.proposal) summary.append(element("small", "Suggested · " + row.proposal));
   $("#summary").replaceChildren(summary, element("strong", amountLabel(row.cents)));
   $("#choices").replaceChildren();
-  updateRuleConfirmation();
+  updatePostingFields();
   $("#warning").hidden = $("#create-fields").hidden = $("#apply").disabled = true;
   $("#payee").disabled = $("#category").disabled = true;
   $("#expense-fields").hidden = $("#expense-description").disabled = true;
@@ -519,6 +523,7 @@ $("#review-form").onsubmit = event => {
   }
   if (!$("#recorded-name").disabled) body.payee = $("#recorded-name").value;
   if (body.kind === "income") body.description = $("#income-description").value;
+  if (!$("#equity-description").disabled) body.description = $("#equity-description").value;
   if (body.kind === "create" || body.kind === "refund") body.payee = $("#payee").value;
   if (body.kind === "create") {
     body.category = $("#category").value;
