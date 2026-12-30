@@ -66,9 +66,28 @@ def initialize(db):
             PRIMARY KEY(payment_id,invoice_id))""")
         db.execute("INSERT INTO payment_allocations SELECT id,invoice_id,cents FROM payments")
     db.execute("CREATE INDEX IF NOT EXISTS allocations_by_invoice ON payment_allocations(invoice_id)")
-    db.execute("""CREATE VIEW IF NOT EXISTS payment_summary AS
-        SELECT p.*, (SELECT group_concat(invoice_id, ', ') FROM payment_allocations
-                     WHERE payment_id=p.id) AS invoice_numbers FROM payments p""")
+    # Keep the original allocation and its cash posting immutable when credit is used later.
+    db.execute("""CREATE TABLE IF NOT EXISTS payment_credits (
+        payment_id INTEGER PRIMARY KEY REFERENCES payments(id) ON DELETE CASCADE,
+        cents INTEGER NOT NULL CHECK(cents > 0), account TEXT NOT NULL REFERENCES chart(code))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS credit_applications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, payment_id INTEGER NOT NULL REFERENCES payment_credits(payment_id),
+        invoice_id INTEGER NOT NULL REFERENCES invoices(id), applied_on TEXT NOT NULL,
+        cents INTEGER NOT NULL CHECK(cents > 0))""")
+    db.execute("CREATE INDEX IF NOT EXISTS credit_by_payment ON credit_applications(payment_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS credit_by_invoice ON credit_applications(invoice_id)")
+    db.execute("""CREATE VIEW IF NOT EXISTS invoice_applications AS
+        SELECT a.payment_id, a.invoice_id, a.cents, p.paid_on AS applied_on, NULL AS application_id
+        FROM payment_allocations a JOIN payments p ON p.id=a.payment_id
+        UNION ALL
+        SELECT payment_id, invoice_id, cents, applied_on, id FROM credit_applications""")
+    db.execute("DROP VIEW IF EXISTS payment_summary")
+    db.execute("""CREATE VIEW payment_summary AS
+        SELECT p.*, (SELECT group_concat(invoice_id, ', ') FROM (
+            SELECT DISTINCT invoice_id FROM invoice_applications WHERE payment_id=p.id ORDER BY invoice_id
+        )) AS invoice_numbers, c.cents AS credit_cents,
+        c.cents - coalesce((SELECT sum(cents) FROM credit_applications WHERE payment_id=p.id),0) AS credit_remaining
+        FROM payments p LEFT JOIN payment_credits c ON c.payment_id=p.id""")
     db.execute("CREATE INDEX IF NOT EXISTS payment_invoice ON payments(invoice_id)")
     db.execute("CREATE INDEX IF NOT EXISTS work_invoice ON time_entries(invoice_id)")
 
@@ -147,7 +166,7 @@ def void(db, fields):
     key = identifier(fields.get("id"))
     if db.execute("SELECT 1 FROM terms WHERE invoice=? AND brought IS NOT NULL", (key,)).fetchone():
         raise ValueError("An imported opening item cannot release time entries.")
-    if db.execute("SELECT 1 FROM payment_allocations WHERE invoice_id = ?", (key,)).fetchone():
+    if db.execute("SELECT 1 FROM invoice_applications WHERE invoice_id = ?", (key,)).fetchone():
         raise ValueError("Remove applied payments before voiding this invoice.")
     if not db.execute("UPDATE invoices SET voided = 1 WHERE id = ? AND voided = 0", (key,)).rowcount:
         raise ValueError("This invoice is unavailable.")
@@ -158,6 +177,22 @@ def void(db, fields):
         FROM time_entries WHERE invoice_id = ?
     """, (key,))
     db.execute("UPDATE time_entries SET invoice_id = NULL WHERE invoice_id = ?", (key,))
+
+
+def check_application(db, key, day, amount, expected, customer):
+    invoice = db.execute("SELECT issued_on,customer FROM invoices WHERE id=? AND voided=0", (key,)).fetchone()
+    if not invoice or day < invoice[0]:
+        raise ValueError("Choose an open invoice and a date on or after it was issued.")
+    if customer is not None and customer != invoice[1]:
+        raise ValueError("Apply a payment only to invoices for the same customer.")
+    paid = db.execute("SELECT coalesce(sum(cents),0) FROM invoice_applications WHERE invoice_id=?",
+                      (key,)).fetchone()[0]
+    balance = invoice_total(db, key) - paid
+    if type(expected) is not int or expected != balance:
+        raise ValueError("Refresh and check the current invoice balance before recording a payment.")
+    if amount > balance:
+        raise ValueError("The payment exceeds the remaining balance.")
+    return invoice[1]
 
 
 def pay(db, fields):
@@ -171,42 +206,64 @@ def pay(db, fields):
         raise ValueError("Allocate the payment to at least one open invoice.")
     keys = selection([p.get("invoice_id") for p in parts])
     amounts = [amount_in_cents(p.get("amount")) for p in parts]
-    if sum(amounts) != total:
-        raise ValueError("The amounts applied must add up to the payment received.")
+    credit = 0
+    if "credit" in fields:
+        details = fields["credit"]
+        if not isinstance(details, dict) or "allocations" not in fields:
+            raise ValueError("Specify the applied amounts and the remaining customer credit.")
+        credit = amount_in_cents(details.get("amount"))
+        account = chart.check(db, details.get("account"), "income")
+    if sum(amounts) + credit != total:
+        raise ValueError("The amounts applied and any credit must add up to the payment received.")
 
     customer = None
     for key, amount, part in zip(keys, amounts, parts):
-        invoice = db.execute("SELECT issued_on,customer FROM invoices WHERE id=? AND voided=0", (key,)).fetchone()
-        if not invoice or paid_on < invoice[0]:
-            raise ValueError("Choose an open invoice and a date on or after it was issued.")
-        if customer is not None and customer != invoice[1]:
-            raise ValueError("Apply a payment only to invoices for the same customer.")
-        customer = invoice[1]
-        paid = db.execute("SELECT coalesce(sum(cents),0) FROM payment_allocations WHERE invoice_id=?",
-                          (key,)).fetchone()[0]
-        balance = invoice_total(db, key) - paid
-        expected = part.get("expected_balance")
-        if type(expected) is not int or expected != balance:
-            raise ValueError("Refresh and check the current invoice balance before recording a payment.")
-        if amount > balance:
-            raise ValueError("The payment exceeds the remaining balance.")
+        customer = check_application(db, key, paid_on, amount, part.get("expected_balance"), customer)
     payment = db.execute("INSERT INTO payments(invoice_id, paid_on, cents) VALUES (?, ?, ?)",
                          (keys[0], paid_on, total)).lastrowid
     db.executemany("INSERT INTO payment_allocations VALUES (?,?,?)",
                    [(payment, key, amount) for key, amount in zip(keys, amounts)])
+    if credit:
+        db.execute("INSERT INTO payment_credits VALUES (?,?,?)", (payment, credit, account))
+
+
+def apply_credit(db, fields):
+    payment = identifier(fields.get("payment_id"))
+    invoice = identifier(fields.get("invoice_id"))
+    day = fields.get("applied_on")
+    validate_date(day)
+    amount = amount_in_cents(fields.get("amount"))
+    row = db.execute("""SELECT i.customer,p.paid_on,p.credit_remaining FROM payment_summary p
+        JOIN invoices i ON i.id=p.invoice_id WHERE p.id=? AND p.credit_remaining>0""", (payment,)).fetchone()
+    expected = fields.get("expected_credit")
+    if not row or type(expected) is not int or expected != row[2] or amount > row[2]:
+        raise ValueError("Refresh and check the available customer credit.")
+    if day < row[1]:
+        raise ValueError("Apply credit on or after the payment date.")
+    check_application(db, invoice, day, amount, fields.get("expected_balance"), row[0])
+    db.execute("INSERT INTO credit_applications(payment_id,invoice_id,applied_on,cents) VALUES (?,?,?,?)",
+               (payment, invoice, day, amount))
+
+
+def unapply_credit(db, fields):
+    if not db.execute("DELETE FROM credit_applications WHERE id=?", (identifier(fields.get("id")),)).rowcount:
+        raise ValueError("Refresh and check the applied credit.")
 
 
 def remove_payment(db, fields):
+    key = identifier(fields.get("id"))
+    if db.execute("SELECT 1 FROM credit_applications WHERE payment_id=?", (key,)).fetchone():
+        raise ValueError("Undo the credit applications before removing the original payment.")
     if not db.execute("""
         DELETE FROM payments WHERE id = ?
           AND NOT EXISTS (SELECT 1 FROM deposit_links WHERE payment_id = payments.id)
-    """, (identifier(fields.get("id")),)).rowcount:
+    """, (key,)).rowcount:
         raise ValueError("Check the payment and unlink any matched deposit in Bank review first.")
 
 
 def payments_available(db):
     return db.execute("""
-        SELECT p.id, p.invoice_id, p.invoice_numbers, i.customer, p.paid_on, p.cents
+        SELECT p.id, p.invoice_id, p.invoice_numbers, i.customer, p.paid_on, p.cents, p.credit_remaining
         FROM payment_summary p JOIN invoices i ON i.id = p.invoice_id
         WHERE NOT EXISTS (SELECT 1 FROM deposit_links d WHERE d.payment_id = p.id)
         ORDER BY p.id
@@ -247,14 +304,21 @@ def listing(db):
             invoice["balance"] += row["cents"]
     for row in db.execute("""
         SELECT p.id, a.invoice_id, a.cents, p.paid_on, p.cents AS total_cents, p.invoice_numbers,
-               l.account, l.memo FROM payment_summary p JOIN payment_allocations a ON a.payment_id=p.id
+               p.credit_cents, p.credit_remaining, a.applied_on, a.application_id,
+               l.account, l.memo FROM payment_summary p JOIN invoice_applications a ON a.payment_id=p.id
         LEFT JOIN deposit_links d ON d.payment_id = p.id LEFT JOIN bank_lines l ON l.id = d.line_id
-        ORDER BY p.paid_on DESC, p.id DESC
+        ORDER BY a.applied_on DESC, p.id DESC, a.application_id DESC
     """):
         invoice = invoices[row["invoice_id"]]
         invoice["payments"].append(dict(row))
         invoice["balance"] -= row["cents"]
-    return {"invoices": list(invoices.values()), "unbilled": unbilled}
+    credits = [dict(row) for row in db.execute("""
+        SELECT p.id AS payment_id, p.paid_on, p.credit_remaining AS remaining,
+               c.cents, c.account, i.customer FROM payment_summary p
+        JOIN payment_credits c ON c.payment_id=p.id JOIN invoices i ON i.id=p.invoice_id
+        ORDER BY p.paid_on,p.id""")]
+    received = db.execute("SELECT coalesce(sum(cents),0) FROM payments").fetchone()[0]
+    return {"invoices": list(invoices.values()), "unbilled": unbilled, "credits": credits, "received": received}
 
 
 def bring_forward(db, fields):
@@ -318,7 +382,9 @@ def aging_group(end, day):
 def aging(db, end):
     validate_date(end)
     rows = []
-    for inv in listing(db)["invoices"]:
+    data = listing(db)
+    unused = {c["payment_id"]: c["cents"] for c in data["credits"]}
+    for inv in data["invoices"]:
         if inv["voided"]:
             continue
         # A received advance is a customer credit even before its invoice exists.
@@ -332,11 +398,21 @@ def aging(db, end):
                                  group=aging_group(end, payment["day"]), cents=-payment["cents"]))
         if inv["issued_on"] > end:
             continue
-        owed = inv["total"] - sum(p["cents"] for p in inv["payments"] if p["paid_on"] <= end)
-        owed -= earlier
+        owed = inv["total"] - earlier
+        for payment in inv["payments"]:
+            if payment["applied_on"] <= end:
+                owed -= payment["cents"]
+                if payment["application_id"]:
+                    unused[payment["id"]] -= payment["cents"]
         if not owed:
             continue
         due = inv.get("due")
         rows.append(dict(customer=inv["customer"], reference=inv.get("reference") or f'#{inv["id"]}',
                          due=due, disputed=bool(inv.get("disputed")), group=aging_group(end, due), cents=owed))
+    for credit in data["credits"]:
+        key = credit["payment_id"]
+        if credit["paid_on"] <= end and unused[key]:
+            rows.append(dict(customer=credit["customer"], reference=f"Payment #{key}", due=None, disputed=False,
+                             received_on=credit["paid_on"], group=aging_group(end, credit["paid_on"]),
+                             cents=-unused[key]))
     return rows

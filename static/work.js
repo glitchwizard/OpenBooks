@@ -868,45 +868,82 @@
       return { invoice: i, control };
     });
     const split = input("split", "yes", { type: "checkbox", required: false });
+    const hold = input("hold", "yes", { type: "checkbox", required: false });
+    const defaultAccount = "Unapplied cash payment income";
+    const account = choices("credit_account", data.income, data.income.includes(defaultAccount) ? defaultAccount : "");
+    const creditAccount = field("Income account until applied", account);
     const status = h("strong", { role: "status" });
     const amounts = box("choices", small("Enter the portion for each invoice. Leave unused invoices blank."),
       ...parts.map(({ invoice, control }) => field((invoice.reference || "Invoice #" + invoice.id) +
         " · " + fmt(invoice.issued_on) + " · " + money(invoice.balance) + " due", control)), status);
-    const selected = () => parts.filter(p => p.control.value.trim());
+    const selected = () => parts.filter(p => !p.control.disabled && p.control.value.trim());
+    const allocated = () => selected().reduce((sum, p) => sum + (parseBalance(p.control.value) || 0), 0);
     function update() {
-      amounts.hidden = !split.checked;
-      for (const part of parts) part.control.disabled = !split.checked;
-      const active = split.checked ? selected() : [];
+      amounts.hidden = !split.checked && !hold.checked;
+      creditAccount.hidden = account.disabled = !hold.checked;
+      for (const { invoice, control } of parts) {
+        control.parentNode.hidden = control.disabled = amounts.hidden || (invoice !== inv && !split.checked);
+      }
+      const active = selected();
       date.lastChild.min = [inv.issued_on, ...active.map(p => p.invoice.issued_on)].sort().at(-1);
       const received = parseBalance(total.value);
-      const applied = active.reduce((sum, p) => sum + (parseBalance(p.control.value) || 0), 0);
+      const applied = allocated();
       const invalid = active.find(p => !(parseBalance(p.control.value) > 0) ||
         parseBalance(p.control.value) > p.invoice.balance);
       status.textContent = invalid ? "Check the amount for invoice #" + invalid.invoice.id :
         !(received > 0) ? "Enter the amount received." : money(applied) + " applied · " +
         (applied === received ? "Fully allocated" : money(Math.abs(received - applied)) +
-          (received > applied ? " left to apply" : " over the payment total"));
+          (received < applied ? " over the payment total" : hold.checked ? " customer credit" : " left to apply"));
     }
-    split.onchange = total.oninput = amounts.oninput = update;
+    hold.onchange = split.onchange = total.oninput = amounts.oninput = update;
     update();
     editor("Record payment", [
       caption(inv.customer + " · Invoice #" + inv.id, "Remaining balance " + money(inv.balance)),
       box("pair", field("Amount received ($)", total), date),
       others.length ? h("label", { className: "option" }, split, "Apply to multiple invoices") : null,
-      others.length ? amounts : null,
+      h("label", { className: "option" }, hold, "Keep remainder as customer credit"),
+      amounts, creditAccount,
       note("Record money already received. Match the full deposit once in Bank review.")
     ], "Record payment", () => {
       const body = { amount: total.value.trim(), paid_on: date.lastChild.value };
-      if (split.checked) {
-        if (selected().length < 2) throw new Error("Enter another allocation or uncheck Apply to multiple invoices.");
+      if (split.checked || hold.checked) {
+        if (split.checked && selected().length < 2) throw new Error("Enter another allocation or uncheck Apply to multiple invoices.");
         body.allocations = selected().map(({ invoice, control }) => ({
           invoice_id: invoice.id, expected_balance: invoice.balance, amount: control.value.trim()
         }));
+        if (hold.checked) {
+          const remaining = parseBalance(body.amount) - allocated();
+          if (!(remaining > 0)) throw new Error("Leave a positive remainder or uncheck Keep remainder as customer credit.");
+          body.credit = { account: account.value, amount: decimal(remaining) };
+        }
       } else {
         Object.assign(body, { invoice_id: inv.id, expected_balance: inv.balance });
       }
       return ["pay", body, "Payment recorded"];
     });
+  }
+
+  function applyCredit(credit, invoices) {
+    const target = h("select", { name: "invoice_id", required: true },
+      invoices.map(i => new Option((i.reference || "Invoice #" + i.id) + " · " + fmt(i.issued_on) +
+        " · " + money(i.balance) + " due", i.id)));
+    const applied = amount("amount");
+    const date = dateField("Application date", "applied_on", "");
+    const invoice = () => invoices[target.selectedIndex];
+    function update() {
+      applied.value = decimal(Math.min(credit.remaining, invoice().balance));
+      date.lastChild.min = [credit.paid_on, invoice().issued_on].sort().at(-1);
+    }
+    target.onchange = update;
+    update();
+    editor("Apply credit", [
+      caption(credit.customer + " · Payment #" + credit.payment_id, money(credit.remaining) + " available"),
+      field("Invoice", target), box("pair", field("Amount to apply ($)", applied), date),
+      note("Use the date this credit was applied. The original payment and any deposit match stay in place.")
+    ], "Apply credit", fields => ["apply-credit", {
+      payment_id: credit.payment_id, invoice_id: invoice().id, expected_credit: credit.remaining,
+      expected_balance: invoice().balance, amount: fields.amount.trim(), applied_on: fields.applied_on
+    }, "Credit applied"]);
   }
 
   function invoiceDetail(inv) {
@@ -927,12 +964,23 @@
       return;
     }
     for (const p of inv.payments) {
+      if (p.application_id) {
+        items.push(row(caption("Credit applied " + fmt(p.applied_on),
+          "Payment #" + p.id + " · Received " + fmt(p.paid_on)), price(-p.cents),
+          action("Undo credit", () => confirmAction("Undo credit application?",
+            "Return " + money(p.cents) + " to available credit and reopen that amount on this invoice. The payment and deposit are unchanged.",
+            "Undo credit", "unapply-credit", { id: p.application_id }, "Credit returned"), "plain")));
+        continue;
+      }
       const split = p.total_cents !== p.cents;
-      const detail = split ? " · " + money(p.total_cents) + " across invoices " + p.invoice_numbers : "";
+      const detail = p.credit_cents ? " · " + money(p.total_cents) + " received · " + money(p.credit_remaining) +
+        " credit left" : split ? " · " + money(p.total_cents) + " across invoices " + p.invoice_numbers : "";
+      const locked = p.account || p.credit_remaining !== p.credit_cents;
       items.push(row(caption("Payment #" + p.id + " · " + fmt(p.paid_on) + detail,
         p.account ? "Matched · " + p.account + " · " + p.memo : "No deposit linked"),
-        price(-p.cents), p.account ? null : action("Undo", () => confirmAction("Undo payment?",
+        price(-p.cents), locked ? null : action("Undo", () => confirmAction("Undo payment?",
           split ? "Remove the entire " + money(p.total_cents) + " payment from invoices " + p.invoice_numbers +
+            (p.credit_cents ? " and remove the " + money(p.credit_cents) + " credit" : "") +
             "? This restores each balance and moves no funds." :
             "The amount due will increase by " + money(p.cents) + ". This does not move funds.",
           "Undo payment", "remove-payment", { id: p.id }, "Payment removed"), "plain")));
@@ -959,9 +1007,16 @@
         caption(money(inv.balance) + " due", money(inv.total) + " total"),
         action("View", () => invoiceDetail(inv)));
     });
+    const credits = data.credits.filter(c => c.remaining).map(c => {
+      const open = data.invoices.filter(i => i.customer === c.customer && !i.voided && i.balance > 0);
+      return row(caption(c.customer + " · Payment #" + c.payment_id, fmt(c.paid_on) + " · " + data.labels[c.account]),
+        price(c.remaining), open.length ? action("Apply credit", () => applyCredit(c, open)) : small("No open invoices"));
+    });
+    const net = tally(data.invoices, "balance") - tally(data.credits, "remaining");
     page.replaceChildren(box("card metrics", metric("Unbilled time", money(tally(data.unbilled, "cents"))),
-      metric("Outstanding", money(tally(data.invoices, "balance"))),
-      metric("Payments received", money(tally(data.invoices.flatMap(i => i.payments), "cents")))),
+      metric(credits.length ? "Net outstanding" : "Outstanding", money(net)),
+      metric("Payments received", money(data.received))),
+      ...(credits.length ? [card("Available customer credit", credits)] : []),
       card("Unbilled time", unbilled.length ? unbilled : empty("Log billable time to prepare an invoice.")),
       card("Invoices", invoices.length ? invoices : empty("Your invoices and payment history will appear here.")));
   }

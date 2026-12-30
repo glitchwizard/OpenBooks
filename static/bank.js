@@ -22,6 +22,8 @@ function suggestion(row) {
   if (row.kind === "refund") return "Refund · " + payeeLabel(row) + " · " + accounts.labels[row.target];
   if (row.target) return ({ carry: "Opening item", income: "Income", owner: "Owner" })[row.kind]
     + " · " + (row.kind === "carry" ? row.target : accounts.labels[row.target]);
+  if (row.kind === "payment" && row.credit_remaining) return "Payment #" + row.payment_id +
+    " · " + money(row.credit_remaining) + " credit left";
   if (row.kind === "payment") return row.invoice_numbers.includes(",")
     ? "Payment #" + row.payment_id + " · Invoices " + row.invoice_numbers : "Invoice #" + row.invoice_id + " · Deposit";
   if (row.kind === "transfer") return "Transfer " + (row.cents < 0 ? "to " : "from ") + row.paired_account;
@@ -227,10 +229,11 @@ async function showReview(row, near = false) {
     }
     for (const payment of data.payment || []) {
       const split = payment.invoice_numbers.includes(",");
-      const label = split ? "Match payment #" + payment.id : "Match invoice #" + payment.invoice_id;
+      const label = split || payment.credit_remaining ? "Match payment #" + payment.id : "Match invoice #" + payment.invoice_id;
       choice("payment", payment.id, label + " · " + payment.customer,
         dateLabel(payment.paid_on) + " · " + (split ? "Invoices " + payment.invoice_numbers :
-          "Payment #" + payment.id) + " · Already recorded");
+          "Payment #" + payment.id) + (payment.credit_remaining ? " · " + money(payment.credit_remaining) + " credit left" : "") +
+          " · Already recorded");
     }
     if (row.cents < 0) {
       if (row.suggested) {

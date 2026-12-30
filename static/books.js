@@ -187,7 +187,7 @@
       const total = list.reduce((n, r) => n + r.cents, 0);
       return node("details", "", node("summary", "", caption(group, list.length + " open"), strong(money(total))),
         list.map(r => row(caption(r.customer + " · " + r.reference,
-          r.received_on ? "Credit received " + r.received_on + " · Applies " + r.applied_on :
+          r.received_on ? "Credit received " + r.received_on + (r.applied_on ? " · Applies " + r.applied_on : " · Unapplied") :
             (r.due ? "Due " + r.due : "Review terms") + (r.disputed ? " · Disputed" : "")), strong(money(r.cents)))));
     });
     page.replaceChildren(box("card filters", field("As of", through), run,
