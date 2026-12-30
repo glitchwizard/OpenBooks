@@ -376,6 +376,119 @@ class ParityTests(LocalServer):
         self.assertEqual(len(self.get("activity?entity=rule_decisions&action=insert")["events"]), 2)
         self.assertEqual(self.get("activity?entity=rule_decisions&action=delete")["events"][0]["actor"], "Manual")
 
+    def add_cards(self):
+        csv = ("code,name,type,parent,active\ncard1,Studio card,card,,yes\ncard2,Travel card,card,,yes\n"
+               "old,Closed card,card,,no\nprior,Old bank,bank,,no")
+        self.post("books/chart", csv=csv, token=self.post("books/preview", csv=csv)["token"])
+
+    def test_record_repayment_card_first_keeps_both_postings_and_separate_locks(self):
+        self.add_cards()
+        receipt = "2024-01-31,Received,32,c"
+        debit = "2024-02-01,Payment,-32,b"
+        self.upload(receipt, "card1")
+        self.assertEqual(self.get("bank?id=1")["repayment_accounts"], ["Checking", "Savings"])
+        self.post("bank/decide", id=1, kind="record_repayment", account="Checking", payee="Willow")
+        source, = self.get("bank")["lines"]
+        self.assertEqual((source["repayment_id"], source["paired_id"], source["payee"]), (1, None, "Willow"))
+        report = "books?start=2024-01-01&end=2024-02-29"
+        entries = self.get(report)["entries"]
+        self.assertCountEqual([(v["day"], v["account"], v["cents"]) for v in entries],
+                              [("2024-01-31", "Checking", -3200), ("2024-01-31", "card1", 3200)])
+        original, = self.get("reconcile")["lines"]
+        self.assertEqual((original["repayment_id"], original["bank_id"], original["statement_id"]), (1, None, None))
+        self.post("reconcile/finish", account="card1", opening="0", closing="32", entries=[1], ended_on="2024-01-31")
+        self.upload(debit)
+        self.assertFalse(self.get("bank?id=2").get("match_transfer"))
+        match = dict(id=2, kind="match_transfer", target=1, near=True)
+        self.post("bank/decide", 400, **dict(match, near=False))
+        self.post("bank/decide", 400, **dict(match, payee="Changed"))
+        self.post("bank/decide", **match)
+        self.assertEqual(self.get(report)["entries"], entries)
+        second, first = self.get("bank")["lines"]
+        self.assertEqual((second["payee"], second["repayment_id"], second["locked"], first["locked"]), ("Willow", 1, None, 1))
+        paired, = self.get("reconcile")["lines"]
+        self.assertEqual((paired["id"], paired["bank_id"], paired["matched_on"]), (original["id"], 2, "2024-02-01"))
+        close = dict(account="Checking", entries=[], repayment_ids=[1], opening="0", closing="-32",
+                     ended_on="2024-02-01", count=1, start="2024-01-01", inflow="0", outflow="32")
+        for wrong in (dict(entries=[2]), dict(ended_on="2024-01-31"), dict(repayment_ids=[1, 1]),
+                      dict(repayment_ids=[True]), dict(account="Savings")):
+            self.post("reconcile/finish", 400, **dict(close, **wrong))
+        self.post("reconcile/finish", **close)
+        copy = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(copy)) as target:
+            db.backup(target)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        self.assertEqual(self.upload(receipt, "card1")["skipped"], 1)
+        self.assertEqual(self.upload(debit)["skipped"], 1)
+        self.assertEqual(self.get(report)["entries"], entries)
+        self.assertEqual(self.get("reconcile")["history"][0]["entries"], 1)
+        self.assertEqual([r["locked"] for r in self.get("bank")["lines"]], [2, 1])
+        for key in (1, 2):
+            self.post("bank/undo", 400, decision_id=key)
+        self.post("reconcile/reopen", account="Checking", id=2)
+        self.post("bank/undo", decision_id=2)
+        self.assertEqual(self.get(report)["entries"], entries)
+        self.assertEqual(self.get("reconcile")["lines"], [original])
+        self.assertEqual(self.get("reconcile")["retired"][0]["lines"][0]["follow_up"]["state"], "outstanding")
+        self.post("bank/undo", 400, decision_id=1)
+        self.post("reconcile/reopen", account="card1", id=1)
+        self.post("bank/decide", **match)
+        self.post("bank/undo", 400, decision_id=2)
+        self.post("bank/undo", 400, decision_id=1)
+        self.post("bank/undo", decision_id=3)
+        self.post("bank/undo", decision_id=1)
+        self.assertFalse(self.get("reconcile")["lines"])
+        self.assertEqual(self.get("reconcile")["retired"][0]["lines"][0]["follow_up"]["state"], "unverified")
+        self.assertTrue(all(not r["kind"] for r in self.get("bank")["lines"]))
+
+    def test_record_repayment_bank_first_protects_unmatched_card_and_disambiguates_equal_amounts(self):
+        self.add_cards()
+        self.upload("2024-01-31,Bank A,-47,a")
+        self.upload("2024-01-31,Bank B,-47,b", "Savings")
+        for i in (1, 2):
+            self.post("bank/decide", id=i, kind="record_repayment", account="card1")
+        close = dict(account="card1", opening="0", closing="47", entries=[], repayment_ids=[2], ended_on="2024-01-31")
+        self.post("reconcile/finish", **close)
+        self.post("bank/undo", 400, decision_id=2)
+        self.upload("2024-02-07,Received,47,r", "card1")
+        self.upload("2024-02-07,Other,47,w", "card2")
+        self.upload("2024-02-08,Late,47,l\n2024-02-07,Wrong sign,-47,s\n2024-02-07,Wrong total,46,t", "card1")
+        self.post("bank/decide", 400, id=3, kind="match_transfer", target=2, near=True)
+        self.assertFalse(self.get("bank?id=3&near=1").get("repayment_accounts"))
+        self.post("reconcile/reopen", account="card1", id=1)
+        for n in (4, 5, 6, 7):
+            self.post("bank/decide", 400, id=n, kind="match_transfer", target=2, near=True)
+        choices = self.get("bank?id=3&near=1")["match_transfer"]
+        self.assertEqual([(v["decision_id"], v["account"]) for v in choices], [(1, "Checking"), (2, "Savings")])
+        self.post("bank/decide", id=3, kind="match_transfer", target=2, near=True)
+        paid, other = sorted(self.get("reconcile?account=card1")["lines"], key=lambda r: -r["repayment_id"])
+        self.assertEqual((paid["bank_id"], other["bank_id"]), (3, None))
+        self.post("bank/undo", 400, decision_id=2)
+        self.post("bank/undo", decision_id=1)
+        self.assertEqual(self.get("reconcile?account=card1")["lines"], [paid])
+
+    def test_record_repayment_rechecks_account_direction_name_and_paired_rows(self):
+        self.add_cards()
+        self.upload("2024-02-01,Card payment,-22,b\n2024-02-01,Deposit,22,d")
+        self.upload("2024-02-01,Charge,-10,t\n2024-02-01,Receipt,32,c", "card1")
+        keys = {r["imported_id"]: r["id"] for r in self.get("bank")["lines"]}
+        self.assertEqual(keys, {"b": 1, "d": 2, "t": 3, "c": 4})
+        bad = [(1, "Savings"), (1, "old"), (1, "Interest"), (2, "card1"), (3, "Checking"), (4, "card2"), (4, "prior")]
+        for key, code in bad:
+            self.post("bank/decide", 400, id=key, kind="record_repayment", account=code)
+        payment = dict(id=1, kind="record_repayment", account="card1")
+        for change in (dict(target=3), dict(payee=None), dict(payee=" "), dict(payee="a" * 101),
+                       dict(bank_rule=dict(id=1, revision=1))):
+            self.post("bank/decide", 400, **payment, **change)
+        self.assertIn("card1", self.get("bank?id=1")["repayment_accounts"])
+        self.upload("2024-02-02,Paired,22,p", "card1")
+        self.assertNotIn("card1", self.get("bank?id=1")["repayment_accounts"])
+        self.post("bank/decide", 400, **payment)
+        self.post("bank/decide", 400, id=5, kind="record_repayment", account="Checking")
+        self.post("bank/decide", id=5, kind="transfer", target=1, near=True, payee="Travel")
+        self.assertFalse(self.get("bank")["lines"][0].get("repayment_id"))
+
     def test_record_transfer_then_match_after_restore_without_posting_again(self):
         self.rule(name="Reserve", direction="out", pattern="Sweep", kind="transfer", destination="Savings")
         self.upload("2024-01-31,Sweep,-20,out")

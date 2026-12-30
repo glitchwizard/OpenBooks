@@ -665,6 +665,10 @@
     const available = data.lines.filter(r => !r.statement_id);
     const bookDate = r => r.matched_on > r.posted_on ? r.matched_on : r.later_payment_on || r.posted_on;
     function entryDates(r) {
+      if (r.repayment_id) return r.id + " · " + (r.cents < 0 ? "To " : "From ") +
+        data.labels[r.other_account] + " · In books " + fmt(r.posted_on) +
+        (r.bank_id ? (cardAccount ? " · Card row #" : " · Bank row #") + r.bank_id + " · " + fmt(r.matched_on)
+          : " · No imported match");
       if (r.payment_id) return r.id + " · Manual · " + fmt(r.posted_on) +
         (r.bank_id ? " · Bank row #" + r.bank_id + " · " + fmt(r.matched_on) : " · No bank match");
       return r.later_payment_on ? "Bank " + fmt(r.posted_on) + " · In books " + fmt(r.later_payment_on) : fmt(r.posted_on);
@@ -684,7 +688,7 @@
       const unselected = available.filter(r => r.posted_on <= date.value && !selected.has(r.id));
       pending.replaceChildren(...exceptions.map(r => row(caption("Pending · #" + r.id + " " + r.memo, fmt(r.posted_on)), price(r.cents))),
         ...unselected.filter(r => bookDate(r) > date.value).map(r =>
-          row(caption("Outstanding · " + (r.payment_id ? "" : "#" + r.id + " ") + r.memo, entryDates(r)), price(r.cents))),
+          row(caption("Outstanding · " + (r.payment_id || r.repayment_id ? "" : "#" + r.id + " ") + r.memo, entryDates(r)), price(r.cents))),
         small(exceptions.length + " pending · " + unselected.length + " unchecked through the end date"));
       const invalidDate = !date.validity.valid || (prior && date.value <= prior.ended_on);
       submit.disabled = !!invalidDate || delta !== 0;
@@ -709,7 +713,8 @@
       const body = { account, ended_on: date.value, opening: decimal(sign * parseBalance(opening.value)),
         closing: decimal(sign * parseBalance(closing.value)), note: noteInput.value,
         entries: [...selected].filter(Number.isInteger),
-        payment_ids: available.filter(r => r.payment_id && selected.has(r.id)).map(r => r.payment_id) };
+        payment_ids: available.filter(r => r.payment_id && selected.has(r.id)).map(r => r.payment_id),
+        repayment_ids: available.filter(r => r.repayment_id && selected.has(r.id)).map(r => r.repayment_id) };
       if (count.value || debits.value || credits.value || sourceStart.value) {
         if (!count.value || !debits.value || !credits.value || !sourceStart.value) {
           notify("Enter all four statement checks, including zeros."); return;
@@ -727,7 +732,7 @@
       fmt(s.start) + " · Count and totals checked · " + s.checked + " entries · " + money(s.outflow) + " out · " + money(s.inflow) + " in"),
       s.deferred ? small("Outstanding rows at close · " + s.deferred) : null, s.note ? note(s.note) : null);
     const session = s => "Session #" + s.id + " · " + fmt(s.ended_on);
-    const entryLabel = r => r.payment_id ? entryDates(r)
+    const entryLabel = r => r.payment_id || r.repayment_id ? entryDates(r)
       : entryDates(r) + (cardAccount ? " · Card row #" : " · Bank row #") + r.id;
     function followUp(r) {
       const { state, next, current } = r.follow_up;
