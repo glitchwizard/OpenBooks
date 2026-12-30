@@ -298,6 +298,9 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("BEGIN")
                 if key:
                     result = bank.candidates(db, int(key[0]), parse_qs(url.query).get("near") == ["1"])
+                    destinations = bank.transfer_accounts(db, int(key[0]))
+                    if destinations:
+                        result["transfer_accounts"] = destinations
                 else:
                     result = {"lines": bank.queue(db), "feeds": feed.status(db), "watching": getattr(self.server, "watching", []), "demo": self.server.demo, **chart.options(db)}
                     for line in result["lines"]:

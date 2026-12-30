@@ -118,12 +118,15 @@ def events(db):
         SELECT b.id,b.posted_on,b.account,b.cents,b.memo,d.kind,d.target,p.payment_id
         FROM bank_lines b LEFT JOIN bank_decisions d ON d.id=b.decision_id
         LEFT JOIN deposit_links p ON p.line_id=b.id
-        WHERE p.id IS NOT NULL OR d.kind IN ('transfer','income','owner','refund')
+        WHERE p.id IS NOT NULL OR (d.kind IN ('transfer','income','owner','refund')
+                                    AND d.matched_transfer IS NULL)
     """):
         if payment:
             target = "Undeposited payments"
             memo = f"Payment {payment} · {memo}"
-        if kind == "transfer":
+        # When one bank entry recorded the whole transfer, its later match
+        # has no posting. Only pairs reviewed together use the transit account.
+        if kind == "transfer" and target is None:
             target = "Transfers in transit"
         yield f"Bank {key}", day, memo, {account: cents, target: -cents}
 

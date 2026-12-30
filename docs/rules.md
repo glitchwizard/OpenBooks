@@ -30,7 +30,7 @@ Use a fresh local company. Save this example as a JSON file, then open **History
 
 ## Confirm a bank rule during review
 
-Open the pending row with the suggestion in **Bank review**. Choose the matching transfer, income or owner action. For a transfer, check the imported identifiers and select the other bank row. For income or equity, select the suggested account.
+Open the pending row with the suggestion in **Bank review**. Choose the matching transfer, income or owner action. For a transfer, check the imported identifiers and select the other bank row. If that row has yet to arrive, choose **Record transfer** and confirm the other bank account. A later **Match recorded transfer** links the bank row to this decision. **Unmatch** leaves the original rule confirmation and transfer intact. For income or equity, select the suggested account.
 
 Check **Confirm this bank rule** to record that you followed the suggestion. Choosing another row or account clears the checkbox. Leaving it unchecked records a manual decision without a rule. Confirmation applies only to this decision and leaves automatic posting settings alone.
 

@@ -289,6 +289,120 @@ class ParityTests(LocalServer):
         self.assertEqual(len(self.get("activity?entity=rule_decisions&action=insert")["events"]), 2)
         self.assertEqual(self.get("activity?entity=rule_decisions&action=delete")["events"][0]["actor"], "Manual")
 
+    def test_record_transfer_then_match_after_restore_without_posting_again(self):
+        self.rule(name="Reserve", direction="out", pattern="Sweep", kind="transfer", destination="Savings")
+        self.upload("2024-01-31,Sweep,-20,out")
+        self.assertEqual(self.get("bank?id=1")["transfer_accounts"], ["Savings"])
+        self.post("bank/decide", id=1, kind="record_transfer", account="Savings", bank_rule=dict(id=1, revision=1))
+        origin, = self.get("bank")["lines"]
+        self.assertEqual((origin["target"], origin["paired_id"]), ("Savings", None))
+        self.assertIn("Reserve", origin["confirmed_rule"])
+        self.assertIsNone(origin["automatic"])
+        report = "books?start=2024-01-01&end=2024-02-29"
+        entries = self.get(report)["entries"]
+        self.assertEqual([(r["account"], r["cents"]) for r in entries], [("Savings", 2000), ("Checking", -2000)])
+        self.rule(name="Deposit", priority=20, account="Savings", pattern="Deposit")
+        self.upload("2024-02-01,Deposit,20,in", "Savings")
+        self.assertFalse(self.get("bank")["lines"][0]["kind"])
+        self.assertFalse(self.get("bank?id=2").get("match_transfer"))
+        choice, = self.get("bank?id=2&near=1")["match_transfer"]
+        self.assertEqual((choice["decision_id"], choice["imported_id"]), (1, "out"))
+        self.assertNotIn("source_key", choice)
+        match = dict(id=2, kind="match_transfer", target=1)
+        self.post("bank/decide", 400, **match)
+        self.post("bank/decide", **match, near=True)
+        self.post("bank/undo", 400, decision_id=1)
+        copy = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(copy)) as target:
+            db.backup(target)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        second, first = self.get("bank")["lines"]
+        self.assertEqual((first["paired_imported_id"], second["paired_imported_id"]), ("in", "out"))
+        self.assertEqual(second["matched_transfer"], first["decision_id"])
+        self.assertFalse(second["confirmed_rule"])
+        self.post("bank/undo", decision_id=second["decision_id"])
+        second, first = self.get("bank")["lines"]
+        self.assertEqual(first, origin)
+        self.assertFalse(second["kind"])
+        self.assertEqual(self.get(report)["entries"], entries)
+        self.post("bank/decide", **match, near=True)
+        self.post("bank/undo", 400, decision_id=2)
+        self.assertEqual(self.upload("2024-02-01,Deposit,20,in", "Savings")["added"], 0)
+        self.assertEqual(self.upload("2024-01-31,Sweep,-20,out")["added"], 0)
+        self.assertEqual(self.get(report)["entries"], entries)
+        events = self.get("activity?entity=bank_decisions")["events"]
+        self.assertEqual([e["action"] for e in events], ["insert", "delete", "insert", "insert"])
+        self.assertEqual(events[1]["before_data"]["matched_transfer"], 1)
+
+    def test_deposit_first_and_separate_statement_locks(self):
+        self.upload("2024-02-04,Deposit,20,in", "Savings")
+        self.post("bank/decide", id=1, kind="record_transfer", account="Checking")
+        self.post("reconcile/finish", account="Savings", opening="0", closing="20", ended_on="2024-02-29", entries=[1])
+        self.upload("2024-02-04,Sweep,-20,out")
+        self.assertEqual(self.get("bank?id=2")["match_transfer"][0]["account"], "Savings")
+        self.post("bank/decide", id=2, kind="match_transfer", target=1)
+        self.post("bank/undo", decision_id=2)
+        self.post("bank/undo", 400, decision_id=1)
+        self.post("bank/decide", id=2, kind="match_transfer", target=1)
+        self.post("reconcile/finish", account="Checking", opening="0", closing="-20", ended_on="2024-02-29",
+                  entries=[2])
+        self.post("bank/undo", 400, decision_id=3)
+        self.post("reconcile/reopen", account="Checking", id=2)
+        self.post("bank/undo", decision_id=3)
+        self.assertTrue(next(r for r in self.get("bank")["lines"] if r["id"] == 1)["locked"])
+        self.post("reconcile/reopen", account="Savings", id=1)
+        self.post("bank/undo", decision_id=1)
+        self.assertTrue(all(not r["kind"] for r in self.get("bank")["lines"]))
+
+    def test_transfer_requires_an_available_opposite_account_and_current_decision(self):
+        self.upload("2024-02-01,Sweep,-20,out")
+        for code in ("Checking", "Interest", "Missing", "Owner equity", "Transfers in transit"):
+            self.post("bank/decide", 400, id=1, kind="record_transfer", account=code)
+        start = dict(id=1, kind="record_transfer", account="Savings")
+        self.post("bank/decide", **start)
+        self.post("bank/undo", decision_id=1)
+        self.post("bank/decide", **start)
+        self.upload("2024-02-01,Other,20,other")
+        self.upload("2024-02-01,A,-20,sign\n2024-02-01,B,21,size\n2024-02-09,C,20,late", "Savings")
+        for key in (2, 3, 4, 5):
+            self.post("bank/decide", 400, id=key, kind="match_transfer", target=2, near=True)
+        self.upload("2024-02-02,Deposit,20,in1\n2024-02-02,Deposit,20,in2", "Savings")
+        self.post("bank/decide", 400, id=6, kind="record_transfer", account="Checking")
+        self.post("bank/decide", 400, id=6, kind="match_transfer", target=1, near=True)
+        self.post("bank/decide", id=7, kind="match_transfer", target=2, near=True)
+        self.post("bank/decide", 400, id=6, kind="match_transfer", target=2, near=True)
+        self.assertEqual(next(r for r in self.get("bank")["lines"] if r["id"] == 1)["paired_id"], 7)
+
+    def test_choose_between_equal_recorded_transfers_and_recheck_the_rule_destination(self):
+        chart = "code,name,type,parent,active\nreserve2,Other bank,bank,,yes\ncard,Card,card,,yes"
+        self.post("books/chart", csv=chart, token=self.post("books/preview", csv=chart)["token"])
+        self.rule(name="Sweep", direction="out", pattern="Sweep", kind="transfer", destination="Savings", auto=False)
+        self.upload("2024-02-01,Sweep,-20,out1\n2024-02-01,Sweep,-20,out2")
+        start = dict(id=1, kind="record_transfer", bank_rule=dict(id=1, revision=1))
+        for account in ("reserve2", "card"):
+            self.post("bank/decide", 400, **start, account=account)
+        self.post("bank/decide", **start, account="Savings")
+        self.post("bank/decide", id=2, kind="record_transfer", account="Savings")
+        self.upload("2024-02-01,Deposit,20,in", "Savings")
+        choices = self.get("bank?id=3")["match_transfer"]
+        self.assertEqual([(r["decision_id"], r["imported_id"]) for r in choices], [(1, "out1"), (2, "out2")])
+        self.post("bank/decide", id=3, kind="match_transfer", target=2)
+        rows = {r["id"]: r for r in self.get("bank")["lines"]}
+        self.assertIsNone(rows[1]["paired_id"])
+        self.assertTrue(rows[1]["confirmed_rule"])
+        self.assertFalse(rows[2]["confirmed_rule"])
+        self.assertEqual(rows[3]["paired_imported_id"], "out2")
+
+    def test_an_arriving_counterpart_invalidates_an_earlier_record_transfer_choice(self):
+        self.upload("2024-02-01,Sweep,-20,out")
+        self.upload("2024-02-08,Incoming,20,in", "Savings")
+        self.post("bank/decide", 400, id=1, kind="record_transfer", account="Savings")
+        self.post("bank/decide", id=1, kind="transfer", target=2, near=True)
+        self.assertEqual({line["decision_id"] for line in self.get("bank")["lines"]}, {1})
+        self.post("bank/undo", decision_id=1)
+        self.assertTrue(all(not r["kind"] for r in self.get("bank")["lines"]))
+
     def test_confirmed_bank_rule_keeps_manual_transfer_and_original_side_after_restore(self):
         rule = dict(name="Weekend fund", kind="transfer", direction="out", destination="Savings",
                     operator="exact", pattern="Sweep", memo="Reserve", auto=False)
