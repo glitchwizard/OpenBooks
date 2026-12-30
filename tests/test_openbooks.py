@@ -181,6 +181,44 @@ class BankReviewTests(LocalServer):
         self.assertEqual(self.api("GET", path=report_path)["total"], -2400)
         self.assertEqual(self.lines()[0]["payee"], "")
 
+    def test_card_refund_payee_follows_only_the_active_journal_entry(self):
+        chart = {"csv": "code,name,type,parent,active\ncard1,Studio card,card,,yes"}
+        plan = self.api("POST", chart, path="/api/books/preview")
+        self.api("POST", dict(chart, token=plan["token"]), path="/api/books/chart")
+        csv = ("date,description,amount,bank_text,id\n"
+               "2024-02-01,Return note,12,Counter B,unknown\n2024-02-01,Return note,12,Counter A,named")
+        self.upload(csv, "card1")
+        ids = {row["imported_id"]: row["id"] for row in self.lines()}
+        self.decide(ids["unknown"], "refund", account="Software")
+        self.decide(ids["named"], "refund", account="Software", payee="Paper House")
+        dates = "?start=2024-02-01&end=2024-02-29"
+
+        def check(payee):
+            self.assertEqual(self.upload(csv, "card1"), {"added": 0, "skipped": 2})
+            entries = self.api("GET", path="/api/books" + dates)["entries"]
+            for ref, raw, name in (("named", "Counter A", payee), ("unknown", "Counter B", "")):
+                active = [r for r in entries if r["bank_text"] == raw]
+                self.assertEqual([(r["account"], r["cents"]) for r in active], [("card1", 1200), ("Software", -1200)])
+                for row in active:
+                    self.assertEqual((row["source"], row["memo"], row["bank_description"], row["recorded_name"]),
+                                     (f"Bank {ids[ref]}", "Return note", "Return note", name))
+            self.assertEqual(self.api("GET", path="/api/reports" + dates)["total"], -2400)
+            return entries
+
+        before = check("Paper House")
+        self.assertEqual(len(before), 4)
+        self.restore_bank_copy()
+        self.assertEqual(check("Paper House"), before)
+        named, = [r for r in self.lines() if r["imported_id"] == "named"]
+        self.undo(named["decision_id"])
+        self.decide(named["id"], "refund", account="Software", payee="New supplier")
+        after = check("New supplier")
+        self.assertEqual(len(after), 8)
+        retired = [r for r in after if r["bank_text"] is None]
+        self.assertEqual(len(retired), 4)
+        self.assertEqual(sum(r["reversal_of"] is not None for r in retired), 2)
+        self.assertTrue(all(r["recorded_name"] is None and r["memo"] == "Return note" for r in retired))
+
     def test_older_refund_retains_description_without_guessing_payee(self):
         path = self.server.db_path.with_suffix(".old")
         with closing(sqlite3.connect(path)) as db, db:
@@ -197,6 +235,8 @@ class BankReviewTests(LocalServer):
         line, = self.lines()
         self.assertEqual(line["income_description"], "")
         self.assertEqual((line["decision_id"], line["payee"], line["memo"]), (7, "", "Cafe return"))
+        entries = self.api("GET", path="/api/books?start=2024-02-01&end=2024-02-29")["entries"]
+        self.assertEqual([r["recorded_name"] for r in entries], ["", ""])
         report = self.api("GET", path="/api/reports?start=2024-02-01&end=2024-02-29")
         refund, = report["expenses"]
         self.assertEqual((refund["payee"], refund["description"], refund["bank_text"], refund["cents"]),

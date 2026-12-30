@@ -226,7 +226,8 @@ def history(db, start, end):
             FROM expenses e LEFT JOIN bank_decisions d ON d.expense_id=e.id
             LEFT JOIN bank_lines b ON b.decision_id=d.id
             UNION ALL
-            SELECT 'Bank ' || b.id, NULL, b.memo, b.bank_text, d.income_description, d.recorded_name
+            SELECT 'Bank ' || b.id, NULL, b.memo, b.bank_text, d.income_description,
+                   CASE WHEN d.kind='refund' THEN d.refund_payee ELSE d.recorded_name END
             FROM bank_lines b LEFT JOIN bank_decisions d ON d.id=b.decision_id
         )
         SELECT j.*,p.account,p.cents,o.description,o.bank_description,o.bank_text,o.income_description,o.recorded_name,
