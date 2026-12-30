@@ -81,7 +81,15 @@ date,amount,reference,applied_on
 2024-01-29,25,,2024-02-07
 ```
 
-Aging shows a $25 credit on January 31. On February 3 it shows the $90 invoice and a separate $25 credit. On February 7 the invoice has $65 due. The opening already includes cash received. Only record new collections after the close. Keep advances with unknown application dates or no invoice at the close separate for review.
+Aging shows a $25 credit on January 31. On February 3 it shows the $90 invoice and a separate $25 credit. On February 7 the invoice has $65 due. The opening already includes cash received. Only record new collections after the close. Keep advances with unknown application dates separate for review.
+
+### Bring forward unused customer credit
+
+If a payment is already in opening cash and some credit was still unused at the close, enter that remainder once in **Books → Aging → Bring forward a customer credit**. Use the original payment reference, customer, receipt date and income account. Check the balance against the prior books. Leave out any portion already applied to a prior invoice.
+
+For example, a customer paid $85 on January 29. After paying off a $60 invoice, $25 remained at the January 31 close. Bring forward $25. When the customer applies it to a $40 invoice on February 3, choose **Invoices → Apply credit** and enter February 3. Aging shows $25 in credit on January 31 and $15 due on February 3. The opening credit never appears as a new payment or bank match.
+
+To correct a mistake, open each affected invoice and choose **Undo credit**. Once the full amount is available, choose **Remove** on the opening credit and enter the corrected details. The opening cash balance stays unchanged.
 
 ### Keep credit for a later invoice
 

@@ -21,6 +21,110 @@ class ParityTests(LocalServer):
     def upload(self, rows, account="Checking", status=200):
         return self.post("bank/import", status, account=account, csv="date,description,amount,id\n" + rows)
 
+    def credit_opening(self):
+        opening = dict(day="2024-01-31", csv="account,balance,statement\nChecking,85,85\nOwner equity,-85,")
+        self.post("books/open", token=self.post("books/start", **opening)["token"], **opening)
+        return dict(customer="Fir", reference="PM-8", paid_on="2024-01-29", amount="25",
+                    account="Unapplied cash payment income")
+
+    def test_bring_forward_unused_credit_without_receiving_it_again(self):
+        fields = self.credit_opening()
+        january = "books?start=2024-01-01&end=2024-01-31"
+        original = self.get(january)["entries"]
+        self.post("books/credit", **fields)
+        self.assertFalse(self.get("books?start=2024-01-01&end=2024-01-28")["aging"])
+        self.assertFalse(self.get("invoices")["invoices"])
+        self.post("invoices/time", customer="Fir", description="Design", worked_on="2024-02-01",
+                  minutes=60, rate="40")
+        self.post("invoices/issue", customer="Fir", entries=[1], issued_on="2024-02-03", expected_cents=4000)
+        request = dict(opening_credit_id=1, invoice_id=1, expected_credit=2500, expected_balance=4000,
+                       applied_on="2024-02-03", amount="10")
+        self.post("invoices/apply-credit", 400, **dict(request, applied_on="2024-02-02"))
+        self.post("invoices/apply-credit", **request)
+        self.post("invoices/apply-credit", 400, **request)
+        self.post("invoices/remove-credit", 400, id=1)
+        self.post("invoices/void", 400, id=1)
+        self.post("invoices/apply-credit", **dict(request, expected_credit=1500, expected_balance=3000,
+                                                   applied_on="2024-02-06", amount="15"))
+        self.upload("2024-02-01,Fir,25,other")
+        self.assertFalse(self.get("bank?id=1&near=1")["payment"])
+        self.post("bank/decide", 400, id=1, kind="payment", target=1, near=True)
+        restored = self.server.db_path.with_name("prior-credit.sqlite3")
+        with closing(sqlite3.connect(self.server.db_path)) as source, closing(sqlite3.connect(restored)) as db:
+            source.backup(db)
+        self.server.db_path = restored
+        openbooks.initialize(restored)
+        self.assertEqual(self.get(january)["entries"], original)
+        credit, = self.get(january)["aging"]
+        self.assertEqual((credit["customer"], credit["reference"], credit["received_on"], credit["cents"]),
+                         ("Fir", "PM-8", "2024-01-29", -2500))
+        partial = self.get("books?start=2024-02-01&end=2024-02-05")
+        self.assertEqual(sorted(r["cents"] for r in partial["aging"]), [-1500, 3000])
+        self.assertEqual({r["account"]: r["cents"] for r in partial["entries"]},
+                         {"Services": -1000, fields["account"]: 1000})
+        final = self.get("books?start=2024-02-01&end=2024-02-28")
+        self.assertEqual(final["financials"]["income"], 0)
+        self.assertEqual([r["cents"] for r in final["aging"]], [1500])
+        view = self.get("invoices")
+        self.assertEqual(view["received"], 0)
+        self.assertEqual(view["credits"][0]["remaining"], 0)
+        self.assertEqual([p["opening_ref"] for p in view["invoices"][0]["payments"]], ["PM-8", "PM-8"])
+        self.post("invoices/unapply-credit", id=2, opening_credit_id=1)
+        self.post("invoices/unapply-credit", 400, id=2, opening_credit_id=1)
+        self.assertEqual(self.get("invoices")["credits"][0]["remaining"], 1500)
+        self.post("invoices/unapply-credit", id=1, opening_credit_id=1)
+        self.post("invoices/remove-credit", id=1)
+        self.assertEqual(self.get("invoices")["credits"], [])
+        self.assertEqual(self.get("invoices")["invoices"][0]["balance"], 4000)
+        self.assertEqual(self.get(january)["entries"], original)
+
+    def test_prior_credit_identity_and_dates_are_separate_from_current_payments(self):
+        self.post("books/credit", 400, customer="Fir", reference="PM-8", paid_on="2024-01-29",
+                  amount="25", account="Services")
+        fields = self.credit_opening()
+        for change in (dict(customer=" "), dict(reference=" "), dict(amount="0"), dict(account="Checking"),
+                       dict(paid_on="2024-01-32"), dict(paid_on="2024-02-01")):
+            self.post("books/credit", 400, **dict(fields, **change))
+        self.post("books/credit", **fields)
+        self.post("books/credit", 400, **fields)
+        self.post("books/credit", 400, **dict(fields, reference=" PM-8 ", amount="30"))
+        for name in ("Fir", "Oak"):
+            self.post("books/invoice", reference=name, customer=name, issued_on="2024-01-20", amount="40")
+        self.post("invoices/pay", paid_on="2024-02-01", amount="20", credit=dict(amount="10", account="Services"),
+                  allocations=[dict(invoice_id=1, expected_balance=4000, amount="10")])
+        prior = dict(opening_credit_id=1, invoice_id=1, amount="15", expected_credit=2500,
+                     expected_balance=3000, applied_on="2024-02-01")
+        for change in (dict(payment_id=1), dict(invoice_id=2, expected_balance=4000), dict(opening_credit_id=True),
+                       dict(amount="25.01"), dict(applied_on="2024-01-31")):
+            self.post("invoices/apply-credit", 400, **dict(prior, **change))
+        self.post("invoices/apply-credit", **prior)
+        self.post("invoices/apply-credit", payment_id=1, invoice_id=1, expected_credit=1000, expected_balance=1500,
+                  amount="10", applied_on="2024-02-03")
+        self.post("invoices/unapply-credit", 400, id=1, opening_credit_id=2)
+        self.post("invoices/unapply-credit", id=1, opening_credit_id=1)
+        view = self.get("invoices")
+        self.assertEqual(view["received"], 2000)
+        self.assertEqual(sorted(c["remaining"] for c in view["credits"]), [0, 2500])
+        self.post("invoices/remove-credit", id=1)
+        self.post("books/credit", **fields)
+        self.post("invoices/remove-credit", 400, id=1)
+        self.assertEqual(self.get("invoices")["received"], 2000)
+
+    def test_two_opening_credits_with_equal_amounts_retain_their_references(self):
+        fields = self.credit_opening()
+        self.post("books/credit", **fields)
+        self.post("books/credit", **dict(fields, reference="PM-9", account="Services"))
+        self.post("books/invoice", reference="I", customer="Fir", issued_on="2024-01-20", amount="40")
+        self.post("invoices/apply-credit", opening_credit_id=2, invoice_id=1, amount="25",
+                  expected_balance=4000, expected_credit=2500, applied_on="2024-02-01")
+        report = self.get("books?start=2024-02-01&end=2024-02-02")
+        self.assertEqual(report["entries"], [])
+        self.assertEqual({r["reference"]: r["cents"] for r in report["aging"]}, {"PM-8": -2500, "I": 1500})
+        applied, = self.get("invoices")["invoices"][0]["payments"]
+        self.assertEqual(applied["opening_ref"], "PM-9")
+        self.post("invoices/unapply-credit", 400, id=applied["application_id"], opening_credit_id=1)
+        self.assertEqual(self.get("invoices")["invoices"][0]["balance"], 1500)
+
     def test_opening_advance_keeps_receipt_and_application_dates_on_restore(self):
         opening = dict(day="2024-02-29", csv="account,balance,statement\nChecking,125,100\nOwner equity,-125,",
                        carry="account,reference,amount\nChecking,advance,25")

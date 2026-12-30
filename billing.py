@@ -76,18 +76,36 @@ def initialize(db):
         cents INTEGER NOT NULL CHECK(cents > 0))""")
     db.execute("CREATE INDEX IF NOT EXISTS credit_by_payment ON credit_applications(payment_id)")
     db.execute("CREATE INDEX IF NOT EXISTS credit_by_invoice ON credit_applications(invoice_id)")
-    db.execute("""CREATE VIEW IF NOT EXISTS invoice_applications AS
-        SELECT a.payment_id, a.invoice_id, a.cents, p.paid_on AS applied_on, NULL AS application_id
+    # An opening credit is already in opening cash. Never make it a payment or a deposit candidate.
+    db.execute("""CREATE TABLE IF NOT EXISTS opening_credits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT NOT NULL UNIQUE, customer TEXT NOT NULL,
+        paid_on TEXT NOT NULL, cents INTEGER NOT NULL CHECK(cents > 0),
+        account TEXT NOT NULL REFERENCES chart(code))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS opening_applications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, credit_id INTEGER NOT NULL REFERENCES opening_credits(id),
+        invoice_id INTEGER NOT NULL REFERENCES invoices(id), applied_on TEXT NOT NULL,
+        cents INTEGER NOT NULL CHECK(cents > 0))""")
+    db.execute("CREATE INDEX IF NOT EXISTS by_opening_credit ON opening_applications(credit_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS opening_by_invoice ON opening_applications(invoice_id)")
+    db.execute("DROP VIEW IF EXISTS payment_summary")
+    db.execute("DROP VIEW IF EXISTS invoice_applications")
+    db.execute("""CREATE VIEW invoice_applications AS
+        SELECT a.payment_id, a.invoice_id, a.cents, p.paid_on AS applied_on, NULL AS application_id,
+               NULL AS opening_credit_id
         FROM payment_allocations a JOIN payments p ON p.id=a.payment_id
         UNION ALL
-        SELECT payment_id, invoice_id, cents, applied_on, id FROM credit_applications""")
-    db.execute("DROP VIEW IF EXISTS payment_summary")
+        SELECT payment_id, invoice_id, cents, applied_on, id, NULL FROM credit_applications
+        UNION ALL
+        SELECT NULL, invoice_id, cents, applied_on, id, credit_id FROM opening_applications""")
     db.execute("""CREATE VIEW payment_summary AS
         SELECT p.*, (SELECT group_concat(invoice_id, ', ') FROM (
             SELECT DISTINCT invoice_id FROM invoice_applications WHERE payment_id=p.id ORDER BY invoice_id
         )) AS invoice_numbers, c.cents AS credit_cents,
         c.cents - coalesce((SELECT sum(cents) FROM credit_applications WHERE payment_id=p.id),0) AS credit_remaining
         FROM payments p LEFT JOIN payment_credits c ON c.payment_id=p.id""")
+    db.execute("""CREATE VIEW IF NOT EXISTS opening_credit_summary AS
+        SELECT c.*, c.cents - coalesce((SELECT sum(cents) FROM opening_applications
+            WHERE credit_id=c.id),0) AS remaining FROM opening_credits c""")
     db.execute("CREATE INDEX IF NOT EXISTS payment_invoice ON payments(invoice_id)")
     db.execute("CREATE INDEX IF NOT EXISTS work_invoice ON time_entries(invoice_id)")
 
@@ -227,26 +245,65 @@ def pay(db, fields):
         db.execute("INSERT INTO payment_credits VALUES (?,?,?)", (payment, credit, account))
 
 
+def bring_credit(db, fields):
+    close = db.execute("SELECT day FROM cutover").fetchone()
+    day = fields.get("paid_on")
+    validate_date(day)
+    if not close or day > close[0]:
+        raise ValueError("Use a receipt date on or before the verified opening.")
+    ref = required_text(fields, "reference", 80)
+    customer = required_text(fields, "customer", 100)
+    account = chart.check(db, fields.get("account"), "income")
+    cents = amount_in_cents(fields.get("amount"))
+    if db.execute("SELECT 1 FROM opening_credits WHERE reference=?", (ref,)).fetchone():
+        raise ValueError("This opening credit reference has already been brought forward.")
+    db.execute("INSERT INTO opening_credits(reference,customer,paid_on,cents,account) VALUES (?,?,?,?,?)",
+               (ref, customer, day, cents, account))
+
+
+def remove_credit(db, fields):
+    if not db.execute("""DELETE FROM opening_credits WHERE id=? AND NOT EXISTS (
+            SELECT 1 FROM opening_applications WHERE credit_id=opening_credits.id)""",
+                      (identifier(fields.get("id")),)).rowcount:
+        raise ValueError("Check the opening credit and undo its applications before removing it.")
+
+
 def apply_credit(db, fields):
-    payment = identifier(fields.get("payment_id"))
+    if ("payment_id" in fields) == ("opening_credit_id" in fields):
+        raise ValueError("Choose one payment or opening credit.")
     invoice = identifier(fields.get("invoice_id"))
     day = fields.get("applied_on")
     validate_date(day)
     amount = amount_in_cents(fields.get("amount"))
-    row = db.execute("""SELECT i.customer,p.paid_on,p.credit_remaining FROM payment_summary p
-        JOIN invoices i ON i.id=p.invoice_id WHERE p.id=? AND p.credit_remaining>0""", (payment,)).fetchone()
+    if "opening_credit_id" in fields:
+        key = identifier(fields["opening_credit_id"])
+        row = db.execute("SELECT customer,paid_on,remaining FROM opening_credit_summary WHERE id=?",
+                         (key,)).fetchone()
+        if not db.execute("SELECT 1 FROM cutover WHERE day<?", (day,)).fetchone():
+            raise ValueError("Apply an opening credit after the verified close.")
+        insert = "INSERT INTO opening_applications(credit_id,invoice_id,applied_on,cents) VALUES (?,?,?,?)"
+    else:
+        key = identifier(fields["payment_id"])
+        row = db.execute("""SELECT i.customer,p.paid_on,p.credit_remaining FROM payment_summary p
+            JOIN invoices i ON i.id=p.invoice_id WHERE p.id=? AND p.credit_remaining>0""", (key,)).fetchone()
+        insert = "INSERT INTO credit_applications(payment_id,invoice_id,applied_on,cents) VALUES (?,?,?,?)"
     expected = fields.get("expected_credit")
     if not row or type(expected) is not int or expected != row[2] or amount > row[2]:
         raise ValueError("Refresh and check the available customer credit.")
     if day < row[1]:
         raise ValueError("Apply credit on or after the payment date.")
     check_application(db, invoice, day, amount, fields.get("expected_balance"), row[0])
-    db.execute("INSERT INTO credit_applications(payment_id,invoice_id,applied_on,cents) VALUES (?,?,?,?)",
-               (payment, invoice, day, amount))
+    db.execute(insert, (key, invoice, day, amount))
 
 
 def unapply_credit(db, fields):
-    if not db.execute("DELETE FROM credit_applications WHERE id=?", (identifier(fields.get("id")),)).rowcount:
+    key = identifier(fields.get("id"))
+    if "opening_credit_id" in fields:
+        deleted = db.execute("DELETE FROM opening_applications WHERE id=? AND credit_id=?",
+                             (key, identifier(fields["opening_credit_id"])))
+    else:
+        deleted = db.execute("DELETE FROM credit_applications WHERE id=?", (key,))
+    if not deleted.rowcount:
         raise ValueError("Refresh and check the applied credit.")
 
 
@@ -303,9 +360,12 @@ def listing(db):
             invoice["total"] += row["cents"]
             invoice["balance"] += row["cents"]
     for row in db.execute("""
-        SELECT p.id, a.invoice_id, a.cents, p.paid_on, p.cents AS total_cents, p.invoice_numbers,
+        SELECT p.id, a.invoice_id, a.cents, coalesce(p.paid_on,c.paid_on) AS paid_on,
+               p.cents AS total_cents, p.invoice_numbers, a.opening_credit_id, c.reference AS opening_ref,
                p.credit_cents, p.credit_remaining, a.applied_on, a.application_id,
-               l.account, l.memo FROM payment_summary p JOIN invoice_applications a ON a.payment_id=p.id
+               l.account, l.memo FROM invoice_applications a
+        LEFT JOIN payment_summary p ON a.payment_id=p.id
+        LEFT JOIN opening_credits c ON a.opening_credit_id=c.id
         LEFT JOIN deposit_links d ON d.payment_id = p.id LEFT JOIN bank_lines l ON l.id = d.line_id
         ORDER BY a.applied_on DESC, p.id DESC, a.application_id DESC
     """):
@@ -313,10 +373,14 @@ def listing(db):
         invoice["payments"].append(dict(row))
         invoice["balance"] -= row["cents"]
     credits = [dict(row) for row in db.execute("""
-        SELECT p.id AS payment_id, p.paid_on, p.credit_remaining AS remaining,
+        SELECT p.id AS payment_id, NULL AS opening_credit_id, NULL AS opening_ref, NULL AS first_day,
+               p.paid_on, p.credit_remaining AS remaining,
                c.cents, c.account, i.customer FROM payment_summary p
         JOIN payment_credits c ON c.payment_id=p.id JOIN invoices i ON i.id=p.invoice_id
-        ORDER BY p.paid_on,p.id""")]
+        UNION ALL
+        SELECT NULL, id, reference, date((SELECT day FROM cutover), '+1 day'),
+               paid_on, remaining, cents, account, customer FROM opening_credit_summary
+        ORDER BY paid_on,payment_id,opening_credit_id""")]
     received = db.execute("SELECT coalesce(sum(cents),0) FROM payments").fetchone()[0]
     return {"invoices": list(invoices.values()), "unbilled": unbilled, "credits": credits, "received": received}
 
@@ -383,7 +447,7 @@ def aging(db, end):
     validate_date(end)
     rows = []
     data = listing(db)
-    unused = {c["payment_id"]: c["cents"] for c in data["credits"]}
+    unused = {(c["payment_id"], c["opening_credit_id"]): c["cents"] for c in data["credits"]}
     for inv in data["invoices"]:
         if inv["voided"]:
             continue
@@ -403,16 +467,17 @@ def aging(db, end):
             if payment["applied_on"] <= end:
                 owed -= payment["cents"]
                 if payment["application_id"]:
-                    unused[payment["id"]] -= payment["cents"]
+                    unused[payment["id"], payment["opening_credit_id"]] -= payment["cents"]
         if not owed:
             continue
         due = inv.get("due")
         rows.append(dict(customer=inv["customer"], reference=inv.get("reference") or f'#{inv["id"]}',
                          due=due, disputed=bool(inv.get("disputed")), group=aging_group(end, due), cents=owed))
     for credit in data["credits"]:
-        key = credit["payment_id"]
+        key = credit["payment_id"], credit["opening_credit_id"]
         if credit["paid_on"] <= end and unused[key]:
-            rows.append(dict(customer=credit["customer"], reference=f"Payment #{key}", due=None, disputed=False,
+            ref = credit["opening_ref"] or f"Payment #{credit['payment_id']}"
+            rows.append(dict(customer=credit["customer"], reference=ref, due=None, disputed=False,
                              received_on=credit["paid_on"], group=aging_group(end, credit["paid_on"]),
                              cents=-unused[key]))
     return rows

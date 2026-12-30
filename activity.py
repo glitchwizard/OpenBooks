@@ -6,7 +6,8 @@ from contextlib import contextmanager
 # These are application-owned table names. Never copy attachments or raw imports into the log.
 TABLES = ("expenses", "expense_items", "bank_lines", "bank_decisions", "deposit_links", "receipts", "category_rules",
           "chart", "funding", "invoices", "terms", "time_entries", "payments", "payment_allocations", "earlier_payments", "invoice_income",
-          "payment_credits", "credit_applications", "statements", "coverage", "cleared", "outstanding", "cutover")
+          "payment_credits", "credit_applications", "opening_credits", "opening_applications",
+          "statements", "coverage", "cleared", "outstanding", "cutover")
 OMIT = {"attachment", "file_hash", "token", "source_key"}
 
 

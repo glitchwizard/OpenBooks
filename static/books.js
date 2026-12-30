@@ -173,6 +173,22 @@
         small("For advances use date,amount,reference,applied_on. Enter the date received first and the verified application date last for every row. Both must be through the prior close."), save));
   }
 
+  function bringCredit() {
+    const customer = input(""), reference = input(""), paid = input("", "date"), remaining = input("");
+    paid.max = data.cutoff;
+    const account = select(data.income);
+    if (data.income.includes("Unapplied cash payment income")) account.value = "Unapplied cash payment income";
+    const save = button("Save opening credit", () => submit("credit", {
+      customer: customer.value, reference: reference.value, paid_on: paid.value,
+      amount: remaining.value, account: account.value
+    }, "Opening credit saved"), "primary");
+    return node("details", "card", node("summary", "", caption("Bring forward a customer credit",
+      "Use the unapplied amount already included in cash at " + data.cutoff + ".")),
+      box("filters", field("Customer", customer), field("Original payment reference", reference),
+        field("Receipt date", paid), field("Unused amount ($)", remaining), field("Income account", account)),
+      box("panel book-inputs", small("Enter only the balance still available at the close. Apply it later in Invoices. No new payment or deposit will be recorded."), save));
+  }
+
   function aging() {
     const through = input(end, "date");
     const run = button("Check balances", async () => {
@@ -192,7 +208,8 @@
     });
     page.replaceChildren(box("card filters", field("As of", through), run,
       metric("Outstanding", money(data.aging.reduce((n, r) => n + r.cents, 0)))),
-      card("Days past due", groups), data.cutoff ? bringForward() : panel("Set an opening before bringing forward prior invoices."));
+      card("Days past due", groups), ...(data.cutoff ? [bringForward(), bringCredit()] :
+        [panel("Set an opening before bringing forward invoices or customer credits.")]));
   }
 
   function download(name, rows) {

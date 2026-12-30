@@ -923,6 +923,10 @@
     });
   }
 
+  function creditLabel(credit) {
+    return credit.opening_ref ? "Opening credit " + credit.opening_ref : "Payment #" + (credit.payment_id ?? credit.id);
+  }
+
   function applyCredit(credit, invoices) {
     const target = h("select", { name: "invoice_id", required: true },
       invoices.map(i => new Option((i.reference || "Invoice #" + i.id) + " · " + fmt(i.issued_on) +
@@ -932,16 +936,18 @@
     const invoice = () => invoices[target.selectedIndex];
     function update() {
       applied.value = decimal(Math.min(credit.remaining, invoice().balance));
-      date.lastChild.min = [credit.paid_on, invoice().issued_on].sort().at(-1);
+      date.lastChild.min = [credit.first_day || credit.paid_on, invoice().issued_on].sort().at(-1);
     }
     target.onchange = update;
     update();
     editor("Apply credit", [
-      caption(credit.customer + " · Payment #" + credit.payment_id, money(credit.remaining) + " available"),
+      caption(credit.customer + " · " + creditLabel(credit), money(credit.remaining) + " available"),
       field("Invoice", target), box("pair", field("Amount to apply ($)", applied), date),
-      note("Use the date this credit was applied. The original payment and any deposit match stay in place.")
+      note(credit.opening_ref ? "Use the verified application date on or after " + credit.first_day + ". Opening cash stays unchanged." :
+        "Use the date this credit was applied. The original payment and any deposit match stay in place.")
     ], "Apply credit", fields => ["apply-credit", {
-      payment_id: credit.payment_id, invoice_id: invoice().id, expected_credit: credit.remaining,
+      ...(credit.opening_credit_id ? { opening_credit_id: credit.opening_credit_id } : { payment_id: credit.payment_id }),
+      invoice_id: invoice().id, expected_credit: credit.remaining,
       expected_balance: invoice().balance, amount: fields.amount.trim(), applied_on: fields.applied_on
     }, "Credit applied"]);
   }
@@ -965,11 +971,13 @@
     }
     for (const p of inv.payments) {
       if (p.application_id) {
+        const undo = { id: p.application_id };
+        if (p.opening_credit_id) undo.opening_credit_id = p.opening_credit_id;
         items.push(row(caption("Credit applied " + fmt(p.applied_on),
-          "Payment #" + p.id + " · Received " + fmt(p.paid_on)), price(-p.cents),
+          creditLabel(p) + " · Received " + fmt(p.paid_on)), price(-p.cents),
           action("Undo credit", () => confirmAction("Undo credit application?",
             "Return " + money(p.cents) + " to available credit and reopen that amount on this invoice. The payment and deposit are unchanged.",
-            "Undo credit", "unapply-credit", { id: p.application_id }, "Credit returned"), "plain")));
+            "Undo credit", "unapply-credit", undo, "Credit returned"), "plain")));
         continue;
       }
       const split = p.total_cents !== p.cents;
@@ -1009,8 +1017,12 @@
     });
     const credits = data.credits.filter(c => c.remaining).map(c => {
       const open = data.invoices.filter(i => i.customer === c.customer && !i.voided && i.balance > 0);
-      return row(caption(c.customer + " · Payment #" + c.payment_id, fmt(c.paid_on) + " · " + data.labels[c.account]),
-        price(c.remaining), open.length ? action("Apply credit", () => applyCredit(c, open)) : small("No open invoices"));
+      const remove = c.opening_credit_id && c.remaining === c.cents ? action("Remove", () => confirmAction(
+        "Remove opening credit?", "Remove " + money(c.cents) + " of credit for " + c.customer + " (" + c.opening_ref +
+        ")? Opening cash stays unchanged.", "Remove credit", "remove-credit", { id: c.opening_credit_id },
+        "Opening credit removed"), "plain") : null;
+      return row(caption(c.customer + " · " + creditLabel(c), fmt(c.paid_on) + " · " + data.labels[c.account]),
+        price(c.remaining), open.length ? action("Apply credit", () => applyCredit(c, open)) : small("No open invoices"), remove);
     });
     const net = tally(data.invoices, "balance") - tally(data.credits, "remaining");
     page.replaceChildren(box("card metrics", metric("Unbilled time", money(tally(data.unbilled, "cents"))),
