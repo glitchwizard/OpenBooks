@@ -12,6 +12,11 @@ def valid_label(value, limit=LABEL_LIMIT):
             and (value == "" or bool(value.strip())) and not any(c in value for c in "\r\n\x00"))
 
 
+def imported_id(key):
+    """Only id: keys carry a bank-supplied reference. Batch fingerprints are internal."""
+    return key[3:] if key and key.startswith("id:") else None
+
+
 def identifier(value):
     if type(value) is not int or not 1 <= value < 2**63:
         raise ValueError("Choose a valid record.")

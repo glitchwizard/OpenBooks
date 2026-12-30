@@ -7,7 +7,7 @@ from datetime import date
 
 from expenses import amount_in_cents, validate_date, with_items
 import chart
-from fields import identifier, selection
+from fields import identifier, imported_id, selection
 
 
 def initialize(db):
@@ -56,7 +56,8 @@ def history(db, account):
     return [dict(r) for r in db.execute("""
         SELECT s.*, v.note, v.start, v.outflow, v.inflow, v.count AS checked, v.deferred,
                count(c.line_id) + (SELECT count(*) FROM payment_clearances WHERE statement_id=s.id)
-               + (SELECT count(*) FROM card_repayments WHERE statement_id=s.id) AS entries
+               + (SELECT count(*) FROM card_repayments WHERE statement_id=s.id)
+               + (SELECT count(*) FROM card_credits WHERE statement_id=s.id) AS entries
         FROM statements s
         LEFT JOIN coverage v ON v.statement=s.id
         LEFT JOIN cleared c ON c.statement_id = s.id
@@ -73,8 +74,9 @@ def attach_clearances(db, account, retired, statements, lines):
     """, (account,))}
     # Manual entries may acquire or lose bank evidence after reopening.
     for line in lines:
-        if "payment_id" in line or "repayment_id" in line:
-            fields = ("id", "payment_id", "repayment_id", "posted_on", "memo", "cents")
+        if isinstance(line["id"], str):
+            fields = ("id", "payment_id", "repayment_id", "card_credit_id", "credit_reference",
+                      "posted_on", "memo", "cents")
             identities[line["id"]] = {k: line[k] for k in fields if k in line}
     reviewed = {line["id"]: line["statement_id"] for line in lines}
     active = {s["id"]: {"id": s["id"], "ended_on": s["ended_on"]} for s in statements}
@@ -133,7 +135,32 @@ def repayment_register(db, account):
     """, (account,))]
 
 
+def add_card_credits(db, account, lines, statement_id=None):
+    """Identify the original card row and include its bank offset exactly once."""
+    originals = {r["id"]: r for r in lines if isinstance(r["id"], int)}
+    for row in db.execute("""
+        SELECT b.id, b.source_key, b.memo, b.posted_on, b.cents, b.account, d.target,
+               cc.decision_id, cc.statement_id, linked.id AS bank_id, linked.posted_on AS matched_on
+        FROM card_credits cc JOIN bank_decisions d ON d.id=cc.decision_id
+        JOIN bank_lines b ON b.decision_id=d.id
+        LEFT JOIN bank_decisions match ON match.matched_transfer=d.id
+        LEFT JOIN bank_lines linked ON linked.decision_id=match.id
+        WHERE b.account=? OR d.target=?
+    """, (account, account)):
+        credit = dict(card_credit_id=row["decision_id"], credit_reference=imported_id(row["source_key"]))
+        if account == row["account"]:
+            if row["id"] in originals:
+                originals[row["id"]].update(credit, other_account=row["target"])
+        elif statement_id is None or row["statement_id"] == statement_id:
+            lines.append(dict(credit, id=f"Card credit #{row['decision_id']}", posted_on=row["posted_on"],
+                              memo=row["memo"], cents=-row["cents"], statement_id=row["statement_id"],
+                              other_account=row["account"], bank_id=row["bank_id"], matched_on=row["matched_on"],
+                              later_payment_on=None))
+
+
 def register_order(row):
+    if "card_credit_id" in row and isinstance(row["id"], str):
+        return row["posted_on"], 3, row["card_credit_id"]
     if "repayment_id" in row:
         return row["posted_on"], 2, row["repayment_id"]
     return row["posted_on"], int("payment_id" in row), row.get("payment_id", row["id"])
@@ -146,6 +173,8 @@ def clearing_marks(db):
             "SELECT line_id, payment_id, repayment_id, status, revision FROM clearing_marks"):
         key = line or (f"Payment #{payment}" if payment else f"Repayment #{repayment}")
         marks[key] = status, revision
+    for key, status, revision in db.execute("SELECT decision_id,clearing,revision FROM card_credits"):
+        marks[f"Card credit #{key}"] = status, revision
     return marks
 
 
@@ -175,10 +204,14 @@ def mark(db, fields):
     if row["clearing"] == status:
         return {"clearing": status, "clearing_token": row["clearing_token"]}
     line = key if isinstance(key, int) else None
-    db.execute("""
-        INSERT INTO clearing_marks(line_id,payment_id,repayment_id,status) VALUES (?,?,?,?)
-        ON CONFLICT DO UPDATE SET status=excluded.status, revision=revision+1
-    """, (line, row.get("payment_id"), row.get("repayment_id"), status))
+    if line is None and row.get("card_credit_id"):
+        db.execute("UPDATE card_credits SET clearing=?,revision=revision+1 WHERE decision_id=?",
+                   (status, row["card_credit_id"]))
+    else:
+        db.execute("""
+            INSERT INTO clearing_marks(line_id,payment_id,repayment_id,status) VALUES (?,?,?,?)
+            ON CONFLICT DO UPDATE SET status=excluded.status, revision=revision+1
+        """, (line, row.get("payment_id"), row.get("repayment_id"), status))
     revision = clearing_marks(db)[key][1]
     return {"clearing": status, "clearing_token": clearing_token(account, row, revision)}
 
@@ -192,7 +225,8 @@ def reconcile_data(db, account):
         LEFT JOIN cleared c ON c.line_id = b.id
         LEFT JOIN bank_decisions review ON review.id=b.decision_id
         LEFT JOIN card_repayments rep ON rep.decision_id=review.matched_transfer
-        WHERE b.account = ? AND d.direct_account IS NULL AND rep.decision_id IS NULL
+        LEFT JOIN card_credits cc ON cc.decision_id=review.matched_transfer
+        WHERE b.account = ? AND d.direct_account IS NULL AND rep.decision_id IS NULL AND cc.decision_id IS NULL
           AND (b.decision_id IS NOT NULL OR d.id IS NOT NULL)
         ORDER BY b.posted_on, b.id
     """, (account,))
@@ -204,6 +238,7 @@ def reconcile_data(db, account):
     retired = [dict(json.loads(r[0]), reopened=r[1]) for r in db.execute(
         "SELECT snapshot,reopened FROM retired_statements WHERE account=? ORDER BY id DESC", (account,))]
     reviewed = [dict(r) for r in lines] + direct_register(db, account) + repayment_register(db, account)
+    add_card_credits(db, account, reviewed)
     reviewed.sort(key=register_order)
     marks = clearing_marks(db)
     for row in reviewed:
@@ -234,7 +269,9 @@ def finish(db, fields):
     bank_ids = selection(fields.get("entries"), allow_empty=True)
     payment_ids = selection(fields.get("payment_ids", []), allow_empty=True)
     repayment_ids = selection(fields.get("repayment_ids", []), allow_empty=True)
+    credit_ids = selection(fields.get("card_credit_ids", []), allow_empty=True)
     ids = bank_ids + [f"Payment #{n}" for n in payment_ids] + [f"Repayment #{n}" for n in repayment_ids]
+    ids.extend(f"Card credit #{n}" for n in credit_ids)
     if any(key not in eligible for key in ids):
         raise ValueError("A selection is unavailable. Check the account, date and cleared entries.")
     if opening + sum(eligible[key]["cents"] for key in ids) != closing:
@@ -269,6 +306,8 @@ def finish(db, fields):
                    [(key, i) for i in payment_ids])
     db.executemany("UPDATE card_repayments SET statement_id=? WHERE decision_id=?",
                    [(key, i) for i in repayment_ids])
+    db.executemany("UPDATE card_credits SET statement_id=? WHERE decision_id=?",
+                   [(key, i) for i in credit_ids])
 
 
 def reopen(db, fields):
@@ -282,12 +321,14 @@ def reopen(db, fields):
         WHERE c.statement_id=? ORDER BY b.posted_on,b.id""", (key,))]
     details.extend(r for r in direct_register(db, prior[0]["account"]) if r["statement_id"] == key)
     details.extend(r for r in repayment_register(db, prior[0]["account"]) if r["statement_id"] == key)
+    add_card_credits(db, prior[0]["account"], details, key)
     details.sort(key=register_order)
     db.execute("INSERT INTO retired_statements(id,account,snapshot) VALUES (?,?,?)",
                (key, prior[0]["account"], json.dumps({**prior[0], "lines": details})))
     db.execute("DELETE FROM cleared WHERE statement_id=?", (key,))
     db.execute("DELETE FROM payment_clearances WHERE statement_id=?", (key,))
     db.execute("UPDATE card_repayments SET statement_id=NULL WHERE statement_id=?", (key,))
+    db.execute("UPDATE card_credits SET statement_id=NULL WHERE statement_id=?", (key,))
     db.execute("DELETE FROM statements WHERE id=?", (key,))
 
 

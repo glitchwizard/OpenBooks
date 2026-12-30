@@ -116,9 +116,12 @@ def events(db):
         if income != held:
             yield f"Opening credit {key}", day, f"{ref} · Invoice {invoice}", {held: cents, income: -cents}
     for key, day, account, cents, memo, kind, target, payments, total, direct in db.execute("""
-        SELECT b.id,coalesce(p.later_payment_on,b.posted_on),b.account,b.cents,b.memo,
+        SELECT b.id,coalesce(p.later_payment_on,b.posted_on),b.account,b.cents,
+               CASE WHEN cc.decision_id IS NULL THEN b.memo
+                    ELSE 'Credit Card Credit #' || cc.decision_id || ' · ' || b.memo END,
                d.kind,d.target,p.payment_ids,p.cents,p.direct_account
         FROM bank_lines b LEFT JOIN bank_decisions d ON d.id=b.decision_id
+        LEFT JOIN card_credits cc ON cc.decision_id=d.id
         LEFT JOIN deposit_summary p ON p.line_id=b.id
         WHERE p.id IS NOT NULL OR (d.kind IN ('transfer','income','owner','refund')
                                     AND d.matched_transfer IS NULL)

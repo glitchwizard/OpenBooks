@@ -151,6 +151,10 @@ If only one side of a card repayment has arrived, choose **Record card repayment
 
 When the other row arrives, review it and choose **Match repayment** with the same number. Use **Search within 7 days** if the dates differ. Check the account, amount and references. A match preserves the original posting date. If that side has already been reconciled, reopen its statement before matching. In **Reviewed**, use **Unmatch** to release just the later row. To reverse the repayment, release the later match and reopen any statement that reconciled either side before undoing the first row.
 
+If the original document says **Credit Card Credit** and lists a bank account on the other side, choose **Record card credit** on the positive card row. Select the bank shown on the document. For example, a $36 Studio card credit against Checking reduces the card balance and Checking by $36 on the card date. Both registers show the same credit number and the imported reference when provided. Spending and income stay unchanged. Use **Record a refund** for a purchase return against an expense and **Record card repayment** for a payment. Leave the row pending if the source is unclear.
+
+When the bank withdrawal arrives, choose **Match card credit** after comparing the reference, date, accounts and amount. If both rows are pending, choose **Record card credit with** the correct account to record and match them together. Use **Search within 7 days** for different dates. Reconcile each account separately. **Unmatch** releases the bank evidence and keeps the credit. To undo the credit itself, reopen any affected statements and unmatch the bank row first.
+
 Customer receipts go to **Undeposited payments** by default. If you chose a bank under **Deposit to**, check that register for the manual payment, its statement status and any later bank match. A register entry alone does not prove the bank processed it. A transfer crossing month-end stays in **Transfers in transit** between its two posting dates. Investigate each remaining balance. Leave unexplained rows pending.
 
 ## Close February

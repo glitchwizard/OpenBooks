@@ -7,7 +7,7 @@ from contextlib import contextmanager
 TABLES = ("expenses", "expense_items", "bank_lines", "bank_decisions", "deposit_links", "receipts", "category_rules",
           "chart", "funding", "invoices", "terms", "time_entries", "payments", "payment_allocations", "earlier_payments", "invoice_income",
           "payment_credits", "credit_applications", "opening_credits", "opening_applications",
-          "direct_payments", "payment_clearances", "card_repayments", "clearing_marks",
+          "direct_payments", "payment_clearances", "card_repayments", "card_credits", "clearing_marks",
           "statements", "coverage", "cleared", "outstanding", "cutover")
 OMIT = {"attachment", "file_hash", "token", "source_key"}
 

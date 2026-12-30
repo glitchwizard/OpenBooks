@@ -470,6 +470,110 @@ class ParityTests(LocalServer):
         self.post("bank/undo", decision_id=1)
         self.assertFalse(any(r.get("repayment_id") for r in self.get("reconcile?account=card1")["lines"]))
 
+    def test_card_credit_preserves_type_reference_postings_and_independent_statements(self):
+        self.add_cards()
+        credit = "2024-01-31,Studio credit,36,june-six"
+        debit = "2024-02-01,Withdrawal,-36,b-36"
+        self.upload(credit, "card1")
+        self.assertEqual(self.get("bank?id=1")["card_credit_accounts"], ["Checking", "Savings"])
+        self.post("bank/decide", id=1, kind="record_card_credit", account="Checking")
+        report = "books?start=2024-01-01&end=2024-02-29"
+        entries = self.get(report)["entries"]
+        self.assertCountEqual([(p["day"], p["account"], p["cents"]) for p in entries],
+                              [("2024-01-31", "Checking", -3600), ("2024-01-31", "card1", 3600)])
+        card, = self.get("reconcile?account=card1")["lines"]
+        bank, = self.get("reconcile")["lines"]
+        for row in (card, bank):
+            self.assertEqual((row["card_credit_id"], row["credit_reference"]), (1, "june-six"))
+        self.assertEqual((card["clearing"], bank["clearing"], bank["bank_id"]), ("Unknown", "Uncleared", None))
+        mark = dict(account="Checking", id=bank["id"], token=bank["clearing_token"], clearing="Cleared")
+        self.post("reconcile/mark", **mark)
+        self.post("reconcile/mark", 400, **dict(mark, clearing="Unknown"))
+        self.post("reconcile/finish", account="card1", entries=[1], opening="0", closing="36", ended_on="2024-01-31")
+        self.upload(debit)
+        choice, = self.get("bank?id=2&near=1")["match_transfer"]
+        self.assertEqual((choice["card_credit_id"], choice["repayment_id"], choice["imported_id"]), (1, None, "june-six"))
+        match = dict(id=2, kind="match_transfer", target=1)
+        self.post("bank/decide", 400, **match)
+        self.post("bank/decide", near=True, **match)
+        rows = self.get("bank")["lines"]
+        self.assertEqual([(r["card_credit_id"], r["repayment_id"], r["clearing"]) for r in rows],
+                         [(1, None, "Cleared"), (1, None, "Reconciled")])
+        close = dict(account="Checking", entries=[], card_credit_ids=[1], opening="0", closing="-36",
+                     ended_on="2024-02-01", count=1, start="2024-01-01", inflow="0", outflow="36")
+        for wrong in (dict(entries=[2]), dict(ended_on="2024-01-31"), dict(card_credit_ids=[1, 1]),
+                      dict(card_credit_ids=[True]), dict(account="Savings"), dict(card_credit_ids=[], repayment_ids=[1])):
+            self.post("reconcile/finish", 400, **dict(close, **wrong))
+        self.post("reconcile/finish", **close)
+        copy = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(copy)) as target:
+            db.backup(target)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        self.assertEqual(self.upload(credit, "card1")["skipped"], 1)
+        self.assertEqual(self.upload(debit)["skipped"], 1)
+        self.assertEqual(self.get(report)["entries"], entries)
+        self.assertEqual(self.get("reconcile")["history"][0]["entries"], 1)
+        for key in (1, 2):
+            self.post("bank/undo", 400, decision_id=key)
+        self.post("reconcile/reopen", account="Checking", id=2)
+        self.post("bank/undo", decision_id=2)
+        restored, = self.get("reconcile")["lines"]
+        self.assertEqual((restored["id"], restored["bank_id"], restored["clearing"]), (bank["id"], None, "Cleared"))
+        self.assertEqual(self.get(report)["entries"], entries)
+        self.post("bank/undo", 400, decision_id=1)
+        self.post("reconcile/reopen", account="card1", id=1)
+        for account in ("card1", "Checking"):
+            old, = self.get("reconcile?account=" + account)["retired"][0]["lines"]
+            self.assertEqual((old["credit_reference"], old["follow_up"]["state"]), ("june-six", "outstanding"))
+        self.post("bank/undo", decision_id=1)
+        self.assertFalse(self.get("reconcile")["lines"])
+        self.assertTrue(all(not row["kind"] for row in self.get("bank")["lines"]))
+        self.assertEqual(self.get("reconcile")["retired"][0]["lines"][0]["follow_up"]["state"], "unverified")
+
+    def test_card_credit_keeps_equal_repayment_and_refund_separate(self):
+        self.add_cards()
+        self.upload("2024-06-06,Credit,36,c\n2024-06-06,Payment,36,p\n2024-06-06,Return,36,r", "card1")
+        for key, action, code in ((1, "record_card_credit", "Checking"), (2, "record_repayment", "Checking"),
+                                  (3, "refund", "Software")):
+            self.post("bank/decide", id=key, kind=action, account=code)
+        self.upload("2024-06-06,Debit,-36,bank")
+        options = self.get("bank?id=4")["match_transfer"]
+        self.assertEqual([(r["card_credit_id"], r["repayment_id"]) for r in options], [(1, None), (None, 2)])
+        self.post("bank/decide", id=4, kind="match_transfer", target=1)
+        rows = self.get("reconcile")["lines"]
+        self.assertEqual([(r["id"], r["bank_id"]) for r in rows], [("Repayment #2", None), ("Card credit #1", 4)])
+        self.post("bank/undo", 400, decision_id=1)
+        self.post("bank/undo", decision_id=4)
+        self.post("reconcile/finish", account="Checking", entries=[], card_credit_ids=[1], opening="0", closing="-36",
+                  ended_on="2024-06-06", note="One pending row")
+        self.post("bank/decide", 400, id=4, kind="match_transfer", target=1)
+        self.post("bank/undo", 400, decision_id=1)
+        self.post("bank/decide", id=4, kind="match_transfer", target=2)
+        self.assertEqual(self.get("reconcile")["lines"][0]["bank_id"], 4)
+
+    def test_card_credit_requires_active_accounts_direction_and_an_explicit_match(self):
+        self.add_cards()
+        self.upload("2024-06-06,Credit,36,c", "card1")
+        self.upload("2024-06-06,Charge,-20,x", "card1")
+        self.upload("2024-06-06,Deposit,10,in")
+        for n, code in ((1, "card1"), (1, "card2"), (1, "prior"), (1, "Software"), (2, "Checking"), (3, "Savings")):
+            self.post("bank/decide", 400, id=n, kind="record_card_credit", account=code)
+        self.upload("2024-06-07,Debit,-36,out")
+        self.assertNotIn("Checking", self.get("bank?id=1")["card_credit_accounts"])
+        self.post("bank/decide", 400, id=1, kind="record_card_credit", account="Checking")
+        for n, target, near in ((1, 4, False), (1, 2, True), (1, 3, True), (2, 3, True)):
+            self.post("bank/decide", 400, id=n, kind="link_card_credit", target=target, near=near)
+        self.post("bank/decide", id=4, kind="link_card_credit", target=1, near=True)
+        row, = self.get("reconcile")["lines"]
+        self.assertEqual((row["posted_on"], row["matched_on"], row["cents"]), ("2024-06-06", "2024-06-07", -3600))
+        self.assertEqual(row["credit_reference"], "c")
+        self.post("bank/undo", decision_id=2)
+        self.post("bank/decide", 400, id=4, kind="link_card_credit", target=1, near=True)
+        self.post("bank/undo", decision_id=1)
+        self.post("bank/decide", id=1, kind="link_card_credit", target=4, near=True)
+        self.assertEqual(self.get("reconcile")["lines"][0]["card_credit_id"], 3)
+
     def test_record_repayment_card_first_keeps_both_postings_and_separate_locks(self):
         self.add_cards()
         receipt = "2024-01-31,Received,32,c"
