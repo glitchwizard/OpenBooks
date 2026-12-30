@@ -107,6 +107,13 @@ def events(db):
     """):
         if income != held:
             yield f"Credit application {key}", day, f"Payment {payment} · Invoice {invoice}", {held: cents, income: -cents}
+    for key, ref, invoice, day, cents, held, income in db.execute("""
+        SELECT a.id,c.reference,a.invoice_id,a.applied_on,a.cents,c.account,coalesce(i.account,'Services')
+        FROM opening_applications a JOIN opening_credits c ON c.id=a.credit_id
+        LEFT JOIN invoice_income i ON i.invoice=a.invoice_id ORDER BY a.id
+    """):
+        if income != held:
+            yield f"Opening credit {key}", day, f"{ref} · Invoice {invoice}", {held: cents, income: -cents}
     for key, day, account, cents, memo, kind, target, payment in db.execute("""
         SELECT b.id,b.posted_on,b.account,b.cents,b.memo,d.kind,d.target,p.payment_id
         FROM bank_lines b LEFT JOIN bank_decisions d ON d.id=b.decision_id

@@ -46,6 +46,7 @@ PAGES = {"/receipts": "Receipts", "/rules": "Rules", "/reconcile": "Reconcile",
 WRITES = {
     "/history/time": history.restore_time,
     "/books/invoice": billing.bring_forward,
+    "/books/credit": billing.bring_credit,
     "/books/reclassify": ledger.reclassify,
     "/books/open": opening.apply,
     "/books/chart": chart.apply, "/books/fund": ledger.assign,
@@ -56,6 +57,7 @@ WRITES = {
     "/invoices/time": billing.save_time, "/invoices/issue": billing.issue, "/invoices/void": billing.void,
     "/invoices/pay": billing.pay, "/invoices/remove-payment": billing.remove_payment,
     "/invoices/apply-credit": billing.apply_credit, "/invoices/unapply-credit": billing.unapply_credit,
+    "/invoices/remove-credit": billing.remove_credit,
     "/reconcile/finish": statements.finish, "/reconcile/reopen": statements.reopen,
 }
 
