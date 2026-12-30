@@ -159,11 +159,27 @@ class WorkflowTests(LocalServer):
         self.post("invoices/void", id=1)
         check(0, False)
 
-    def test_overdue_disputed_opening_preserves_partial_payment_after_restore(self):
+    def test_opening_terms_do_not_supply_a_due_date_or_allow_invalid_text(self):
+        opening = dict(day="2024-01-31", csv="account,balance,statement\nChecking,100,100\nOwner equity,-100,")
+        self.post("books/open", token=self.post("books/start", **opening)["token"], **opening)
+        fields = dict(customer="Studio", amount="40", issued_on="2024-01-01")
+        for value in (None, 30, "  ", "a\nb", "bad\x00text", "a" * 501):
+            self.post("books/invoice", 400, **fields, reference="A", terms=value)
+        self.assertEqual(self.get("invoices")["invoices"], [])
+        label = "Net 30 · " + "x" * 491
+        self.post("books/invoice", **fields, reference="A", terms=label)
+        self.post("books/invoice", **fields, reference="B", due="2024-01-31")
+        b, a = self.get("invoices")["invoices"]
+        self.assertEqual((a["terms"], a["due"], a["overdue"]), (label, None, False))
+        self.assertEqual((b["terms"], b["due"]), (None, "2024-01-31"))
+        rows = self.get("books?start=2024-01-01&end=2024-02-01")["aging"]
+        self.assertEqual({v["reference"]: v["group"] for v in rows}, {"A": "Missing due date", "B": "1–30"})
+
+    def test_opening_terms_and_disputed_partial_payment_survive_restore(self):
         opening = dict(day="2024-01-31", csv="account,balance,statement\nChecking,100,100\nOwner equity,-100,")
         self.post("books/open", token=self.post("books/start", **opening)["token"], **opening)
         self.post("books/invoice", customer="Studio", reference="W-12", issued_on="2024-01-01",
-                  amount="80", disputed=True, due="2024-01-31", history="date,amount\n2024-01-22,30")
+                  amount="80", disputed=True, terms="Net 30", due="2024-01-31", history="date,amount\n2024-01-22,30")
         copy = self.server.db_path.with_name("disputed.sqlite3")
         with closing(sqlite3.connect(self.server.db_path)) as src, closing(sqlite3.connect(copy)) as dst:
             src.backup(dst)
@@ -172,9 +188,12 @@ class WorkflowTests(LocalServer):
         invoice, = self.get("invoices")["invoices"]
         self.assertTrue(invoice["disputed"])
         self.assertTrue(invoice["overdue"])
+        self.assertEqual(invoice["terms"], "Net 30")
         self.assertEqual((invoice["total"], invoice["balance"]), (8000, 5000))
         self.post("invoices/pay", invoice_id=1, amount="50", expected_balance=5000, paid_on="2024-02-01")
-        self.assertFalse(self.get("invoices")["invoices"][0]["overdue"])
+        paid, = self.get("invoices")["invoices"]
+        self.assertFalse(paid["overdue"])
+        self.assertEqual((paid["terms"], paid["balance"]), ("Net 30", 0))
 
     def test_invoice_due_date_and_aging(self):
         for day, minutes in enumerate((30, 90, 60), 1):

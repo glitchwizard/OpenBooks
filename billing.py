@@ -175,6 +175,13 @@ def income_account(db, invoice, fields):
     db.execute("INSERT INTO invoice_income VALUES (?,?)", (invoice, account))
 
 
+def payment_terms(fields):
+    terms = fields.get("terms", "")
+    if not valid_label(terms):
+        raise ValueError(f"Use one line of up to {LABEL_LIMIT} characters for payment terms or leave them empty.")
+    return terms or None
+
+
 def issue(db, fields):
     issued = fields.get("issued_on")
     validate_date(issued)
@@ -186,11 +193,9 @@ def issue(db, fields):
     if not isinstance(revisions, dict):
         raise ValueError("Refresh and review the selected time entries.")
     reference = fields.get("reference", "")
-    terms = fields.get("terms", "")
     if not valid_label(reference, 160):
         raise ValueError("Use one line of up to 160 characters for the invoice reference or leave it empty.")
-    if not valid_label(terms):
-        raise ValueError(f"Use one line of up to {LABEL_LIMIT} characters for payment terms or leave them empty.")
+    terms = payment_terms(fields)
     reference = reference.strip() or None
     if reference and db.execute("SELECT 1 FROM terms WHERE reference=?", (reference,)).fetchone():
         raise ValueError("This invoice reference is already in use.")
@@ -202,7 +207,7 @@ def issue(db, fields):
     invoice = db.execute("INSERT INTO invoices(customer, issued_on) VALUES (?, ?)", (customer, issued)).lastrowid
     if due or reference or terms:
         db.execute("INSERT INTO terms(invoice,due,reference,payment_terms) VALUES (?,?,?,?)",
-                   (invoice, due, reference, terms or None))
+                   (invoice, due, reference, terms))
     income_account(db, invoice, fields)
     for position, key in enumerate(ids, 1):
         revision = identifier(revisions.get(str(key), 1))
@@ -441,6 +446,7 @@ def bring_forward(db, fields):
     if not close:
         raise ValueError("Verify the opening balances first.")
     ref = required_text(fields, "reference", 80)
+    terms = payment_terms(fields)
     customer = required_text(fields, "customer", 100)
     day = fields.get("issued_on")
     validate_date(day)
@@ -480,8 +486,8 @@ def bring_forward(db, fields):
     if sum(row[1] for row in history) >= cents:
         raise ValueError("Bring forward only invoices with an unpaid balance.")
     key = db.execute("INSERT INTO invoices(customer,issued_on) VALUES (?,?)", (customer, day)).lastrowid
-    db.execute("INSERT INTO terms(invoice,due,reference,brought,disputed) VALUES (?,?,?,?,?)",
-               (key, due, ref, cents, int(fields.get("disputed") is True)))
+    db.execute("INSERT INTO terms(invoice,due,reference,brought,disputed,payment_terms) VALUES (?,?,?,?,?,?)",
+               (key, due, ref, cents, int(fields.get("disputed") is True), terms))
     income_account(db, key, fields)
     db.executemany("INSERT INTO earlier_payments(invoice,day,cents,ref,applied_on) VALUES (?,?,?,?,?)",
                    [(key, *row) for row in history])
