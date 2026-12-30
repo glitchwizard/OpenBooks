@@ -1204,6 +1204,47 @@ class HistoryTests(HistoryCase):
             self.assertEqual(diff["items"][0]["fields"], ["visits"])
             self.assertEqual(diff["differences"], [])
 
+    def test_reviewed_preview_across_pages_with_no_repeated_positions(self):
+        record = self.reviewed_purchase()
+        key = record["id"]
+        checked = record["visits"][0]["rows"][0]
+        plain = dict(date=DAY, cents=2500)
+        first = dict(first=1, last=2, total=4, rows=[plain, checked])
+        second = dict(first=3, last=4, total=4, rows=[dict(plain, preview_ref="birch"), plain])
+        record["visits"] = [first, second]
+        before = self.get()["report"]
+        warning = "Previews at multiple positions · 1"
+        self.assertIn(warning, self.post([record])["warnings"][key])
+        self.assertIn(warning, self.save([record])["warnings"][key])
+        self.restore()
+        detail = self.get("?ref=" + key)
+        version, = detail["versions"]
+        self.assertEqual(version["position_changes"], [])
+        self.assertEqual(version["preview_repeats"], [dict(preview_ref="birch", appearances=[
+            dict(visit=1, position=2), dict(visit=2, position=3)])])
+        self.assertEqual(version["record"], record)
+        self.assertEqual(detail["related"], ["entry:elm"])
+        self.assertEqual(self.save([record])["counts"], {"unchanged": 1})
+        self.assertEqual(self.get()["report"], before)
+
+    def test_reviewed_preview_groups_stay_with_their_own_revision(self):
+        key = "reviewed_receipts:pages"
+        row = dict(date=DAY, cents=2500)
+        a, b = dict(row, preview_ref="leaf"), dict(row, preview_ref="Leaf")
+        first = dict(first=1, last=4, total=4, rows=[a, row, b, row])
+        again = dict(first, rows=[a, a, b, b])
+        record = dict(id=key, date=DAY, visits=[first, first])
+        self.assertFalse(any("multiple positions" in w for w in self.save([record])["warnings"][key]))
+        change = dict(record, visits=[first, again])
+        self.assertIn("Previews at multiple positions · 2", self.save([change], changed=True)["warnings"][key])
+        latest, prior = self.get("?ref=" + key)["versions"]
+        self.assertEqual(prior["preview_repeats"], [])
+        self.assertEqual(latest["preview_repeats"], [
+            dict(preview_ref=ref, appearances=[dict(visit=1, position=n), dict(visit=2, position=n),
+                                               dict(visit=2, position=n + 1)])
+            for ref, n in (("leaf", 1), ("Leaf", 3))])
+        self.assertEqual(latest["position_changes"], [])
+
     def test_reviewed_previews_reject_paths_urls_and_invalid_references(self):
         for value in (None, [], {}, True, 1, "", " ", "file.pdf", "dir/file", "https://example.com/doc",
                       "x?query=1", "x" * 181):

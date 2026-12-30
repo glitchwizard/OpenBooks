@@ -380,6 +380,8 @@ For example, a receipt preview may show `slip-B` while the purchase lists `["sli
 
 If you checked the document in a row's preview, keep its short reference in `preview_ref`. For example, two $25 receipts can show identical text. When `slip-A` and `slip-B` trade places, **Changed positions** flags both rows. Omit the field for an unchecked preview. Seeing a reference for the first time leaves that position unchanged. **Compare** still detects a missing reference in a copy of the same visit.
 
+If `slip-A` ends one page at position 10 and starts the next at position 11, open **Previews at multiple positions**. Choose the reference to compare each visit, position and checked purchase in that saved version. A return visit to position 10 alone won’t trigger the warning. References are case-sensitive. Keep both rows until you can check the originals.
+
 Use up to 180 letters, digits, underscores or hyphens, starting with a letter or digit. Keep the same labels within the list. Never include a URL, file path or access token. A preview reference alone cannot establish an original receipt ID, a purchase link or the contents of a file.
 
 Use `action_label` for the separate action shown on that visit. Omit it if you did not see one. History displays the text without offering an undo command or setting the origin of a working receipt link. **Changed positions** highlights two different observed actions at the same position. Seeing a label for the first time leaves the position unchanged. **Compare** still detects a label added, changed or omitted in a copy of the same visit.
