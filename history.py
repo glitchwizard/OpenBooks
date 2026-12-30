@@ -17,6 +17,8 @@ from source_checks import (DELETED_POSTING, DOCUMENTS, TYPES, check_links, check
                            kind, marked_deleted, received_layout, references, require, reviewed_position_changes, timesheet_key)
 
 LIMIT = 16 * 1024 * 1024
+IMPORT_RECORDS = 10_000
+COMPARE_RECORDS = 2 * IMPORT_RECORDS
 
 
 def initialize(db):
@@ -91,7 +93,11 @@ def plan(db, fields, compare=False, save=False, period=None):
     source = required_text(fields, "source", 120)
     require(identity(db) in (None, source), "Use a separate company copy for another source.")
     rows = fields.get("records")
-    require(isinstance(rows, list) and 0 < len(rows) <= 10000, "Supply 1–10,000 records per batch.")
+    # A comparison needs the complete inventory, including earlier imports.
+    require(not (compare and save), "Comparisons cannot save records.")
+    limit = COMPARE_RECORDS if compare else IMPORT_RECORDS
+    scope = "comparison" if compare else "batch"
+    require(isinstance(rows, list) and 0 < len(rows) <= limit, f"Supply 1–{limit:,} records per {scope}.")
     before = current(db)
     changes, files, problems, invalid = {}, {}, {}, []
     for n, raw in enumerate(rows, 1):

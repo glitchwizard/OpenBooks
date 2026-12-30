@@ -65,6 +65,40 @@ class HistoryCase(LocalServer):
 
 
 class HistoryTests(HistoryCase):
+    def test_compare_two_full_imports_after_restore_without_writing(self):
+        customers = [dict(id=f"customer:{i}", name=f"Shop {i}") for i in range(20000)]
+        self.save(customers[:10000])
+        self.save(customers[10000:])
+        self.restore()
+
+        same = self.post(customers[::-1], "compare")
+        self.assertTrue(same["agrees"])
+        self.assertFalse(same["ready"])
+        self.assertEqual(same["counts"], {"unchanged": 20000})
+
+        changed = customers.copy()
+        changed[9999] = dict(changed[9999], name="Renamed")
+        changed[10000] = dict(id="customer:extra", name="Another shop")
+        result = self.post(changed, "compare")
+        self.assertFalse(result["agrees"])
+        self.assertEqual(result["counts"], {"unchanged": 19998, "changed": 1, "unexpected": 1, "missing": 1})
+        self.assertEqual({r["id"]: r["state"] for r in result["items"] if r["state"] != "unchanged"},
+                         {"customer:9999": "changed", "customer:10000": "unexpected", "customer:extra": "missing"})
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM source_revisions").fetchone()[0], len(customers))
+            self.assertEqual(history.current(db), {row["id"]: row for row in customers})
+
+    def test_comparison_limit_does_not_expand_preview_or_save(self):
+        customer = dict(id="customer:shop", name="Shop")
+        for path in ("preview", "save"):
+            error = self.post([customer] * 10001, path, 400)
+            self.assertIn("10,000", error["error"])
+        error = self.post([customer] * 20001, "compare", 400)
+        self.assertIn("20,000", error["error"])
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            with self.assertRaisesRegex(ValueError, "Comparisons cannot save"):
+                history.plan(db, dict(source="Example", records=[customer]), compare=True, save=True)
+
     def deposit_pair(self, ref, bank, offset, kind="Deposit"):
         first = {"Transaction type": kind, "Transaction date": "01/31/2024", "Account Name": bank,
                  "Debit": "1,200.00", "Credit": "", "Cleared": "Reconciled",
