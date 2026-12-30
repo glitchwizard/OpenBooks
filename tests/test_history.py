@@ -1,7 +1,9 @@
 import base64
+import json
 import sqlite3
 from contextlib import closing
 from copy import deepcopy
+from http.client import HTTPConnection
 
 import history
 import openbooks
@@ -65,25 +67,25 @@ class HistoryCase(LocalServer):
 
 
 class HistoryTests(HistoryCase):
-    def test_compare_two_full_imports_after_restore_without_writing(self):
-        customers = [dict(id=f"customer:{i}", name=f"Shop {i}") for i in range(20000)]
-        self.save(customers[:10000])
-        self.save(customers[10000:])
+    def test_compare_three_full_imports_after_restore_without_writing(self):
+        customers = [dict(id=f"customer:{i}", name=f"Shop {i}") for i in range(30000)]
+        for start in range(0, len(customers), 10000):
+            self.save(customers[start:start + 10000])
         self.restore()
 
         same = self.post(customers[::-1], "compare")
         self.assertTrue(same["agrees"])
         self.assertFalse(same["ready"])
-        self.assertEqual(same["counts"], {"unchanged": 20000})
+        self.assertEqual(same["counts"], {"unchanged": 30000})
 
         changed = customers.copy()
         changed[9999] = dict(changed[9999], name="Renamed")
-        changed[10000] = dict(id="customer:extra", name="Another shop")
+        changed[20000] = dict(id="customer:extra", name="Another shop")
         result = self.post(changed, "compare")
         self.assertFalse(result["agrees"])
-        self.assertEqual(result["counts"], {"unchanged": 19998, "changed": 1, "unexpected": 1, "missing": 1})
+        self.assertEqual(result["counts"], {"unchanged": 29998, "changed": 1, "unexpected": 1, "missing": 1})
         self.assertEqual({r["id"]: r["state"] for r in result["items"] if r["state"] != "unchanged"},
-                         {"customer:9999": "changed", "customer:10000": "unexpected", "customer:extra": "missing"})
+                         {"customer:9999": "changed", "customer:20000": "unexpected", "customer:extra": "missing"})
         with closing(sqlite3.connect(self.server.db_path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM source_revisions").fetchone()[0], len(customers))
             self.assertEqual(history.current(db), {row["id"]: row for row in customers})
@@ -93,11 +95,28 @@ class HistoryTests(HistoryCase):
         for path in ("preview", "save"):
             error = self.post([customer] * 10001, path, 400)
             self.assertIn("10,000", error["error"])
-        error = self.post([customer] * 20001, "compare", 400)
-        self.assertIn("20,000", error["error"])
+        error = self.post([customer] * 30001, "compare", 400)
+        self.assertIn("30,000", error["error"])
         with closing(sqlite3.connect(self.server.db_path)) as db:
             with self.assertRaisesRegex(ValueError, "Comparisons cannot save"):
                 history.plan(db, dict(source="Example", records=[customer]), compare=True, save=True)
+
+    def test_only_comparison_accepts_three_batches_of_bytes(self):
+        for action, mib in (("preview", 16), ("save", 16), ("compare", 48)):
+            # The server rejects an oversized Content-Length before reading the body.
+            error = self.api("POST", path="/api/history/" + action, status=400,
+                             headers={"Content-Length": str(mib * 1024 * 1024 + 1)})
+            self.assertIn("size limit", error["error"])
+
+        customer = dict(id="customer:one", name="One")
+        self.save([customer])
+        # Pad with JSON whitespace to test the exact byte limit independently of record count.
+        body = json.dumps(dict(source="Example", records=[customer])).encode().ljust(48 * 1024 * 1024)
+        with closing(HTTPConnection("127.0.0.1", self.port, timeout=15)) as client:
+            client.request("POST", "/api/history/compare", body, {"Content-Type": "application/json"})
+            response = client.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertTrue(json.loads(response.read())["agrees"])
 
     def deposit_pair(self, ref, bank, offset, kind="Deposit"):
         first = {"Transaction type": kind, "Transaction date": "01/31/2024", "Account Name": bank,

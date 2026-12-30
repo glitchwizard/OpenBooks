@@ -299,6 +299,7 @@
   }
 
   function importer() {
+    const importMiB = 16, compareMiB = 48;
     const file = Object.assign(element("input"), { type: "file", accept: ".json,application/json" });
     const results = block("source-results");
     const status = element("p", "", "error");
@@ -310,8 +311,9 @@
       results.replaceChildren();
       status.textContent = "";
       const chosen = file.files[0];
-      if (!chosen || chosen.size > 16 * 1024 * 1024) {
-        status.textContent = "Choose an OpenBooks history JSON file up to 16 MB.";
+      const maxMiB = action === "compare" ? compareMiB : importMiB;
+      if (!chosen || chosen.size > maxMiB * 1024 * 1024) {
+        status.textContent = `Choose an OpenBooks history JSON file up to ${maxMiB} MiB.`;
         return;
       }
       const text = await chosen.text();
@@ -360,7 +362,8 @@
       } catch (err) { if (current === version) status.textContent = err.message; }
     }
     const box = detail("Import or compare a local copy",
-      panel(small("Use the OpenBooks history format. Compare expects an independent, complete inventory for this source.")),
+      panel(small("Use the OpenBooks history format. Compare expects an independent, complete inventory for this source."),
+        small(`Preview and Save accept up to 10,000 records and ${importMiB} MiB. Compare accepts up to 30,000 records and ${compareMiB} MiB.`)),
       row(label("History package", file), button("Preview", () => run("preview"), "primary"),
         button("Compare", () => run("compare"))), status, results);
     box.className = "card";
