@@ -29,6 +29,10 @@ def initialize_deposits(db):
         if previous:
             db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='deposit_links'", (previous[0],))
     db.execute("CREATE INDEX IF NOT EXISTS deposits_by_line ON deposit_links(line_id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS direct_payments (
+        payment_id INTEGER PRIMARY KEY REFERENCES payments(id) ON DELETE CASCADE,
+        account TEXT NOT NULL REFERENCES chart(code)
+    )""")
     # Bank review, the journal and statements all need one row per credit.
     # The oldest link identifies this decision until the whole set is undone.
     # Keep the imported bank date. A corrected payment dated later cannot
@@ -37,9 +41,12 @@ def initialize_deposits(db):
     db.execute("""CREATE VIEW deposit_summary AS
         SELECT line_id, min(id) AS id, CASE WHEN count(*)=1 THEN min(payment_id) END AS payment_id,
                group_concat(payment_id, ', ') AS payment_ids, sum(cents) AS cents,
+               max(direct_account) AS direct_account,
                max(CASE WHEN paid_on > posted_on THEN paid_on END) AS later_payment_on
-        FROM (SELECT d.id,d.line_id,d.payment_id,p.cents,p.paid_on,b.posted_on FROM deposit_links d
+        FROM (SELECT d.id,d.line_id,d.payment_id,p.cents,p.paid_on,b.posted_on,dp.account AS direct_account
+              FROM deposit_links d
               JOIN payments p ON p.id=d.payment_id JOIN bank_lines b ON b.id=d.line_id
+              LEFT JOIN direct_payments dp ON dp.payment_id=d.payment_id
               ORDER BY d.line_id,d.payment_id)
         GROUP BY line_id""")
 
@@ -299,6 +306,7 @@ def pay(db, fields):
     paid_on = fields.get("paid_on")
     validate_date(paid_on)
     total = amount_in_cents(fields.get("amount"))
+    destination = chart.check(db, fields["deposit_to"], "bank") if "deposit_to" in fields else None
     if "allocations" in fields and ("invoice_id" in fields or "expected_balance" in fields):
         raise ValueError("Choose one invoice or supply separate allocations.")
     parts = fields.get("allocations", [fields])
@@ -321,6 +329,8 @@ def pay(db, fields):
         customer = check_application(db, key, paid_on, amount, part.get("expected_balance"), customer)
     payment = db.execute("INSERT INTO payments(invoice_id, paid_on, cents) VALUES (?, ?, ?)",
                          (keys[0], paid_on, total)).lastrowid
+    if destination:
+        db.execute("INSERT INTO direct_payments VALUES (?,?)", (payment, destination))
     db.executemany("INSERT INTO payment_allocations VALUES (?,?,?)",
                    [(payment, key, amount) for key, amount in zip(keys, amounts)])
     if credit:
@@ -391,6 +401,8 @@ def unapply_credit(db, fields):
 
 def remove_payment(db, fields):
     key = identifier(fields.get("id"))
+    if db.execute("SELECT 1 FROM payment_clearances WHERE payment_id=?", (key,)).fetchone():
+        raise ValueError("Reopen the statement before removing this payment.")
     if db.execute("SELECT 1 FROM credit_applications WHERE payment_id=?", (key,)).fetchone():
         raise ValueError("Undo the credit applications before removing the original payment.")
     if not db.execute("""
@@ -400,13 +412,16 @@ def remove_payment(db, fields):
         raise ValueError("Check the payment and unlink any matched deposit in Bank review first.")
 
 
-def payments_available(db):
+def payments_available(db, include_direct=False):
     return db.execute("""
-        SELECT p.id, p.invoice_id, p.invoice_numbers, p.invoice_labels, i.customer, p.paid_on, p.cents, p.credit_remaining
+        SELECT p.id, p.invoice_id, p.invoice_numbers, p.invoice_labels, i.customer, p.paid_on, p.cents, p.credit_remaining,
+               dp.account AS direct_account, pc.statement_id
         FROM payment_summary p JOIN invoices i ON i.id = p.invoice_id
-        WHERE NOT EXISTS (SELECT 1 FROM deposit_links d WHERE d.payment_id = p.id)
+        LEFT JOIN direct_payments dp ON dp.payment_id=p.id
+        LEFT JOIN payment_clearances pc ON pc.payment_id=p.id
+        WHERE (? OR dp.payment_id IS NULL) AND NOT EXISTS (SELECT 1 FROM deposit_links d WHERE d.payment_id = p.id)
         ORDER BY p.id
-    """)
+    """, (include_direct,))
 
 
 def listing(db):
@@ -446,8 +461,10 @@ def listing(db):
         SELECT p.id, a.invoice_id, a.cents, coalesce(p.paid_on,c.paid_on) AS paid_on,
                p.cents AS total_cents, p.invoice_numbers, p.invoice_labels, a.opening_credit_id, c.reference AS opening_ref,
                p.credit_cents, p.credit_remaining, a.applied_on, a.application_id,
-               l.account, l.memo FROM invoice_applications a
+               l.account, l.memo, dp.account AS direct_account, pc.statement_id FROM invoice_applications a
         LEFT JOIN payment_summary p ON a.payment_id=p.id
+        LEFT JOIN direct_payments dp ON dp.payment_id=p.id
+        LEFT JOIN payment_clearances pc ON pc.payment_id=p.id
         LEFT JOIN opening_credits c ON a.opening_credit_id=c.id
         LEFT JOIN deposit_links d ON d.payment_id = p.id LEFT JOIN bank_lines l ON l.id = d.line_id
         ORDER BY a.applied_on DESC, p.id DESC, a.application_id DESC

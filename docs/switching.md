@@ -147,7 +147,7 @@ date,description,amount,id
 
 Check references before confirming. An equal amount can belong to another transaction. For one customer payment, **Search within 7 days** includes dates before and after the credit. If the payment is dated later, the register uses the payment date. The credit stays outstanding on a statement ending between those dates. For a [combined deposit](walkthrough.md#4-match-the-deposit-without-applying-a-second-payment), choose payments dated on the deposit day or up to seven days earlier.
 
-An unmatched receipt of customer money stays in **Undeposited payments**. A transfer crossing month-end stays in **Transfers in transit** between its two posting dates. Investigate each remaining balance. Leave unexplained rows pending.
+Customer receipts go to **Undeposited payments** by default. If you chose a bank under **Deposit to**, check that register for the manual payment, its statement status and any later bank match. A register entry alone does not prove the bank processed it. A transfer crossing month-end stays in **Transfers in transit** between its two posting dates. Investigate each remaining balance. Leave unexplained rows pending.
 
 ## Close February
 
