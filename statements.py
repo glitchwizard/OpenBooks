@@ -2,7 +2,7 @@
 
 import re
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 
 from expenses import amount_in_cents, validate_date, with_items
@@ -49,6 +49,42 @@ def history(db, account):
     """, (chart.check(db, account, "bank", "card"),))]
 
 
+def attach_clearances(db, account, retired, statements, lines):
+    """Trace released entries in close order, even when several closes share an end date."""
+    if not retired:
+        return
+    identities = {r["id"]: r for r in db.execute("""
+        SELECT id, source_key, posted_on, memo, cents FROM bank_lines WHERE account=?
+    """, (account,))}
+    reviewed = {line["id"]: line["statement_id"] for line in lines}
+    active = {s["id"]: {"id": s["id"], "ended_on": s["ended_on"]} for s in statements}
+    # Statement numbers are allocated on finish. Walking backwards keeps the
+    # nearest later close per row, including closes that were themselves reopened.
+    later = {key: active[sid] for key, sid in reviewed.items() if sid in active}
+    uncertain = set()
+    for report in retired:
+        occurrences = Counter(line["id"] for line in report["lines"])
+        session = {"id": report["id"], "ended_on": report["ended_on"]}
+        for line in report["lines"]:
+            key = line["id"]
+            original = identities.get(key)
+            next_close = later.get(key)
+            current = active.get(reviewed.get(key))
+            if (key in uncertain or occurrences[key] != 1 or original is None
+                    or any(original[k] != line.get(k) for k in original.keys())
+                    or (next_close and next_close["id"] <= report["id"])
+                    or (reviewed.get(key) is not None and current is None)):
+                # A doubtful intermediate close also makes the preceding link uncertain.
+                uncertain.add(key)
+                line["follow_up"] = {"state": "unverified", "next": None, "current": None}
+                continue
+            state = "outstanding" if key in reviewed else "pending"
+            if current:
+                state = "cleared"
+            line["follow_up"] = {"state": state, "next": next_close, "current": current}
+            later[key] = session
+
+
 def reconcile_data(db, account):
     statements = history(db, account)
     lines = db.execute("""
@@ -65,7 +101,9 @@ def reconcile_data(db, account):
     """, (account,))
     retired = [dict(json.loads(r[0]), reopened=r[1]) for r in db.execute(
         "SELECT snapshot,reopened FROM retired_statements WHERE account=? ORDER BY id DESC", (account,))]
-    return {"retired": retired, "history": statements, "lines": [dict(r) for r in lines],
+    reviewed = [dict(r) for r in lines]
+    attach_clearances(db, account, retired, statements, reviewed)
+    return {"retired": retired, "history": statements, "lines": reviewed,
             "pending": [dict(r) for r in pending], "opening": opening[0] if opening else None}
 
 

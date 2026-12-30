@@ -73,6 +73,16 @@ Try an ending balance of `486.24`. The difference is one cent and finishing is d
 
 Only reviewed bank entries dated on or before the end date are selectable. A cleared bank entry is locked. To change a bank decision, reopen statements in reverse order for the affected account. For a transfer, check both accounts.
 
+### Trace an entry after reopening
+
+In **Reconcile**, expand a report under **Previously reopened**. Each row keeps its original amount and row number. Look for that same number in **Completed statements**. The session number identifies a particular close, even if you finished twice for the same date.
+
+For example, suppose two $20 withdrawals both say Sweep. You reopen January and clear only the first withdrawal again. Its **Cleared again** label gives the replacement session. The other withdrawal shows **Outstanding** if it is still reviewed, or **For review** if you undid the bank decision. If the replacement was also reopened, **Next cleared** shows the first subsequent close and **Now** shows the current status.
+
+**Row link unverified** means the saved details cannot establish a reliable match. Check the original statement before relying on it. This comparison uses local bank or card rows. Reports imported into History stay separate.
+
+### Correct a reconciled expense
+
 To correct just the category on a **Reconciled** expense, select the new category in Expenses. Check the purchase, statement and both categories. **Cancel** leaves everything unchanged. **Apply correction** moves the amount between expense categories on the original purchase date. Review the affected period in Reports and the adjustment in Books. The bank posting, statement balance and receipt links stay intact.
 
 ## 6. Trace the monthly total

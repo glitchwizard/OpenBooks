@@ -716,12 +716,22 @@
     const panelNote = s => box("panel", small(s.checked == null ? "Statement coverage unverified" :
       fmt(s.start) + " · Count and totals checked · " + s.checked + " entries · " + money(s.outflow) + " out · " + money(s.inflow) + " in"),
       s.deferred ? small("Outstanding rows at close · " + s.deferred) : null, s.note ? note(s.note) : null);
+    const session = s => "Session #" + s.id + " · " + fmt(s.ended_on);
+    const entryLabel = r => fmt(r.posted_on) + (cardAccount ? " · Card row #" : " · Bank row #") + r.id;
+    function followUp(r) {
+      const { state, next, current } = r.follow_up;
+      if (state === "unverified") return small("Row link unverified");
+      if (current && next?.id === current.id) return small("Cleared again · " + session(current));
+      const status = current ? "Cleared · " + session(current) : state === "pending" ? "For review" : "Outstanding";
+      return [next ? small("Next cleared · " + session(next)) : null, small("Now · " + status)];
+    }
     const history = data.history.map(s => {
-      const detail = h("details", {}, h("summary", {}, caption(fmt(s.ended_on), s.entries + " entries · Opening " +
+      const detail = h("details", {}, h("summary", {}, caption(session(s), s.entries +
+        (s.entries === 1 ? " entry" : " entries") + " · Opening " +
         displayBalance(s.opening)), price(sign * s.closing)));
       detail.append(panelNote(s));
       for (const r of data.lines.filter(line => line.statement_id === s.id)) {
-        detail.append(row(caption(r.memo, fmt(r.posted_on)), price(r.cents)));
+        detail.append(row(caption(r.memo, entryLabel(r)), price(r.cents)));
       }
       if (s.id === prior.id) detail.append(box("panel", action("Reopen statement", () =>
         confirmAction("Reopen latest statement?", "Release the cleared entries for " + account + " on " +
@@ -738,9 +748,9 @@
       card("Entries to check", entries, box("panel between", hint, submit)),
       card("Completed statements", history.length ? history : empty("No completed statements for " + account + ".")),
       data.retired.length ? card("Previously reopened", data.retired.map(s =>
-        h("details", {}, h("summary", {}, caption(fmt(s.ended_on), "Reopened " + s.reopened + " UTC · Opening " +
+        h("details", {}, h("summary", {}, caption(session(s), "Reopened " + s.reopened + " UTC · Opening " +
           displayBalance(s.opening)), price(sign * s.closing)), panelNote(s),
-          s.lines.map(r => row(caption(r.memo, fmt(r.posted_on) + " · #" + r.id), price(r.cents)))))) : "");
+          s.lines.map(r => row(box("caption", strong(r.memo), small(entryLabel(r)), followUp(r)), price(r.cents)))))) : "");
     displayEntries();
   }
 

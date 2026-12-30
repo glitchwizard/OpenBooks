@@ -191,6 +191,93 @@ class ParityTests(LocalServer):
         self.post("books/invoice", 400, reference="P-2", **prior)
         self.assertEqual({i["reference"] for i in self.get("invoices")["invoices"]}, {"P-1", "P-2"})
 
+    def test_reopened_entries_follow_bank_rows_through_equal_closes_and_restore(self):
+        rows = ("2024-01-10,Sweep,-20,A\n2024-01-10,Sweep,-20,B\n"
+                "2024-01-15,Return,20,C\n2024-01-16,Reserve,-20,D")
+        self.upload(rows)
+        for n in range(1, 5):
+            self.post("bank/decide", id=n, kind="record_transfer", account="Savings")
+        jan = dict(account="Checking", ended_on="2024-01-31", opening="100")
+        self.post("reconcile/finish", **jan, closing="60", entries=[1, 2, 3, 4])
+        self.post("reconcile/reopen", account="Checking", id=1)
+        self.post("bank/undo", decision_id=2)
+        self.post("reconcile/finish", **jan, closing="80", entries=[1], note="Keep row two pending")
+        self.post("reconcile/finish", account="Checking", ended_on="2024-02-29",
+                  opening="80", closing="100", entries=[3], note="Review later")
+
+        def read():
+            original = self.get("reconcile")["retired"][-1]
+            self.assertEqual((original["id"], original["closing"]), (1, 6000))
+            return [line["follow_up"] for line in original["lines"]]
+
+        same = dict(id=2, ended_on="2024-01-31")
+        later = dict(id=3, ended_on="2024-02-29")
+        expected = [dict(state="cleared", next=same, current=same),
+                    dict(state="pending", next=None, current=None),
+                    dict(state="cleared", next=later, current=later),
+                    dict(state="outstanding", next=None, current=None)]
+        self.assertEqual(read(), expected)
+        self.post("bank/undo", 400, decision_id=3)
+        self.post("reconcile/reopen", account="Checking", id=3)
+        expected[2] = dict(state="outstanding", next=later, current=None)
+        self.assertEqual(read(), expected)
+        self.post("reconcile/finish", account="Checking", ended_on="2024-03-31",
+                  opening="80", closing="100", entries=[3], note="Still reviewing")
+        current = dict(id=4, ended_on="2024-03-31")
+        expected[2] = dict(state="cleared", next=later, current=current)
+        restored = self.server.db_path.with_name("recleared.sqlite3")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(restored)) as backup:
+            before = list(db.iterdump())
+            db.backup(backup)
+        self.server.db_path = restored
+        openbooks.initialize(restored)
+        self.assertEqual(read(), expected)
+        self.assertEqual(self.get("reconcile")["retired"][0]["lines"][0]["follow_up"],
+                         dict(state="cleared", next=current, current=current))
+        with closing(sqlite3.connect(restored)) as db:
+            self.assertCountEqual(list(db.iterdump()), before)
+        self.assertEqual(self.upload(rows)["added"], 0)
+        self.assertEqual(read(), expected)
+        self.post("bank/undo", 400, decision_id=3)
+
+    def test_reopened_card_uses_its_own_rows_and_leaves_uncertain_links_unverified(self):
+        chart = "code,name,type,parent,active\ncard1,Studio card,card,,yes"
+        self.post("books/chart", csv=chart, token=self.post("books/preview", csv=chart)["token"])
+        close = dict(ended_on="2024-03-31", opening="0", closing="-20")
+        for n, account in enumerate(["Checking", "card1"], 1):
+            self.upload("2024-02-29,Materials,-20,A", account)
+            self.post("bank/decide", id=n, kind="create", category="Other", payee="Shop")
+            self.post("reconcile/finish", account=account, entries=[n], **close)
+        self.post("reconcile/reopen", account="card1", id=2)
+
+        def row():
+            return self.get("reconcile?account=card1")["retired"][0]["lines"][0]
+
+        self.assertEqual(row()["follow_up"], dict(state="outstanding", next=None, current=None))
+        self.post("reconcile/finish", account="card1", entries=[2], **close)
+        self.assertEqual(row()["follow_up"]["current"]["id"], 3)
+        self.assertEqual(row()["cents"], -2000)
+        self.assertEqual(self.get("reconcile")["retired"], [])
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            original = json.loads(db.execute("SELECT snapshot FROM retired_statements").fetchone()[0])
+            for change in [dict(source_key="id:B"), dict(id=1), dict(cents=2000), dict(posted_on="2024-03-01")]:
+                bad = dict(original, lines=[dict(original["lines"][0], **change)])
+                db.execute("UPDATE retired_statements SET snapshot=?", (json.dumps(bad),))
+                db.commit()
+                self.assertEqual(row()["follow_up"], dict(state="unverified", next=None, current=None))
+            db.execute("UPDATE retired_statements SET snapshot=?", (json.dumps(original),))
+            db.commit()
+        self.post("reconcile/reopen", account="card1", id=3)
+        self.post("reconcile/finish", account="card1", entries=[2], **close)
+        with closing(sqlite3.connect(self.server.db_path)) as db:
+            duplicate = json.loads(db.execute("SELECT snapshot FROM retired_statements WHERE id=3").fetchone()[0])
+            duplicate["lines"] *= 2
+            db.execute("UPDATE retired_statements SET snapshot=? WHERE id=3", (json.dumps(duplicate),))
+            db.commit()
+        reports = self.get("reconcile?account=card1")["retired"]
+        self.assertEqual([line["follow_up"]["state"] for r in reports for line in r["lines"]],
+                         ["unverified"] * 3)
+
     def test_payment_crossing_opening_and_reopen_survive_restore(self):
         opening = dict(day="2024-01-31", csv="account,balance,statement\nChecking,160,100\nOwner equity,-160,",
                        carry="account,reference,amount\nChecking,incoming,60")
