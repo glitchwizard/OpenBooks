@@ -76,6 +76,9 @@ textarea {
 }
 .choice:has(:checked) { background: #f3fcf8; border-color: var(--green); }
 .choice input { width: 17px; height: 17px; flex-shrink: 0; margin: 0; accent-color: var(--green); }
+#payment-group { display: grid; min-width: 0; gap: 8px; padding: 0 0 0 12px; margin: 0; border: 0; }
+#payment-group legend { padding: 0 0 8px; font-weight: 600; }
+#payment-total { font-variant-numeric: tabular-nums; padding: 8px 0; }
 #undo-text { overflow-wrap: anywhere; }
 @media (max-width: 850px) {
   .bank-grid { padding: 16px; gap: 11px; grid-template-columns: minmax(0, 1.7fr) 72px minmax(0, 1.4fr) 108px 80px; }

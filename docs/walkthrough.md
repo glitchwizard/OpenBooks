@@ -55,6 +55,10 @@ YYYY-MM-DD,Willow Studio payment,50.00,willow-1
 
 Confirm the import, review the credit and select the payment for Willow Studio. Choose **Match deposit**. The outstanding balance stays at **$70**. The deposit is evidence of the payment already entered.
 
+If the bank combines $60 from Oak Studio and $40 from Elm Studio into a single $100 credit, choose **Combine customer payments**. Check the names, payment numbers, dates and amounts against the deposit record. Select the two receipts and check for **Matches deposit** before choosing **Match payments**. If several sets add up to $100, use the payment references to identify the right set. Leave the row pending when the evidence is unclear.
+
+Review starts with the same day. **Search within 7 days** also includes payments from the preceding week. Open **Reviewed** to see the selected payments together. Clear the $100 credit once on the statement. Undoing a combined match unlinks all its payments and keeps their invoice balances unchanged. Reopen a cleared statement before undoing the match.
+
 You can unlink a deposit in **Reviewed**. To correct an invoice, unlink its deposits, undo its applied payments, then void it. The original invoice remains visible. Its time returns to the unbilled list for corrections.
 
 ## 5. Check the statement

@@ -69,8 +69,8 @@ For example, a customer pays $50 on January 31. Confirm the transaction with the
 Compare actual settlement references with statement deposits. Do two customer receipts of $60 and $40 produce two identifiable credits, one $100 credit or $97 after a $3 fee? Check [how grouped deposits work](https://quickbooks.intuit.com/learn-support/en-us/help-article/bank-deposits/record-make-bank-deposits-quickbooks-online/L2BBZOPdr_US_en_US).
 
 - With two separate credits, match each payment once. A separate $3 debit can be recorded once as an expense. Expect $100 received, $3 expense and $97 more cash. The deposit links leave both customer balances alone.
-- A single $100 batch with a separate fee still needs a many-to-one link. A net $97 batch needs both payment references and evidence for the withheld $3. A future matching process would need to verify the components against the payout, clear the two receipts and account for that fee exactly once. Leave grouped deposits pending. Do not enter the deposit as additional income or guess the fee from the difference.
-- If each actual deposit maps to one receipt, defer grouped matching. If settlement evidence is missing, keep this decision open. A setup screen does not establish how a processor settles.
+- For one $100 credit, [combine the $60 and $40 payments](walkthrough.md#4-match-the-deposit-without-applying-a-second-payment) after verifying both references. Record a separate $3 debit once if it appears on the statement.
+- Leave a $97 net deposit pending. OpenBooks cannot match a payout with a withheld fee. Keep the settlement evidence for both payments and the $3 deduction. Do not record the deposit as more income or guess the fee from the difference.
 
 ## Try a month without a feed
 

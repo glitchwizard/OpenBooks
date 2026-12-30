@@ -7,6 +7,38 @@ from expenses import amount_in_cents, validate_date
 from fields import LABEL_LIMIT, TIME_DESCRIPTION_LIMIT, identifier, required_text, selection, valid_label
 
 
+def initialize_deposits(db):
+    # Older books allowed one payment per line. Keep every link and the high
+    # water mark, including deleted IDs that an old undo dialog may still hold.
+    upgrade = db.execute("""
+        SELECT 1 FROM pragma_index_list('deposit_links') i JOIN pragma_index_info(i.name) c
+        WHERE i."unique" AND c.name='line_id'
+    """).fetchone()
+    table = "new_deposit_links" if upgrade else "deposit_links"
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {table} (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, payment_id INTEGER NOT NULL UNIQUE REFERENCES payments(id),
+            line_id INTEGER NOT NULL REFERENCES bank_lines(id)
+        )
+    """)
+    if upgrade:
+        previous = db.execute("SELECT seq FROM sqlite_sequence WHERE name='deposit_links'").fetchone()
+        db.execute("INSERT INTO new_deposit_links SELECT id, payment_id, line_id FROM deposit_links")
+        db.execute("DROP TABLE deposit_links")
+        db.execute("ALTER TABLE new_deposit_links RENAME TO deposit_links")
+        if previous:
+            db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='deposit_links'", (previous[0],))
+    db.execute("CREATE INDEX IF NOT EXISTS deposits_by_line ON deposit_links(line_id)")
+    # Bank review, the journal and statements all need one row per credit.
+    # The oldest link identifies this decision until the whole set is undone.
+    db.execute("""CREATE VIEW IF NOT EXISTS deposit_summary AS
+        SELECT line_id, min(id) AS id, CASE WHEN count(*)=1 THEN min(payment_id) END AS payment_id,
+               group_concat(payment_id, ', ') AS payment_ids, sum(cents) AS cents
+        FROM (SELECT d.id,d.line_id,d.payment_id,p.cents FROM deposit_links d
+              JOIN payments p ON p.id=d.payment_id ORDER BY d.line_id,d.payment_id)
+        GROUP BY line_id""")
+
+
 def initialize(db):
     db.execute("""
         CREATE TABLE IF NOT EXISTS invoices (
@@ -46,12 +78,7 @@ def initialize(db):
             if column not in columns:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
         db.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {table}_position ON {table}(invoice_id, invoice_position)")
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS deposit_links (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, payment_id INTEGER NOT NULL UNIQUE REFERENCES payments(id),
-            line_id INTEGER NOT NULL UNIQUE REFERENCES bank_lines(id)
-        )
-    """)
+    initialize_deposits(db)
     db.execute("""CREATE TABLE IF NOT EXISTS terms (
         invoice INTEGER PRIMARY KEY REFERENCES invoices(id), due TEXT, reference TEXT UNIQUE,
         brought INTEGER, disputed INTEGER DEFAULT 0)""")
