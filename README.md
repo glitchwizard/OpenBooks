@@ -122,14 +122,14 @@ OpenBooks is an early, single-user bookkeeping app for small businesses. The goa
 | Record a purchase refund | In **Bank review**, select **Record a refund**, choose the original expense category and enter the payee if known. Reports shows the payee, description and original bank text separately. Earlier refunds keep a blank payee. |
 | Explain expenses paid personally by an owner | Run **Reports**, then [compare spending in History](docs/history.md#compare-spending-funded-through-equity). Inspect each original entry and the remaining difference without creating a bank payment. |
 | Compare months and trace spending by category | Expenses shows gross purchases. Reports subtracts recorded refunds. Neither counts transfers or customer payments. |
-| [Invoice time and record full or partial payments](docs/walkthrough.md#3-bill-two-hours-once) | Split one payment across open invoices or [keep the remainder as customer credit](docs/switching.md#keep-credit-for-a-later-invoice). Match the full deposit once. |
+| [Invoice time and record full or partial payments](docs/walkthrough.md#3-bill-two-hours-once) | Split one payment across open invoices or [keep the remainder as customer credit](docs/switching.md#keep-credit-for-a-later-invoice). [Match one deposit to several payments](docs/walkthrough.md#4-match-the-deposit-without-applying-a-second-payment) when the amounts add up exactly. |
 | Bring forward open invoices and view aging | Enter prior payments and due dates separately. Review missing due dates and disputes. |
 | Map accounts and enter verified opening balances | Start in empty books. Prepare the account and balance files manually. Keep the original records. |
 | Inspect a balanced journal and export cash-basis reports | [History](docs/history.md#cash-reports-from-a-journal) uses linked collections, unapplied receipts and verified fiscal openings. Review exclusions, aging and each account against independent records. Working books use calendar years and USD. |
 
 **Considering a switch?** [Preserve a readable archive](docs/archive.md), [compare reviewed receipts](docs/archive.md#compare-reviewed-receipts-with-a-separate-register) and [try a fictional month](docs/switching.md). The example follows a prior check, a card refund, a transfer and a customer payment through three statements and a restored copy. Compare your own books privately before relying on the results.
 
-OpenBooks runs independently of QuickBooks. It has no live bank feed or company sync. It cannot send invoices, process payments, match grouped payouts, file taxes or produce accrual reports.
+OpenBooks runs independently of QuickBooks. It has no live bank feed or company sync. It cannot send invoices, process payments, match payouts with withheld fees, file taxes or produce accrual reports.
 
 ## Your data
 

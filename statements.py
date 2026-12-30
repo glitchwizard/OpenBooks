@@ -89,7 +89,7 @@ def reconcile_data(db, account):
     statements = history(db, account)
     lines = db.execute("""
         SELECT b.id, b.posted_on, b.memo, b.cents, c.statement_id, b.decision_id, d.id AS deposit_id
-        FROM bank_lines b LEFT JOIN deposit_links d ON d.line_id = b.id
+        FROM bank_lines b LEFT JOIN deposit_summary d ON d.line_id = b.id
         LEFT JOIN cleared c ON c.line_id = b.id
         WHERE b.account = ? AND (b.decision_id IS NOT NULL OR d.id IS NOT NULL)
         ORDER BY b.posted_on, b.id

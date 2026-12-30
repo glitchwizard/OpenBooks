@@ -114,16 +114,19 @@ def events(db):
     """):
         if income != held:
             yield f"Opening credit {key}", day, f"{ref} · Invoice {invoice}", {held: cents, income: -cents}
-    for key, day, account, cents, memo, kind, target, payment in db.execute("""
-        SELECT b.id,b.posted_on,b.account,b.cents,b.memo,d.kind,d.target,p.payment_id
+    for key, day, account, cents, memo, kind, target, payments, total in db.execute("""
+        SELECT b.id,b.posted_on,b.account,b.cents,b.memo,d.kind,d.target,p.payment_ids,p.cents
         FROM bank_lines b LEFT JOIN bank_decisions d ON d.id=b.decision_id
-        LEFT JOIN deposit_links p ON p.line_id=b.id
+        LEFT JOIN deposit_summary p ON p.line_id=b.id
         WHERE p.id IS NOT NULL OR (d.kind IN ('transfer','income','owner','refund')
                                     AND d.matched_transfer IS NULL)
     """):
-        if payment:
+        if payments:
+            if total != cents:
+                raise ValueError("The linked payments do not equal the deposit.")
             target = "Undeposited payments"
-            memo = f"Payment {payment} · {memo}"
+            label = "Payments" if "," in payments else "Payment"
+            memo = f"{label} {payments} · {memo}"
         # When one bank entry recorded the whole transfer, its later match
         # has no posting. Only pairs reviewed together use the transit account.
         if kind == "transfer" and target is None:

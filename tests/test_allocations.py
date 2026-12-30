@@ -157,6 +157,106 @@ class AllocationTests(LocalServer):
         self.assertEqual(self.books()["financials"]["income"], 1500)
         self.assertEqual(len(self.get("activity?entity=payment_allocations&action=delete")["events"]), 2)
 
+    def test_grouped_deposit_is_one_credit_after_restore_reimport_and_reopen(self):
+        self.post("invoices/pay", **self.body)  # One receipt spread across two invoices.
+        self.post("invoices/pay", invoice_id=3, amount="20", expected_balance=2000, paid_on="2024-01-31")
+        csv = "date,description,amount,id\n2024-01-31,Combined,105,abc"
+        self.post("bank/import", account="Checking", csv=csv)
+        options = self.get("bank?id=1")
+        self.assertFalse(options["payment"])
+        self.assertEqual([(p["id"], p["customer"], p["cents"]) for p in options["payment_group"]],
+                         [(1, "Studio", 8500), (2, "Shop", 2000)])
+        match = dict(id=1, kind="payment_group", payment_ids=[2, 1])
+        self.post("bank/decide", **match)
+        self.post("bank/decide", 400, **match)
+        row, = self.get("bank")["lines"]
+        self.assertEqual([r["id"] for r in row["payments"]], [1, 2])
+        self.assertEqual((row["kind"], row["payment_id"]), ("payment", None))
+        self.assertEqual(self.get("invoices")["received"], 10500)
+        self.assertTrue(all(i["payments"][0]["account"] == "Checking" for i in self.get("invoices")["invoices"]))
+        self.assertEqual(len(self.get("activity?entity=deposit_links&action=insert")["events"]), 2)
+        journal = self.books()["entries"]
+        self.assertEqual(self.books()["financials"]["income"], 10500)
+        self.assertEqual([(r["account"], r["cents"]) for r in journal if r["source"] == "Bank 1"],
+                         [("Checking", 10500), ("Undeposited payments", -10500)])
+        self.assertEqual(len(self.get("reconcile")["lines"]), 1)
+        self.post("reconcile/finish", account="Checking", ended_on="2024-01-31", opening="0", closing="105", entries=[1])
+        restored = self.server.db_path.with_name("group-copy.sqlite3")
+        with closing(sqlite3.connect(self.server.db_path)) as source, closing(sqlite3.connect(restored)) as db:
+            source.backup(db)
+        self.server.db_path = restored
+        openbooks.initialize(restored)
+        self.assertEqual(self.post("bank/import", account="Checking", csv=csv)["skipped"], 1)
+        saved, = self.get("bank")["lines"]
+        self.assertEqual(saved, dict(row, locked=1))
+        self.assertEqual(self.books()["entries"], journal)
+        for payment in (1, 2):
+            self.post("invoices/remove-payment", 400, id=payment)
+        self.post("bank/undo", 400, deposit_id=row["deposit_id"])
+        self.post("reconcile/reopen", account="Checking", id=1)
+        self.post("bank/undo", deposit_id=row["deposit_id"])
+        self.assertEqual(self.get("bank?id=1"), options)
+        self.assertTrue(all(i["payments"][0]["account"] is None for i in self.get("invoices")["invoices"]))
+        self.assertEqual(self.balances(), {1: 0, 2: 1500, 3: 0})
+        self.assertEqual(sum(r["cents"] for r in self.books()["entries"] if r["account"] == "Checking"), 0)
+        self.post("bank/decide", **match)
+        self.post("bank/undo", 400, deposit_id=row["deposit_id"])
+        self.assertEqual(self.get("bank")["lines"][0]["payments"], row["payments"])
+
+    def test_grouped_deposit_rechecks_equal_choices_dates_and_exact_cents(self):
+        for invoice, balance in enumerate([6000, 4000, 2000], 1):
+            self.post("invoices/pay", invoice_id=invoice, amount="20", expected_balance=balance, paid_on="2024-01-31")
+        self.post("rules/configure", name="Income", priority=10, account="Checking", direction="in",
+                  field="description", operator="contains", pattern="deposit", kind="income",
+                  destination="Services", enabled=True, auto=True)
+        self.post("bank/import", account="Checking", csv="date,description,amount,id\n2024-02-07,Deposit,40,a\n"
+                  "2024-01-31,Short,39.99,b\n2024-02-08,Late,40,c\n2024-01-30,Early,40,d\n"
+                  "2024-01-31,Single,20,e\n2024-01-31,Debit,-40,f")
+        rows = {r["imported_id"]: r for r in self.get("bank")["lines"]}
+        self.assertIsNone(rows["a"]["kind"])  # The rule must not post this as more income.
+        key = rows["a"]["id"]
+        self.assertFalse(self.get(f"bank?id={key}").get("payment_group"))
+        choices = self.get(f"bank?id={key}&near=1")["payment_group"]
+        self.assertEqual([p["id"] for p in choices], [1, 2, 3])
+        chart = "code,name,type,parent,active\ncard1,Studio card,card,,yes"
+        self.post("books/chart", csv=chart, token=self.post("books/preview", csv=chart)["token"])
+        self.post("bank/import", account="card1", csv="date,description,amount,id\n2024-01-31,Card,40,g")
+        match = dict(id=key, kind="payment_group", near=True, payment_ids=[2, 3])
+        rows = {r["imported_id"]: r for r in self.get("bank")["lines"]}
+        for ref in ("b", "c", "d", "f", "g"):
+            self.post("bank/decide", 400, **dict(match, id=rows[ref]["id"]))
+        self.post("bank/decide", 400, **dict(match, near=False))
+        for ids in ([], [1], [1, 1], [1, True], [1, 2, 3], [2, 99], "12"):
+            self.post("bank/decide", 400, **dict(match, payment_ids=ids))
+        self.assertFalse(self.get("reconcile")["lines"])
+        self.post("bank/decide", id=rows["e"]["id"], kind="payment", target=2)
+        self.post("bank/decide", 400, **match)
+        self.assertEqual([p["id"] for p in self.get(f"bank?id={key}&near=1")["payment_group"]], [1, 3])
+        self.post("bank/decide", **dict(match, payment_ids=[1, 3]))
+        self.assertFalse(self.get("bank?id=" + str(rows["b"]["id"])).get("payment_group"))
+        self.assertEqual(self.get("invoices")["received"], 6000)
+        self.assertEqual(self.books()["financials"]["income"], 6000)
+
+    def test_grouped_deposit_upgrade_preserves_single_link_and_retired_ids(self):
+        self.post("invoices/pay", paid_on="2024-01-31", **self.first)
+        self.post("bank/import", account="Checking", csv="date,description,amount,id\n2024-01-31,Studio,60,a")
+        self.post("bank/decide", id=1, kind="payment", target=1)
+        original = self.books()["entries"]
+        with closing(sqlite3.connect(self.server.db_path)) as db, db:
+            db.execute("DROP VIEW deposit_summary")
+            db.execute("DROP TABLE deposit_links")
+            db.execute("""CREATE TABLE deposit_links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, payment_id INTEGER NOT NULL UNIQUE REFERENCES payments(id),
+                line_id INTEGER NOT NULL UNIQUE REFERENCES bank_lines(id))""")
+            db.execute("INSERT INTO deposit_links VALUES (1,1,1)")
+            db.execute("UPDATE sqlite_sequence SET seq=7 WHERE name='deposit_links'")
+        openbooks.initialize(self.server.db_path)
+        self.assertEqual(self.books()["entries"], original)
+        self.post("bank/undo", deposit_id=1)
+        self.post("bank/decide", id=1, kind="payment", target=1)
+        self.assertEqual(self.get("bank")["lines"][0]["deposit_id"], 8)
+        self.post("bank/undo", 400, deposit_id=1)
+
     def test_reject_bad_splits_atomically(self):
         for change in [
             dict(paid_on="2024-01-01"), dict(amount="84.99"), dict(allocations=[]),

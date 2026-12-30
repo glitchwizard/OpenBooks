@@ -13,7 +13,7 @@ import billing
 from expenses import amount_in_cents, check_reviewed_matches, record, validate_date, validated_payee, with_items
 import chart
 import opening
-from fields import TRANSACTION_DESCRIPTION_LIMIT, identifier
+from fields import TRANSACTION_DESCRIPTION_LIMIT, identifier, selection
 
 MAX_FILE = 256 * 1024
 MAX_ROWS = 1000
@@ -179,7 +179,7 @@ def queue(db):
                other.source_key AS paired_key,
                coalesce(c.statement_id, oc.statement_id) AS locked
         FROM bank_lines l
-        LEFT JOIN deposit_links dep ON dep.line_id = l.id
+        LEFT JOIN deposit_summary dep ON dep.line_id = l.id
         LEFT JOIN payment_summary p ON p.id = dep.payment_id
         LEFT JOIN bank_decisions d ON d.id = l.decision_id
         LEFT JOIN expenses e ON e.id = d.expense_id
@@ -190,10 +190,25 @@ def queue(db):
         LEFT JOIN cleared oc ON oc.line_id = other.id AND other.decision_id = l.decision_id
         ORDER BY l.posted_on DESC, l.account, l.id
     """)]
+    groups = {r["id"]: r for r in lines if r["deposit_id"] and not r["payment_id"]}
+    if groups:
+        for item in db.execute("""
+            SELECT d.line_id, p.id, i.customer, p.paid_on, p.cents, p.invoice_labels
+            FROM deposit_links d JOIN payment_summary p ON p.id=d.payment_id
+            JOIN invoices i ON i.id=p.invoice_id ORDER BY d.line_id, p.id
+        """):
+            if item["line_id"] in groups:
+                groups[item["line_id"]].setdefault("payments", []).append(dict(item))
     available = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines if not r["kind"])
     waiting = Counter((r["target"], r["posted_on"], -r["cents"]) for r in lines
                       if r["kind"] == "transfer" and r["target"] and not r["paired_id"])
-    deposits = Counter((r["paid_on"], r["cents"]) for r in billing.payments_available(db))
+    deposits = Counter()
+    by_day = {}
+    for payment in billing.payments_available(db):
+        day, amount = payment["paid_on"], payment["cents"]
+        deposits[day, amount] += 1
+        by_day.setdefault(day, []).append(amount)
+    second = {day: sorted(values)[1] for day, values in by_day.items() if len(values) >= 2}
     rules = {(r["account"], r["normalized"]): r for r in db.execute("SELECT * FROM category_rules")}
     all_rows = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines)
     expenses = Counter((row[0], -row[1], row[2]) for row in db.execute("""
@@ -214,6 +229,8 @@ def queue(db):
         line["matches"] = expenses[day, cents, account] + expenses[day, cents, None]
         if account not in cards:
             line["matches"] += deposits[day, cents]
+            if day in second and cents > second[day]:
+                line["check_group"] = True
         if cents < 0:
             rule = rules.get((account, line["memo"].casefold()))
             line["suggested"] = rule["category"] if rule else None
@@ -252,10 +269,14 @@ def candidates(db, key, near=False):
         result["carry"] = carry
     if line["cents"] > 0 and line["account"] not in chart.codes(db, "card"):
         posted = date.fromisoformat(day)
-        result["payment"] = [dict(p) for p in billing.payments_available(db)
-                             if p["cents"] == line["cents"]
-                             and 0 <= (posted - date.fromisoformat(p["paid_on"])).days <= (7 if near else 0)]
-        result["payment"].sort(key=lambda r: r["paid_on"] != day)
+        eligible = [dict(p) for p in billing.payments_available(db)
+                    if 0 <= (posted - date.fromisoformat(p["paid_on"])).days <= (7 if near else 0)]
+        eligible.sort(key=lambda r: r["paid_on"] != day)
+        result["payment"] = [p for p in eligible if p["cents"] == line["cents"]]
+        # Never guess a subset. A possible batch also holds automatic posting for review.
+        smaller = [p for p in eligible if p["cents"] < line["cents"]]
+        if len(smaller) >= 2:
+            result["payment_group"] = smaller
     return result
 
 
@@ -353,16 +374,25 @@ def decide(db, fields):
                     or len(income_description) > TRANSACTION_DESCRIPTION_LIMIT):
                 raise ValueError(f"Use up to {TRANSACTION_DESCRIPTION_LIMIT} characters for the income line.")
         target_code = chart.check(db, fields.get("account"), "income" if kind == "income" else "expense")
-    elif kind in ("match", "transfer", "payment"):
+    elif kind in ("payment", "payment_group"):
+        ids = [identifier(fields.get("target"))] if kind == "payment" else selection(fields.get("payment_ids"))
+        if kind == "payment_group" and len(ids) < 2:
+            raise ValueError("Select at least two payments for a combined deposit.")
+        options = {p["id"]: p["cents"] for p in candidates(db, line["id"], near).get(kind, [])}
+        if any(key not in options for key in ids):
+            raise ValueError("That match is unavailable. Refresh and check the date, amount and account.")
+        if sum(options[key] for key in ids) != line["cents"]:
+            raise ValueError("Payments must equal the deposit. Leave any difference pending.")
+        db.execute("UPDATE arrivals SET blocked='Previously reviewed' WHERE line=?", (line["id"],))
+        db.executemany("INSERT INTO deposit_links(payment_id, line_id) VALUES (?, ?)",
+                       [(key, line["id"]) for key in ids])
+        return
+    elif kind in ("match", "transfer"):
         target = identifier(fields.get("target"))
         options = candidates(db, line["id"], near).get(kind, [])
         chosen = next((item for item in options if item["id"] == target), None)
         if chosen is None:
             raise ValueError("That match is unavailable. Refresh and check the date, amount and account.")
-        if kind == "payment":
-            db.execute("UPDATE arrivals SET blocked='Previously reviewed' WHERE line=?", (line["id"],))
-            db.execute("INSERT INTO deposit_links(payment_id, line_id) VALUES (?, ?)", (target, line["id"]))
-            return
         if kind == "match":
             expense_id = target
         else:
@@ -399,7 +429,8 @@ def decide(db, fields):
 
 def undo_deposit(db, key):
     if not db.execute("""
-        DELETE FROM deposit_links WHERE id = ? AND line_id NOT IN (SELECT line_id FROM cleared)
+        DELETE FROM deposit_links WHERE line_id = (SELECT line_id FROM deposit_summary WHERE id = ?)
+        AND line_id NOT IN (SELECT line_id FROM cleared)
     """, (identifier(key),)).rowcount:
         raise ValueError("Check the deposit link or reopen its statement first.")
 

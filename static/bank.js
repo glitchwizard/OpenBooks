@@ -38,6 +38,7 @@ function suggestion(row) {
   if (row.target) return ({ carry: "Opening item", income: "Income", owner: "Owner" })[row.kind]
     + " · " + (row.kind === "carry" ? row.target : accounts.labels[row.target]);
   if (row.kind === "payment") {
+    if (row.payments) return row.payments.length + " payments · One deposit";
     const split = row.invoice_numbers.includes(",");
     const invoices = (split ? "Invoices " : "Invoice ") + row.invoice_labels;
     if (row.credit_remaining) return "Payment #" + row.payment_id + " · " + invoices +
@@ -48,6 +49,7 @@ function suggestion(row) {
   const count = row.transfers + row.matches;
   if (count > 1) return count + " possible matches";
   if (row.similar) return "Check for duplicates";
+  if (row.check_group) return "Check for a combined deposit";
   if (row.transfers) return "Possible transfer";
   if (row.matches) return row.cents > 0 ? "Payment match" : "Expense match";
   if (row.suggested) return "Rule · " + accounts.labels[row.suggested];
@@ -94,6 +96,7 @@ function render() {
         + " → " + row.rule_category));
     }
     label.append(icon, title);
+    for (const payment of row.payments || []) title.append(element("small", paymentLabel(payment)));
     const detail = element("span", suggestion(row), "suggestion");
     if (reviewed) detail.classList.add("done");
     else if (row.similar || row.matches + row.transfers > 1) detail.classList.add("caution");
@@ -172,7 +175,7 @@ function errorText(form, text) {
 
 function updateRuleConfirmation() {
   const rule = active.proposal_rule;
-  const option = $("#choices input:checked");
+  const option = $("#choices input[name=action]:checked");
   const destination = option?.value === "transfer" ? option.dataset.account : $("#posting").value;
   const kind = option?.value === "record_transfer" ? "transfer" : option?.value;
   const matches = rule && kind === rule.kind && destination === rule.destination;
@@ -209,13 +212,60 @@ function choice(kind, id, title, hint, repayment = false, account = "") {
     $("#expense-fields").hidden = $("#expense-description").disabled = kind !== "create";
     $("#apply").textContent = { match: "Match expense", transfer: "Link transfer", create: "Create expense",
       record_transfer: "Record transfer", match_transfer: "Match transfer",
-      payment: "Match deposit", carry: "Clear item", owner: "Confirm equity", income: "Record income", refund: "Record refund" }[kind];
+      payment_group: "Match payments", payment: "Match deposit", carry: "Clear item", owner: "Confirm equity", income: "Record income", refund: "Record refund" }[kind];
     $("#apply").disabled = false;
+    const group = $("#payment-group");
+    if (group) {
+      group.hidden = group.disabled = kind !== "payment_group";
+      if (!group.hidden) updateGroup();
+    }
   };
   const text = element("div", title);
   text.append(element("small", hint));
   label.append(radio, text);
   $("#choices").append(label);
+}
+
+function paymentLabel(p) {
+  return ["Payment #" + p.id, p.customer, money(p.cents), dateLabel(p.paid_on), p.invoice_labels].join(" · ");
+}
+
+function selectedPayments() {
+  return Array.from(document.querySelectorAll("#payment-group input:checked"));
+}
+
+function updateGroup() {
+  const selected = selectedPayments();
+  const total = selected.reduce((sum, input) => sum + Number(input.dataset.cents), 0);
+  const difference = active.cents - total;
+  const exact = selected.length >= 2 && difference === 0;
+  const status = exact ? "Matches deposit" : money(Math.abs(difference)) + (difference > 0 ? " remaining" : " over");
+  $("#payment-total").textContent = selected.length + " selected · " + money(total) + " · " + status;
+  $("#apply").disabled = !exact;
+}
+
+function paymentGroup(payments) {
+  choice("payment_group", "", "Combine customer payments",
+    "Check the payment references against the deposit. Select at least two that add up exactly.");
+  const group = element("fieldset");
+  group.id = "payment-group";
+  group.hidden = group.disabled = true;
+  group.append(element("legend", "Payments in this deposit"));
+  for (const payment of payments) {
+    const label = element("label", undefined, "choice");
+    const input = element("input");
+    input.type = "checkbox";
+    input.value = payment.id;
+    input.dataset.cents = payment.cents;
+    input.onchange = updateGroup;
+    label.append(input, element("span", paymentLabel(payment)));
+    group.append(label);
+  }
+  const total = element("strong");
+  total.id = "payment-total";
+  total.setAttribute("role", "status");
+  group.append(total);
+  $("#choices").append(group);
 }
 
 let reviewRequest = 0;
@@ -252,13 +302,13 @@ async function showReview(row, near = false) {
     row.transferAccounts = data.transfer_accounts || [];
     const recorded = data.match_transfer || [];
     const count = data.match.length + data.transfer.length + recorded.length + (data.payment?.length || 0);
-    if (row.similar || count > 1) {
+    if (row.similar || count > 1 || (count && data.payment_group)) {
       $("#warning").hidden = false;
       $("#warning").textContent = row.similar
         ? "Another bank row has the same account, date and amount. Check for a duplicate before recording a purchase."
         : "Several records fit. Check the details before choosing one.";
     }
-    $("#reason").textContent = count || data.carry
+    $("#reason").textContent = count || data.carry || data.payment_group
       ? "Compare the dates and accounts before linking. Confirm only one decision."
       : row.cents > 0 ? "Check the source before recording a credit. You can leave it pending."
       : near ? "No nearby match found. Check your records before creating an expense." : "No exact match found. Check for a different payment date before creating an expense.";
@@ -299,6 +349,7 @@ async function showReview(row, near = false) {
           (payment.credit_remaining ? " · " + money(payment.credit_remaining) + " credit left" : "") +
           " · Already recorded");
     }
+    if (data.payment_group) paymentGroup(data.payment_group);
     if (row.cents < 0) {
       if (row.suggested) {
         $("#category").value = row.suggested;
@@ -323,7 +374,9 @@ function showUndo(row) {
   active = row;
   errorText($("#undo-form"), "");
   const explanation = {
-    payment: "The deposit will return to review. The customer payment stays on its invoice.",
+    payment: row.payments
+      ? "Unlink all payments in this deposit? The payments stay on their invoices. " + row.payments.map(paymentLabel).join(" / ")
+      : "The deposit will return to review. The customer payment stays on its invoice.",
     transfer: "Both sides of this transfer will return to review. Spending stays the same.",
     match: "The original expense stays in your records. The bank entry will return to review.",
     create: "This removes the expense created from this bank entry, including any category change. The bank entry will return to review.",
@@ -392,7 +445,7 @@ $("#import-form").onsubmit = event => {
 };
 $("#review-form").onsubmit = event => {
   event.preventDefault();
-  const option = $("#choices input:checked");
+  const option = $("#choices input[name=action]:checked");
   if (!option) return;
   const body = { id: active.id, kind: option.value, near: active.near };
   if (!$("#confirm-rule").disabled && $("#confirm-rule").checked) {
@@ -409,12 +462,14 @@ $("#review-form").onsubmit = event => {
       body.category_rule_id = active.suggested_rule_id;
     }
     body.reviewed_matches = active.reviewedMatches;
+  } else if (body.kind === "payment_group") {
+    body.payment_ids = selectedPayments().map(input => Number(input.value));
   } else if (body.kind === "carry") body.ref = option.dataset.id;
   else if (!$("#posting").disabled) body.account = $("#posting").value;
   else body.target = Number(option.dataset.id);
   save(event.target, "decide", body, { match: "Expense matched", transfer: "Transfer linked",
     record_transfer: "Transfer recorded", match_transfer: "Transfer matched",
-    create: "Expense created", payment: "Deposit matched" }[body.kind] || "Entry reviewed");
+    create: "Expense created", payment_group: "Payments matched", payment: "Deposit matched" }[body.kind] || "Entry reviewed");
 };
 $("#undo-form").onsubmit = event => {
   event.preventDefault();
