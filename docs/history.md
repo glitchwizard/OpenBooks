@@ -263,7 +263,11 @@ For a source closing entry dated the day before or the day of the opening, set `
 
 ## Prepare a package
 
-Use one stable source name per database and one unique `type:id` for each original object. Include linked records in the same batch or load their dependencies first. Use up to 10,000 records and 16 MB per request. Keep both sides of a circular relationship, such as billed time and its invoice, together. Reusing an ID updates that record only after review. Omitting a record from an import never deletes it.
+Use one stable source name per database and one unique `type:id` for each original object. Include linked records in the same batch or load their dependencies first. Keep both sides of a circular relationship, such as billed time and its invoice, together. Reusing an ID updates that record only after review. Omitting a record from an import never deletes it.
+
+**Preview** and **Save to history** accept up to 10,000 records per batch. **Compare** checks up to 20,000 records in one complete inventory without saving changes. Each request must fit within 16 MiB (16,777,216 bytes).
+
+For example, after importing two batches of 6,000 records, compare all 12,000 together against an independent copy. Comparing each batch separately would flag the other batch as unexpected. If the complete inventory exceeds either comparison limit, leave full verification open.
 
 Use ISO dates such as `2024-02-01`. Monetary fields and hourly rates are integer US cents. Positive postings are debits. Each register entry needs offsetting credits. Bank rows use positive amounts for money in and negative amounts for money out. Only register entries contribute to the historical cash statements. Original fields beyond those below remain visible in the detail view. Extra metadata does not define new posting behavior. Put other explicit relationships in a `links` array of typed IDs.
 
