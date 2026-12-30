@@ -763,6 +763,18 @@ def check_activity_count(activity, field, actual, label, linked_label, warnings)
                         "Check the original invoice activity.")
 
 
+def check_send_posting(records, event, invoice, refs, warnings):
+    expected = records[invoice].get("entry")
+    if not expected or expected in refs:
+        return
+    for ref in refs:
+        if kind(ref) == "entry" and records[ref]["kind"].strip().casefold() == "invoice":
+            note = (f"Check {event}. The send links to {ref}. "
+                    f"The journal entry for {invoice} is {expected}.")
+            warnings[event].append(note)
+            warnings[invoice].append(note)
+
+
 def check_last_send_date(activity, dates, warnings):
     recorded = activity.get("last_sent_date") if isinstance(activity, dict) else None
     if recorded is None:
@@ -988,7 +1000,9 @@ def check_links(records, refs, chart, problems, warnings):
                             warnings[item["time"]].append(note)
             elif entity == "activity":
                 if "sent_invoice" in row:
-                    invoice_sends[row["sent_invoice"]].append(row["date"])
+                    invoice = row["sent_invoice"]
+                    invoice_sends[invoice].append(row["date"])
+                    check_send_posting(records, key, invoice, refs[key], warnings)
                 for field in ("audit_payment", "audit_entry"):
                     if field in row:
                         audit_events[row[field]].append(row)
