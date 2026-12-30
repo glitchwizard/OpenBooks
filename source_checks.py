@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 
 from expenses import validate_date
-from fields import TIME_DESCRIPTION_LIMIT, required_text, valid_service_text
+from fields import TIME_DESCRIPTION_LIMIT, required_text, valid_label
 
 TYPES = ("account", "customer", "vendor", "entry", "bank", "receipt", "bill", "attachment", "attachment_list",
          "reviewed_receipts", "rule", "time", "timesheet", "invoice", "payment", "deposit", "statement",
@@ -65,7 +65,7 @@ def check_time(row, warning, *, observation=False):
             warning("Original description exceeds the invoice editor limit. Preserved in History only.")
     if row.get("status") == "unbilled":
         for field, label in (("service_customer_label", "Service customer"), ("service", "Service name")):
-            if row.get(field) is not None and not valid_service_text(row[field]):
+            if row.get(field) is not None and not valid_label(row[field]):
                 warning(label + " cannot be copied to the time editor. Preserved in History only.")
     complete = True
     for field, label in (("minutes", "Minutes"), ("rate", "Hourly rate"), ("cents", "Amount")):

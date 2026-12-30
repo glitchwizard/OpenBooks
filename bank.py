@@ -160,7 +160,7 @@ def queue(db):
         SELECT l.id, l.account, l.posted_on, l.memo, l.bank_text, l.source_key, l.cents, l.decision_id,
                CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
                d.target, d.income_description, dep.id AS deposit_id, dep.payment_id, p.invoice_id, p.invoice_numbers,
-               p.credit_remaining,
+               p.invoice_labels, p.credit_remaining,
                CASE WHEN d.kind='refund' THEN d.refund_payee
                     WHEN d.kind IN ('income','transfer') THEN d.recorded_name ELSE e.payee END AS payee,
                d.category_rule_id, d.rule_account, d.rule_memo, d.rule_category,

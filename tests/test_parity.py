@@ -179,6 +179,18 @@ class ParityTests(LocalServer):
         self.assertEqual(rows("2024-03-01"), [(-1500, "Current"), (8000, "Missing due date")])
         self.assertEqual(rows("2024-03-31"), [(6500, "Missing due date")])
 
+    def test_working_and_opening_invoice_references_cannot_collide(self):
+        opening = dict(day="2024-01-31", csv="account,balance,statement\nChecking,100,100\nOwner equity,-100,")
+        self.post("books/open", token=self.post("books/start", **opening)["token"], **opening)
+        prior = dict(customer="Pine", amount="40", issued_on="2024-01-10")
+        self.post("books/invoice", reference="P-1", **prior)
+        self.post("invoices/time", customer="Pine", worked_on="2024-02-01", description="Work", minutes=60, rate="40")
+        issue = dict(customer="Pine", issued_on="2024-02-02", entries=[1], expected_cents=4000)
+        self.post("invoices/issue", 400, reference="P-1", **issue)
+        self.post("invoices/issue", reference="P-2", **issue)
+        self.post("books/invoice", 400, reference="P-2", **prior)
+        self.assertEqual({i["reference"] for i in self.get("invoices")["invoices"]}, {"P-1", "P-2"})
+
     def test_payment_crossing_opening_and_reopen_survive_restore(self):
         opening = dict(day="2024-01-31", csv="account,balance,statement\nChecking,160,100\nOwner equity,-160,",
                        carry="account,reference,amount\nChecking,incoming,60")

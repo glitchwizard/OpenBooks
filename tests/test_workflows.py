@@ -76,6 +76,58 @@ class WorkflowTests(LocalServer):
         row, = self.get("invoices")["unbilled"]
         self.assertEqual((row["description"], row["revision"]), ("🌲" * 2000, 2))
 
+    def test_references_and_terms_survive_split_payment_deposit_and_restore(self):
+        for n, (ref, terms) in enumerate([("FS-804", "Net 15"), ("FS,901", "First milestone")], 1):
+            self.post("invoices/time", customer="Studio", worked_on="2024-02-01", description="Design",
+                      minutes=60, rate="40")
+            self.post("invoices/issue", customer="Studio", issued_on="2024-02-01", entries=[n],
+                      reference=ref, terms=terms, due="2024-02-16", expected_cents=4000)
+        aging = self.get("books?start=2024-02-01&end=2024-02-17")["aging"]
+        self.assertEqual({(r["reference"], r["group"]) for r in aging}, {("FS-804", "1–30"), ("FS,901", "1–30")})
+        self.post("invoices/pay", amount="65", paid_on=DAY, allocations=[
+            dict(invoice_id=2, amount="25", expected_balance=4000),
+            dict(invoice_id=1, amount="40", expected_balance=4000)])
+        self.upload(DAY + ",Studio,65")
+        candidate, = self.get("bank?id=1")["payment"]
+        self.assertEqual(candidate["invoice_numbers"], "1, 2")
+        self.assertEqual(candidate["invoice_labels"], "FS-804 (#1), FS,901 (#2)")
+        self.post("bank/decide", id=1, kind="payment", target=candidate["id"])
+        copy = self.server.db_path.with_name("references.sqlite3")
+        with closing(sqlite3.connect(self.server.db_path)) as src, closing(sqlite3.connect(copy)) as dst:
+            src.backup(dst)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        line, = self.get("bank")["lines"]
+        self.assertEqual(line["invoice_labels"], candidate["invoice_labels"])
+        two, one = self.get("invoices")["invoices"]
+        self.assertEqual((one["reference"], one["terms"], one["balance"]), ("FS-804", "Net 15", 0))
+        self.assertEqual((two["reference"], two["terms"], two["balance"]), ("FS,901", "First milestone", 1500))
+        for invoice in (one, two):
+            payment, = invoice["payments"]
+            self.assertEqual(payment["invoice_labels"], candidate["invoice_labels"])
+            self.assertEqual(payment["id"], line["payment_id"])
+            self.assertEqual(payment["account"], "Checking")
+
+    def test_invoice_labels_are_optional_and_void_preserves_the_reference(self):
+        self.post("invoices/time", customer="Studio", worked_on=DAY, description="One", minutes=60, rate="40")
+        issue = dict(customer="Studio", issued_on=DAY, entries=[1], expected_cents=4000)
+        for bad in (None, 7, False, [], " ", "a\nb", "\x00"):
+            for key in ("reference", "terms"):
+                self.post("invoices/issue", 400, **issue, **{key: bad})
+        self.post("invoices/issue", 400, **issue, reference="x" * 161)
+        self.post("invoices/issue", 400, **issue, terms="x" * 501)
+        self.post("invoices/issue", **issue, terms="By agreement", reference="0005")
+        row, = self.get("books?start=2024-02-01&end=" + DAY)["aging"]
+        self.assertEqual((row["reference"], row["group"]), ("0005", "Missing due date"))
+        self.post("invoices/void", id=1)
+        self.post("invoices/issue", 400, **issue, reference=" 0005 ")
+        self.post("invoices/issue", **issue, due=DAY, reference="", terms="")
+        latest, original = self.get("invoices")["invoices"]
+        self.assertEqual((original["reference"], original["terms"], original["voided"]), ("0005", "By agreement", 1))
+        self.assertIsNone(latest["reference"])
+        self.assertIsNone(latest["terms"])
+        self.assertEqual(latest["due"], DAY)
+
     def test_invoice_due_date_and_aging(self):
         for day, minutes in enumerate((30, 90, 60), 1):
             self.post("invoices/time", customer="Studio", worked_on=f"2024-02-0{day}",
