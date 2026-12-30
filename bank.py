@@ -80,8 +80,8 @@ def initialize(db):
         decision_id INTEGER PRIMARY KEY REFERENCES bank_decisions(id) ON DELETE CASCADE,
         statement_id INTEGER REFERENCES statements(id)
     )""")
-    # This credit has a bank offset but no repayment or expense refund.
-    # The card import owns the posting. Its manual bank side can clear separately.
+    # The card import owns the credit. A bank offset can clear separately.
+    # An equity offset has no second register entry or match.
     db.execute("""CREATE TABLE IF NOT EXISTS card_credits (
         decision_id INTEGER PRIMARY KEY REFERENCES bank_decisions(id) ON DELETE CASCADE,
         statement_id INTEGER REFERENCES statements(id),
@@ -182,6 +182,7 @@ def queue(db):
                d.target, d.matched_transfer, d.income_description, dep.id AS deposit_id, dep.payment_id,
                dep.later_payment_on, dep.direct_account, rep.decision_id AS repayment_id,
                cc.decision_id AS card_credit_id,
+               (cc.decision_id IS NOT NULL AND coalesce(destination.kind='equity',0)) AS equity_credit,
                p.invoice_id, p.invoice_numbers,
                p.invoice_labels, p.credit_remaining,
                CASE WHEN d.kind='refund' THEN d.refund_payee
@@ -201,6 +202,7 @@ def queue(db):
         LEFT JOIN expenses e ON e.id = d.expense_id
         LEFT JOIN card_repayments rep ON rep.decision_id=coalesce(d.matched_transfer,d.id)
         LEFT JOIN card_credits cc ON cc.decision_id=coalesce(d.matched_transfer,d.id)
+        LEFT JOIN chart destination ON destination.code=d.target
         LEFT JOIN bank_decisions repayment ON repayment.id=rep.decision_id
         LEFT JOIN bank_decisions later ON later.matched_transfer = d.id
         LEFT JOIN bank_lines other ON other.id != l.id
@@ -220,7 +222,7 @@ def queue(db):
                 groups[item["line_id"]].setdefault("payments", []).append(dict(item))
     available = Counter((r["account"], r["posted_on"], r["cents"]) for r in lines if not r["kind"])
     waiting = Counter((r["target"], r["posted_on"], -r["cents"]) for r in lines
-                      if r["kind"] == "transfer" and r["target"] and not r["paired_id"])
+                      if r["kind"] == "transfer" and r["target"] and not r["paired_id"] and not r["equity_credit"])
     deposits = Counter()
     by_day = {}
     for payment in billing.payments_available(db, include_direct=True):
@@ -336,6 +338,7 @@ def transfer_candidates(db, line, near):
         LEFT JOIN card_repayments rep ON rep.decision_id=d.id
         LEFT JOIN card_credits cc ON cc.decision_id=d.id
         WHERE d.kind='transfer' AND d.target=? AND b.account!=d.target
+          AND (cc.decision_id IS NULL OR EXISTS (SELECT 1 FROM chart WHERE code=d.target AND kind='bank'))
           AND abs(julianday(b.posted_on)-julianday(?)) <= ? AND b.cents=?
           AND NOT EXISTS (SELECT 1 FROM bank_decisions m WHERE m.matched_transfer=d.id)
         ORDER BY b.posted_on!=?, b.id
@@ -371,6 +374,7 @@ def recording_options(db, key):
     elif line["account"] in cards and line["cents"] > 0:
         options["repayment_accounts"] = available_banks
         options["card_credit_accounts"] = available_banks
+        options["card_credit_equity"] = [a for a in chart.codes(db, "equity") if a != "Retained earnings"]
     return {k: v for k, v in options.items() if v}
 
 
@@ -403,7 +407,7 @@ def decide(db, fields):
     offset = None
     if credit:
         if fields.get("payee") or rule_choice:
-            raise ValueError("Confirm the card credit and bank account manually.")
+            raise ValueError("Confirm the card credit and offset account manually.")
         if kind == "link_card_credit":
             target = identifier(fields.get("target"))
             pairs = transfer_candidates(db, line, near)["transfer"]
@@ -415,14 +419,14 @@ def decide(db, fields):
                 line, other = other, line
             ids = [line["id"]]
             offset = other["id"]
-            target_code = other["account"]
+            target_code = chart.check(db, other["account"], "bank")
         else:
             target_code = fields.get("account")
             options = recording_options(db, line["id"])
-            if "target" in fields or target_code not in options.get("card_credit_accounts", []):
-                raise ValueError("Choose a bank account and check for an existing row within seven days.")
+            allowed = options.get("card_credit_accounts", []) + options.get("card_credit_equity", [])
+            if "target" in fields or target_code not in allowed:
+                raise ValueError("Choose active owner equity or a bank without an existing match within seven days.")
         chart.check(db, line["account"], "card")
-        chart.check(db, target_code, "bank")
         kind = "transfer"
     elif repayment:
         target_code = fields.get("account")
