@@ -2107,6 +2107,51 @@ class HistoryTests(HistoryCase):
         self.assertEqual(restored["invoice_lists"], result)
         self.assertEqual(restored["report"], original["report"])
 
+    def test_invoice_list_keeps_source_labels_and_paid_terms_separate_from_balances(self):
+        source = {"Sent": "Yes", "Sales printed": "No", "A/R paid": "Paid"}
+        rows = [dict(id="customer:one", name="Elm"), account("Due", "asset"), account("Sales", "income"),
+                invoice("A", "one", 7000, status="paid", entry="entry:A", terms="Earlier agreement"),
+                entry("A", "Due", "Sales", 7000, kind="Invoice", party="customer:one",
+                      transaction_list={**source, "Memo": "Order", "Open balance": "0.00"}),
+                payment("full", "one", "A", 7000, day="2024-02-02"),
+                invoice("B", "one", 1200, terms="", entry="entry:B"),
+                entry("B", "Due", "Sales", 1200, kind="Invoice", party="customer:one",
+                      transaction_list={"Sent": "", "Sales printed": False, "A/R paid": "Unpaid"}),
+                invoice("C", "one", 1800)]
+        self.save(rows)
+        query = "?start=" + DAY + "&end=" + DAY
+        before = self.get(query)
+        rows[3]["terms"] = "Net 30"
+        self.assertEqual(self.save(rows, changed=True)["counts"]["changed"], 1)
+        self.restore()
+        self.assertEqual(self.save(rows[::-1])["counts"], {"unchanged": len(rows)})
+        snapshot = self.get(query)
+        result = snapshot["invoice_lists"]
+        a, b, c = result["items"]
+        self.assertEqual((a["terms"], a["memo"], a["balance"]), ("Net 30", "Order", 0))
+        self.assertEqual(a["source_status"], source)
+        self.assertEqual((b["terms"], b["source_status"]), ("", {"Sent": "", "A/R paid": "Unpaid"}))
+        self.assertEqual((c["terms"], c["source_status"]), (None, {}))
+        self.assertEqual((result["amount"], result["balance"]), (10000, 3000))
+        self.assertEqual([r["number"] for r in result["open_groups"][0]["items"]], ["B", "C"])
+        versions = self.get("?ref=invoice:A")["versions"]
+        self.assertEqual([v["record"]["terms"] for v in versions], ["Net 30", "Earlier agreement"])
+        self.assertEqual(snapshot["report"], before["report"])
+
+    def test_aging_orders_invoices_by_date_reference_and_record_id(self):
+        rows = [dict(id="customer:one", name="Elm"),
+                invoice("B", "one", 1400, reference="Same"),
+                invoice("A", "one", 1200, reference="Same"),
+                invoice("Z", "one", 2000, date="2024-01-30"),
+                invoice("C", "one", 800, reference="First")]
+
+        def aging(items):
+            return history.reports({r["id"]: r for r in items}, DAY, DAY)["aging"]
+
+        ordered = aging(rows)
+        self.assertEqual([r["id"] for r in ordered], ["invoice:Z", "invoice:C", "invoice:A", "invoice:B"])
+        self.assertEqual(ordered, aging(reversed(rows)))
+
     def test_invoice_list_preserves_the_original_memo_and_checks_open_amounts_independently(self):
         rows = [dict(id="customer:a", name="Elm"), account("Due", "asset"), account("Sales", "income")]
         for ref, balance in [("A", "1,200.00"), ("B", "1200.01"), ("C", "1199.99"), ("D", None)]:

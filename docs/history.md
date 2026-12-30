@@ -122,7 +122,11 @@ For example, a $70 invoice issued January 31 and paid February 2 appears in the 
 
 **Open invoices** shows the original and remaining amounts for each invoice, each customer and the whole list. The running balance adds only what remains open, in issue date and reference order. It starts over for each customer, even when two customers have the same name. A $50 invoice with $20 paid followed by a $14 unpaid invoice shows $64 originally invoiced and a running balance of $30, then $44. Check unapplied customer credits separately in **Customer aging**.
 
-The two invoice lists use the latest imported records. Check coverage before relying on the totals. Open any reference to review the source. The invoice list reads the memo from the original journal entry's `transaction_list` when available. The open list uses the saved `terms` on the invoice. A missing term stays unknown even when a due date is available.
+Both invoice lists use the latest imported records. Check coverage before relying on the totals. Open an invoice reference to review the original fields and any earlier versions. The lists show the invoice's saved `terms`, including on paid invoices in the dated list. **No terms** means the saved value was empty. **Terms unknown** means the label was unavailable. A due date alone cannot establish the terms.
+
+The dated list also reads the memo and any text labels for `Sent`, `Sales printed` and `A/R paid` from the linked journal entry's `transaction_list`. A/R means accounts receivable. A blank label shows as **Blank**. Missing labels are omitted. These are original report fields. **Sent** cannot confirm customer receipt, and **A/R paid** does not determine the calculated open amount.
+
+**Customer aging** lists invoices first and credits second. Within each group, rows follow transaction date, reference and original record identifier. Correcting a term keeps the same row position when those fields stay the same.
 
 Review links identify void or disputed invoices, unknown application dates and inconsistent balances. These items stay outside the two lists' totals. If a linked journal entry supplies `Open balance` in `transaction_list`, use two decimal places with optional thousands separators. A mismatch on one invoice needs review even if another invoice offsets it. The lists never change aging or post a payment.
 
