@@ -29,6 +29,53 @@ class WorkflowTests(LocalServer):
         self.post("invoices/time", customer="Studio", worked_on=DAY, minutes=120, rate="60", description="Design")
         self.post("invoices/issue", customer="Studio", issued_on=DAY, entries=[1], expected_cents=12000)
 
+    def test_time_descriptions_survive_edit_invoice_void_and_restore(self):
+        base = dict(customer="Studio", worked_on=DAY, minutes=60, rate="40")
+        prefix = "  First line\n" + "x" * 800
+        for ending in ("A", "B"):
+            self.post("invoices/time", **base, description=prefix + ending)
+        for _ in range(2):
+            self.post("invoices/time", **base, description="", blank_description=True)
+        self.post("invoices/time", **base, id=1, revision=1, description=prefix + "C  ")
+        self.post("invoices/time", **base, id=3, revision=1, description="Revised")
+        self.post("invoices/time", **base, id=3, revision=2, description="", blank_description=True)
+        expected = {1: prefix + "C  ", 2: prefix + "B", 3: "", 4: ""}
+        issue = dict(customer="Studio", issued_on=DAY, entries=list(expected), expected_cents=16000)
+        self.post("invoices/issue", 400, **issue)
+        self.post("invoices/issue", **issue, revisions={"1": 2, "3": 3})
+        self.post("invoices/issue", 400, **issue, revisions={"1": 2, "3": 3})
+        copy = self.server.db_path.with_name("time-copy.sqlite3")
+        with closing(sqlite3.connect(self.server.db_path)) as src, closing(sqlite3.connect(copy)) as dst:
+            src.backup(dst)
+        self.server.db_path = copy
+        openbooks.initialize(copy)
+        view = self.get("invoices")
+        self.assertFalse(view["unbilled"])
+        invoice, = view["invoices"]
+        self.assertEqual(invoice["balance"], 16000)
+        self.assertEqual({t["id"]: t["description"] for t in invoice["entries"]}, expected)
+        self.post("invoices/void", id=invoice["id"])
+        openbooks.initialize(copy)
+        view = self.get("invoices")
+        self.assertEqual({t["id"]: t["description"] for t in view["unbilled"]}, expected)
+        self.assertEqual({t["id"]: t["description"] for t in view["invoices"][0]["entries"]}, expected)
+
+    def test_description_requires_an_explicit_blank_and_rejects_overflow_without_writing(self):
+        base = dict(customer="Studio", worked_on=DAY, minutes=60, rate="40")
+        blank = dict(base, description="", blank_description=True)
+        for change in (dict(description=""), dict(description=" "), dict(description=None),
+                       dict(description="text", blank_description=True), dict(description="x\x00y"),
+                       dict(description="x" * 2001), dict(description="", blank_description=1),
+                       dict(description="", blank_description="true"), dict(blank_description=True)):
+            self.post("invoices/time", 400, **dict(base, **change))
+        for change in (dict(customer=""), dict(worked_on="2024-02-31"), dict(minutes=0), dict(rate="0")):
+            self.post("invoices/time", 400, **dict(blank, **change))
+        self.post("invoices/time", **blank)
+        self.post("invoices/time", **base, id=1, revision=1, description="🌲" * 2000)
+        self.post("invoices/time", 400, **base, id=1, revision=2, description="🌲" * 2001)
+        row, = self.get("invoices")["unbilled"]
+        self.assertEqual((row["description"], row["revision"]), ("🌲" * 2000, 2))
+
     def test_invoice_due_date_and_aging(self):
         for day, minutes in enumerate((30, 90, 60), 1):
             self.post("invoices/time", customer="Studio", worked_on=f"2024-02-0{day}",
