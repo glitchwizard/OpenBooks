@@ -39,6 +39,19 @@ class EvidenceTests(LocalServer):
         return self.post("rules/preview", dict(dict(account="Checking", description="Interest earned",
                                                      direction="in", bank_text=""), **fields))
 
+    def test_first_entry_timing_stays_local_when_comparing_an_automatic_transfer_rule(self):
+        self.save(accounts() + [rule(kind="transfer", name="Move", pattern="Sweep", direction="out",
+                                     destination="account:Savings")])
+        original, = self.get("rules")["source_rules"]
+        self.assertNotIn("post_first", original["definition"])
+        self.post("rules/configure", dict(original["definition"], auto=True, post_first=True))
+        compared, = self.get("rules")["source_rules"]
+        self.assertEqual(compared["differences"], ["local first-entry timing"])
+        result = self.preview(direction="out", description="Sweep")
+        self.assertIn("Post on first entry", result["local"][0]["summary"])
+        self.assertNotIn("Post on first entry", result["original"][0]["summary"])
+        self.assertFalse(self.get("bank")["lines"])
+
     def test_rule_comparison_uses_stable_codes_and_never_posts(self):
         rows = [rule(), rule(id="rule:early", name="First", pattern="interest", priority=1, auto=False),
                 rule(id="rule:off", name="Disabled", priority=2, enabled=False),

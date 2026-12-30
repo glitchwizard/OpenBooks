@@ -16,6 +16,8 @@ def initialize(db):
         field TEXT NOT NULL, operator TEXT NOT NULL, pattern TEXT NOT NULL,
         kind TEXT NOT NULL, destination TEXT NOT NULL REFERENCES chart(code),
         memo TEXT NOT NULL, enabled INTEGER NOT NULL, auto INTEGER NOT NULL)""")
+    if "post_first" not in {r[1] for r in db.execute("PRAGMA table_info(bank_rules)")}:
+        db.execute("ALTER TABLE bank_rules ADD COLUMN post_first INTEGER NOT NULL DEFAULT 0")
     # Freeze the suggestion at arrival. Editing a rule cannot enable it retroactively.
     db.execute("""CREATE TABLE IF NOT EXISTS arrivals(
         line INTEGER PRIMARY KEY REFERENCES bank_lines(id), rule TEXT, blocked TEXT)""")
@@ -68,15 +70,26 @@ def definition(db, data):
 
 def configure(db, data):
     key = identifier(data["id"]) if "id" in data else None
-    values = definition(db, data)
+    # Only the local editor can opt into posting before the opposite bank row.
+    fields = dict(data)
+    post_first = fields.pop("post_first", False)
+    values = definition(db, fields)
+    if type(post_first) is not bool:
+        raise ValueError("Choose whether to record the transfer before the other bank entry arrives.")
+    if post_first:
+        if fields["kind"] != "transfer" or fields.get("auto") is not True:
+            raise ValueError("Recording the first entry requires an automatic bank transfer rule.")
+        chart.check(db, fields["account"], "bank")
+        chart.check(db, fields["destination"], "bank")
+    values = (*values, post_first)
     name, priority = values[:2]
     if db.execute("SELECT 1 FROM bank_rules WHERE (name=? OR priority=?) AND id!=?",
                   (name, priority, key or 0)).fetchone():
         raise ValueError("Choose a unique rule name and priority.")
     if key is None:
-        db.execute("INSERT INTO bank_rules VALUES(NULL,1,?,?,?,?,?,?,?,?,?,?,?,?)", values)
+        db.execute("INSERT INTO bank_rules VALUES(NULL,1,?,?,?,?,?,?,?,?,?,?,?,?,?)", values)
     elif not db.execute("""UPDATE bank_rules SET revision=revision+1, name=?,priority=?,account=?,
-                        direction=?,field=?,operator=?,pattern=?,kind=?,destination=?,memo=?,enabled=?,auto=?
+                        direction=?,field=?,operator=?,pattern=?,kind=?,destination=?,memo=?,enabled=?,auto=?,post_first=?
                         WHERE id=? AND revision=?""", (*values, key, identifier(data.get("revision")))).rowcount:
         raise ValueError("Refresh the rules before changing this version.")
 
@@ -96,7 +109,8 @@ def matches(ordered, line):
 def reason(rule):
     return (f'{rule["name"]} · {rule["field"].replace("_", " ")} {rule["operator"]} '
             f'“{rule["pattern"]}” → {rule["kind"]} · {rule["destination"]}'
-            + (" · " + rule["memo"] if rule["memo"] else ""))
+            + (" · " + rule["memo"] if rule["memo"] else "")
+            + (" · Post on first entry" if rule.get("post_first") else ""))
 
 
 def explain(db, lines):
@@ -140,11 +154,18 @@ def confirm(db, line, fields):
 
 def record_rule(db, line_id, rule, *, manual):
     text = reason(rule)
-    if manual:
+    if manual or rule["post_first"]:
         text = f'Rule #{rule["id"]} v{rule["revision"]} · {rule["account"]} · Bank #{line_id} · {text}'
     db.execute("""INSERT INTO rule_decisions(decision, rule, reason, confirmed_line)
                   SELECT decision_id, ?, ?, ? FROM bank_lines WHERE id=?""",
                (json.dumps(rule), text, line_id if manual else None, line_id))
+
+
+def arrival_snapshot(rule):
+    # Preserve exact matches with pending rows saved before the timing option existed.
+    if rule and not rule["post_first"]:
+        rule = {k: v for k, v in rule.items() if k != "post_first"}
+    return json.dumps(rule, sort_keys=True)
 
 
 def process(db, first):
@@ -163,10 +184,11 @@ def process(db, first):
     for key, row in pending.items():
         matching = list(matches(ordered, row))
         rule = matching[0] if matching else None
+        snapshot = arrival_snapshot(rule)
         if key in fresh:
-            frozen[key] = json.dumps(rule, sort_keys=True)
-            db.execute("INSERT INTO arrivals VALUES (?,?,NULL)", (key, frozen[key]))
-        if rule and rule["auto"] and frozen.get(key) == json.dumps(rule, sort_keys=True):
+            frozen[key] = snapshot
+            db.execute("INSERT INTO arrivals VALUES (?,?,NULL)", (key, snapshot))
+        if rule and rule["auto"] and frozen.get(key) == snapshot:
             plans[key] = (rule, len(matching))
     # Evaluate all conflicts before posting anything in this batch.
     def conflict(row, choices):
@@ -193,7 +215,15 @@ def process(db, first):
                 or rule["destination"] not in active or row["account"] not in active):
             hold = "Check overlapping rules, matches, dates and bank IDs"
         elif transfer and not pairs:
-            continue
+            if not rule["post_first"] or key not in fresh:
+                continue
+            # This entry would post to both accounts on the same date.
+            if db.execute("SELECT 1 FROM statements WHERE account=? AND ended_on>=?",
+                          (rule["destination"], row["posted_on"])).fetchone():
+                hold = "Check the other bank account's closed statement"
+            else:
+                payload["kind"] = "record_transfer"
+                hold = None
         elif transfer:
             other = pending[pairs[0]["id"]]
             back = bank.candidates(db, other["id"], near=True)
@@ -249,6 +279,8 @@ def mapped(db):
             item["definition"] = match
             item["summary"] = reason(match)
             item["differences"] = [k for k in FIELDS if saved[k] != match[k]] if saved else None
+            if saved and saved["post_first"]:
+                item["differences"].append("local first-entry timing")
         except ValueError as exc:
             item["problem"] = str(exc)
     return sorted(rows, key=lambda r: r.get("definition", {}).get("priority", 2**63))

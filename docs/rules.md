@@ -28,6 +28,14 @@ Use a fresh local company. Save this example as a JSON file, then open **History
 2. Under **Rules from History**, choose **Review as new** for **Interest credit**. Review the destination and save with automatic posting off. The saved definition differs from the original in `auto`. Test the credit again to see the local result alongside the two original matches.
 3. In **Activity**, choose dates that include January 5. The unavailable period appears even when only part of it is in the selected range. It contributes zero events. No one is assigned responsibility for a gap.
 
+## Record the first bank entry automatically
+
+In **Rules**, edit a transfer rule between two bank accounts. Check **Automatically post eligible new rows**, then **Record the transfer before the other bank entry arrives**. Save the rule. Existing rules keep waiting for both entries unless you choose this option. Changing either account or direction clears the choice. Card repayments still need both entries.
+
+For example, set up a Checking withdrawal rule for the exact description `Sweep` with Savings as the destination. Import a new $20 sweep with a bank identifier. Both balances change on the withdrawal date. **Reviewed** shows the automatic rule, its version and **Awaiting bank match**. When the deposit arrives, choose **Match recorded transfer** in Savings. Use **Search within 7 days** for different posting dates. **Unmatch** releases only the deposit. Neither action changes balances.
+
+The rule also works with a deposit first. If one eligible opposite row is already available, the usual pair checks apply. Ambiguous matches, overlapping rules, missing bank identifiers and duplicates stay in review. A first entry cannot post automatically when its date falls in a completed statement for either account. Enabling the option leaves older pending rows alone.
+
 ## Confirm a bank rule during review
 
 Open the pending row with the suggestion in **Bank review**. Choose the matching transfer, income or owner action. For a transfer, check the imported identifiers and select the other bank row. If that row has yet to arrive, choose **Record transfer** and confirm the other bank account. A later **Match recorded transfer** links the bank row to this decision. **Unmatch** leaves the original rule confirmation and transfer intact. For income or equity, select the suggested account.
