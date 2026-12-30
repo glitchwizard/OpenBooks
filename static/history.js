@@ -567,6 +567,9 @@
     const note = () => panel(small("Balances include all saved payments, even after " + end +
       ". For balances on that date, use Customer aging."));
     const due = item => item.due ? "Due " + item.due : "Due date unknown";
+    const terms = item => item.terms == null ? "Terms unknown" : item.terms || "No terms";
+    const savedStatus = item => Object.entries(item.source_status)
+      .map(([field, value]) => field + " · " + (value || "Blank")).join("  •  ");
     const amount = item => strong("Open " + money(item.balance));
     const issues = entries => entries.length ? panel(strong("Review · excluded from totals"),
       entries.map(item => row(view(item.id), small(item.date + " · " + item.reason)))) : null;
@@ -574,9 +577,13 @@
     const list = detail("Invoice list by date · " + (criteria.start || "First available") + " through " + end,
       note(), issues(inRange),
       row(strong("Invoices " + money(report.amount)), amount(report)),
-      items.map(item => row(caption(item.number + " · " + data.names[item.customer], item.date + " · " + due(item)),
-        small(item.memo == null ? "Memo unknown" : item.memo || "No memo"), view(item.id),
-        strong(money(item.cents)), amount(item))));
+      items.map(item => {
+        const status = savedStatus(item);
+        return row(caption(item.number + " · " + data.names[item.customer], item.date + " · " + due(item)),
+          block("caption", small(terms(item)), small(item.memo == null ? "Memo unknown" : item.memo || "No memo"),
+            status ? small("Source · " + status) : null),
+          view(item.id), strong(money(item.cents)), amount(item));
+      }));
     const original = cents => small("Original " + money(cents));
     const opened = detail("Open invoices · issued through " + end,
       note(), issues(review),
@@ -585,7 +592,7 @@
       groups.map(group => panel(row(strong(data.names[group.customer]), view(group.customer),
         original(group.original), amount(group)),
         group.items.map(item => row(caption(item.number, item.date + " · " + due(item)),
-          small(item.terms == null ? "Terms unknown" : item.terms || "No terms"), view(item.id),
+          small(terms(item)), view(item.id),
           original(item.cents), amount(item), strong("Running " + money(item.running)))))));
     opened.className = "open-invoices";
     return [list, opened];

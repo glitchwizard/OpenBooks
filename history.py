@@ -346,6 +346,8 @@ def reports(records, start, end, projection=None):
         if kind(key) == "invoice" and r["status"] != "void" and r["cents"] != paid[key]:
             aging.append(aging_row(r, end, r.get("due"), r["cents"] - paid[key]))
     aging.extend(credits)
+    # A new revision can change retrieval order without changing the balance.
+    aging.sort(key=lambda r: (kind(r["id"]) == "payment", r["date"], r["reference"] or "", r["id"]))
     for row in aging:
         row["customer_name"] = records[row["customer"]]["name"]
         customer[row["customer"]] += row["cents"]
@@ -518,13 +520,16 @@ def invoice_lists(records, start, end):
     for invoice in sorted(invoices, key=lambda r: (r["date"], r["reference"], r["id"])):
         key, customer = invoice["id"], invoice["customer"]
         balance = invoice["cents"] - paid[key]
-        reason = invoice_review(invoice, balance, transaction_fields(records, invoice), key in unknown)
+        source = transaction_fields(records, invoice)
+        reason = invoice_review(invoice, balance, source, key in unknown)
         if reason:
             review.append(dict(id=key, date=invoice["date"], reason=reason))
             continue
         terms = invoice.get("terms")
         item = received_document(records, key)
-        item.update(customer=customer, due=invoice.get("due"), balance=balance,
+        status = {field: source[field] for field in ("Sent", "Sales printed", "A/R paid")
+                  if isinstance(source.get(field), str)}
+        item.update(customer=customer, due=invoice.get("due"), balance=balance, source_status=status,
                     terms=terms if isinstance(terms, str) else None)
         if item["date"] >= start:
             items.append(item)
