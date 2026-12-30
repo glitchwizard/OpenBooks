@@ -663,6 +663,9 @@
     const hint = small("");
     const selected = new Set();
     const available = data.lines.filter(r => !r.statement_id);
+    const bookDate = r => r.later_payment_on || r.posted_on;
+    const entryDates = r => r.later_payment_on
+      ? "Bank " + fmt(r.posted_on) + " · In books " + fmt(r.later_payment_on) : fmt(r.posted_on);
 
     function calculate() {
       const before = parseBalance(opening.value);
@@ -677,6 +680,8 @@
       const exceptions = data.pending.filter(r => r.posted_on <= date.value);
       const unselected = available.filter(r => r.posted_on <= date.value && !selected.has(r.id));
       pending.replaceChildren(...exceptions.map(r => row(caption("Pending · #" + r.id + " " + r.memo, fmt(r.posted_on)), price(r.cents))),
+        ...unselected.filter(r => bookDate(r) > date.value).map(r =>
+          row(caption("Outstanding · #" + r.id + " " + r.memo, entryDates(r)), price(r.cents))),
         small(exceptions.length + " pending · " + unselected.length + " unchecked through the end date"));
       const invalidDate = !date.validity.valid || (prior && date.value <= prior.ended_on);
       submit.disabled = !!invalidDate || delta !== 0;
@@ -686,12 +691,12 @@
 
     function displayEntries() {
       entries.replaceChildren();
-      const visible = available.filter(r => r.posted_on <= date.value);
-      for (const r of available) if (r.posted_on > date.value) selected.delete(r.id);
+      const visible = available.filter(r => bookDate(r) <= date.value);
+      for (const r of available) if (bookDate(r) > date.value) selected.delete(r.id);
       for (const r of visible) {
         const check = h("input", { type: "checkbox", checked: selected.has(r.id) });
         check.onchange = () => { if (check.checked) selected.add(r.id); else selected.delete(r.id); calculate(); };
-        entries.append(h("label", { className: "item pick" }, check, caption(r.memo, fmt(r.posted_on)), price(r.cents)));
+        entries.append(h("label", { className: "item pick" }, check, caption(r.memo, entryDates(r)), price(r.cents)));
       }
       if (!visible.length) entries.append(empty("No reviewed entries through this date. Check Bank review for pending transactions."));
       calculate();
@@ -717,7 +722,7 @@
       fmt(s.start) + " · Count and totals checked · " + s.checked + " entries · " + money(s.outflow) + " out · " + money(s.inflow) + " in"),
       s.deferred ? small("Outstanding rows at close · " + s.deferred) : null, s.note ? note(s.note) : null);
     const session = s => "Session #" + s.id + " · " + fmt(s.ended_on);
-    const entryLabel = r => fmt(r.posted_on) + (cardAccount ? " · Card row #" : " · Bank row #") + r.id;
+    const entryLabel = r => entryDates(r) + (cardAccount ? " · Card row #" : " · Bank row #") + r.id;
     function followUp(r) {
       const { state, next, current } = r.follow_up;
       if (state === "unverified") return small("Row link unverified");
