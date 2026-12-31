@@ -184,6 +184,7 @@ h2 { font-size: 17px; line-height: 24px; font-weight: 620; letter-spacing: -.2px
 }
 #legend strong {
   margin-left: auto;
+  white-space: nowrap;
   font-size: 14px;
   font-weight: 550;
   font-variant-numeric: tabular-nums;

@@ -176,12 +176,13 @@ function renderBreakdown(expenses) {
     segment(100, "#e9eeef", 0);
     legend.append(element("li", "Your categories will appear here.", "no-data"));
   }
-  for (const [name, cents] of [...groups].sort((a, b) => b[1] - a[1])) {
+  for (const [category, cents] of [...groups].sort((a, b) => b[1] - a[1])) {
     const item = element("li");
-    item.style.setProperty("--color", colors[name] || colors.Other);
-    item.append(element("span", name), element("strong", money(cents)));
+    const color = colors[category] || colors.Other;
+    item.style.setProperty("--color", color);
+    item.append(element("span", accountLabels[category]), element("strong", money(cents)));
     legend.append(item);
-    segment(cents / total * 100, colors[name] || colors.Other, groups.size > 1 ? 0.55 : 0);
+    segment(cents / total * 100, color, groups.size > 1 ? 0.55 : 0);
   }
 }
 
