@@ -13,6 +13,12 @@ function bankDescription(row) {
   return row.memo || "No description";
 }
 
+function showDepositMemo(parent, row) {
+  if (row.deposit_memo != null) {
+    parent.append(element("small", row.deposit_memo ? "Deposit memo · “" + row.deposit_memo + "”" : "Deposit memo · Blank"));
+  }
+}
+
 function bankReference(id, imported) {
   return "Bank #" + id + (imported ? " · Imported ID " + imported : "");
 }
@@ -89,6 +95,7 @@ function render() {
     const title = element("div");
     title.append(element("strong", bankDescription(row)), element("small", dateLabel(row.posted_on)));
     if (row.bank_text) title.append(element("small", row.bank_text));
+    showDepositMemo(title, row);
     const reference = transactionReference(row);
     title.append(element("small", reference));
     if (row.payee && (row.kind === "income" || row.kind === "transfer")) {
@@ -311,6 +318,7 @@ async function showReview(row, near = false) {
   summary.append(element("small", row.account + " · " + dateLabel(row.posted_on)));
   summary.append(element("small", transactionReference(row)));
   if (row.bank_text) summary.append(element("small", "Bank text · " + row.bank_text));
+  showDepositMemo(summary, row);
   if (row.proposal) summary.append(element("small", "Suggested · " + row.proposal));
   $("#summary").replaceChildren(summary, element("strong", amountLabel(row.cents)));
   $("#choices").replaceChildren();

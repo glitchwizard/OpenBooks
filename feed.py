@@ -47,7 +47,7 @@ def receive(db, account, snapshot):
         raise ValueError("Check the simulated period.")
     # null denotes explicit confirmation that this period contained no transactions.
     if content is not None:
-        for day, memo, cents, ref, raw in bank.parse_csv(content):
+        for day, _, cents, ref, *_ in bank.parse_csv(content):
             if not ref or not a <= day <= b:
                 raise ValueError("Use bank IDs and dates inside the supplied period.")
             if db.execute("""SELECT 1 FROM bank_lines WHERE account=? AND source_key LIKE 'batch:%'

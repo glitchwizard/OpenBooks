@@ -131,7 +131,8 @@
 
   function entryLabel(r) {
     const memo = r.memo || (r.source.startsWith("Expense ") ? "Unknown payee" : "");
-    const label = memo ? r.source + " · " + memo : r.source;
+    let label = memo ? r.source + " · " + memo : r.source;
+    if (!memo && r.bank_description && r.source.startsWith("Bank ")) label += " · Deposit memo · Blank";
     return [label, r.recorded_name && "Recorded name · " + r.recorded_name,
       r.income_description && "Income line · " + r.income_description].filter(Boolean).join(" · ");
   }

@@ -60,6 +60,20 @@ Save a category rule for the description `Cafe` on Checking with the category Me
 
 Choosing another category leaves the decision manual with no rule attached. If the rule changes while review is open, refresh before accepting the suggestion. OpenBooks leaves earlier decisions without recorded rule details as they were.
 
+## Keep the deposit memo separate
+
+For standalone income, use the optional `deposit_memo` column when the journal memo differs from the bank description. Include a stable `id` for each credit. This example leaves the first memo empty and records “Separate note” on the second deposit.
+
+```csv
+date,description,amount,id,bank_text,deposit_memo
+2026-02-01,Studio interest,12,gain,Narrative 2,
+2026-02-02,Studio interest,17,gain2,Narrative 3,Separate note
+```
+
+Bank rules still see `Studio interest` and the original bank text. Copying the description to the income line leaves the journal memo alone. Check **Bank review**, then **Books → Journal** and **Financials → Export reports**. The two deposits should add $29 to income once.
+
+Omit the column to use the bank description as the memo. Leave it empty on money going out. A repeat import with a different memo, including switching between an empty cell and an omitted column on a credit, stops for review. Verify the original record before retrying.
+
 ## What to check
 
 Each source account needs an explicit local `code`. Check the account and destination before saving a rule. OpenBooks compares definitions with the same name, including the original automatic posting preference. History keeps the original. Copying requires a separate save and starts with automatic posting off.

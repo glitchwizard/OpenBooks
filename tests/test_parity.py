@@ -381,6 +381,75 @@ class ParityTests(LocalServer):
         self.assertEqual([r["income_description"] for r in books["entries"] if r["income_description"]],
                          ["Reviewed", "Reviewed"])
 
+    def test_deposit_memo_is_independent_of_rule_input_and_income_line_after_restore(self):
+        self.rule(copy_description=True)
+        self.upload("2024-01-01,Studio interest,9,legacy")
+        batch = ("date,description,amount,id,bank_text,deposit_memo\n"
+                 "2024-01-02,Studio interest,12,auto,Narrative 2,\n"
+                 "2024-01-03,Studio rental,17,manual,Narrative 3,Separate note")
+        self.post("bank/import", account="Checking", csv=batch)
+        rows = {r["imported_id"]: r for r in self.get("bank")["lines"]}
+        self.assertTrue(rows["auto"]["automatic"])
+        self.assertIsNone(rows["legacy"]["deposit_memo"])
+        self.assertEqual(rows["auto"]["deposit_memo"], "")
+        self.assertEqual(rows["manual"]["deposit_memo"], "Separate note")
+        self.post("bank/decide", id=rows["manual"]["id"], kind="income", account="Interest",
+                  description="Backdrop")
+        path = "books?start=2024-01-01&end=2024-01-31"
+        saved = self.get(path)
+        self.assertEqual(saved["financials"]["income"], 3800)
+        self.assertEqual(len(saved["entries"]), 6)
+        for key, expected in (("legacy", ("Studio interest", "Studio interest", None, "Studio interest")),
+                              ("auto", ("", "Studio interest", "Narrative 2", "Studio interest")),
+                              ("manual", ("Separate note", "Studio rental", "Narrative 3", "Backdrop"))):
+            source = "Bank " + str(rows[key]["id"])
+            self.assertEqual([(r["memo"], r["bank_description"], r["bank_text"], r["income_description"])
+                              for r in saved["entries"] if r["source"] == source], [expected, expected])
+        target = self.server.db_path.with_suffix(".copy")
+        with closing(sqlite3.connect(self.server.db_path)) as db, closing(sqlite3.connect(target)) as copy:
+            db.backup(copy)
+        self.server.db_path = target
+        openbooks.initialize(target)
+        self.assertEqual(self.post("bank/import", account="Checking", csv=batch)["skipped"], 2)
+        self.assertEqual(self.get(path)["entries"], saved["entries"])
+        self.post("bank/undo", decision_id=rows["auto"]["decision_id"])
+        self.post("bank/decide", id=rows["auto"]["id"], kind="income", account="Interest", description="Revised")
+        entries = self.get(path)["entries"]
+        related = [r for r in entries if r["source"] == "Bank " + str(rows["auto"]["id"])]
+        self.assertEqual(len(related), 6)
+        self.assertTrue(all(r["memo"] == "" for r in related))
+        self.assertEqual([r["income_description"] for r in related if r["income_description"]], ["Revised"] * 2)
+
+    def test_deposit_memo_needs_stable_credit_and_conflicts_roll_back(self):
+        header = "date,description,amount,id,deposit_memo\n"
+        original = "2024-01-05,Rental,8,a,"
+        self.post("bank/import", account="Checking", csv=header + original)
+        for bad in ("2024-01-04,Rental,-7,b,Note", "2024-01-04,Rental,7,b," + "x" * 2001,
+                    "2024-01-04,Rental,7,b,Note\n" + original + "Changed"):
+            self.post("bank/import", 400, account="Checking", csv=header + bad)
+        self.post("bank/import", 400, account="Checking",
+                  csv="date,description,amount,deposit_memo\n2024-01-04,Rental,7,")
+        self.upload("2024-01-05,Rental,8,a", status=400)
+        line, = self.get("bank")["lines"]
+        self.assertEqual((line["imported_id"], line["deposit_memo"]), ("a", ""))
+
+    def test_feed_keeps_deposit_memo_out_of_other_postings_and_rule_inputs(self):
+        self.rule(copy_description=True)
+        path = self.server.db_path
+        file = path.with_suffix(".json")
+        data = ("date,description,amount,id,deposit_memo\n"
+                "2024-01-04,Contribution,11,in,Interest\n2024-01-04,Draw,-6,out,")
+        file.write_text(json.dumps(dict(start="2024-01-04", end="2024-01-04", csv=data)))
+        feed.poll(path, "Checking", file)
+        lines = self.get("bank")["lines"]
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            self.assertFalse(line["kind"])
+            self.post("bank/decide", id=line["id"], kind="owner", account="Owner equity")
+        feed.poll(path, "Checking", file)
+        entries = self.get("books?start=2024-01-01&end=2024-01-31")["entries"]
+        self.assertCountEqual([r["memo"] for r in entries], ["Contribution", "Draw"] * 2)
+
     def test_copy_uses_full_bank_description_even_on_raw_text_match_and_respects_holds(self):
         self.rule(copy_description=True, field="bank_text")
         self.rule(name="Overlap", priority=20, pattern="Review")
