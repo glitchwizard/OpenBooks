@@ -59,8 +59,10 @@ def initialize(db):
         db.execute("ALTER TABLE new_lines RENAME TO bank_lines")
         if sequence:
             db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='bank_decisions'", (sequence[0],))
-    if "bank_text" not in {r[1] for r in db.execute("PRAGMA table_info(bank_lines)")}:
-        db.execute("ALTER TABLE bank_lines ADD COLUMN bank_text TEXT")
+    columns = {r[1] for r in db.execute("PRAGMA table_info(bank_lines)")}
+    for name in ("bank_text", "deposit_memo"):
+        if name not in columns:
+            db.execute(f"ALTER TABLE bank_lines ADD COLUMN {name} TEXT")
     columns = {r[1] for r in db.execute("PRAGMA table_info(bank_decisions)")}
     if "refund_payee" not in columns:
         # Earlier refunds have no recorded payee. Keep the imported bank row untouched.
@@ -106,8 +108,9 @@ def parse_csv(content):
     try:
         headers = [name.strip().lower() for name in next(reader, [])]
         required = {"date", "description", "amount"}
-        if len(set(headers)) != len(headers) or set(headers) - {"id", "bank_text"} != required:
-            raise ValueError("Use date, description, amount and optionally id and bank_text as the column names.")
+        if len(set(headers)) != len(headers) or set(headers) - {"id", "bank_text", "deposit_memo"} != required:
+            raise ValueError("Use date, description, amount and optionally id, bank_text and deposit_memo "
+                             "as the column names.")
         rows = []
         seen = set()
         for fields in reader:
@@ -139,7 +142,20 @@ def parse_csv(content):
                     raise ValueError(f"Include bank_text for a debit without a description on line {reader.line_num}.")
             if raw and len(raw) > 500:
                 raise ValueError(f"Use up to 500 characters of bank text on line {reader.line_num}.")
-            rows.append((row["date"], row["description"], -cents if amount.startswith("-") else cents, ref, raw))
+            # Omitted means use the bank description. An explicit empty memo must stay empty.
+            deposit_memo = row.get("deposit_memo")
+            if amount.startswith("-"):
+                if deposit_memo:
+                    raise ValueError(f"Leave deposit_memo empty for money out on line {reader.line_num}.")
+                deposit_memo = None
+                cents = -cents
+            elif deposit_memo is not None:
+                if not ref:
+                    raise ValueError(f"Include a unique id for deposit_memo on line {reader.line_num}.")
+                if len(deposit_memo) > TRANSACTION_DESCRIPTION_LIMIT:
+                    raise ValueError(f"Deposit memo exceeds {TRANSACTION_DESCRIPTION_LIMIT} characters "
+                                     f"on line {reader.line_num}.")
+            rows.append((row["date"], row["description"], cents, ref, raw, deposit_memo))
     except csv.Error as exc:
         raise ValueError(f"Check CSV formatting near line {reader.line_num}.") from exc
     if not rows:
@@ -152,22 +168,25 @@ def import_csv(db, account, content):
     rows = sorted(parse_csv(content), key=lambda r: (*r[:4], r[4] or ""))
     # Without stable IDs, recognize a whole repeated batch, including multiplicities.
     # A subset or overlapping batch stays reviewable rather than losing a real payment.
-    identity = rows if any(r[4] for r in rows) else [r[:4] for r in rows]
+    # Preserve the existing batch keys. Only rows with stable IDs can carry a deposit memo.
+    width = 5 if any(r[4] for r in rows) else 4
+    identity = [r[:width] for r in rows]
     batch = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     first = db.execute("SELECT coalesce(max(id),0)+1 FROM bank_lines").fetchone()[0]
     added = 0
-    for index, (day, memo, cents, ref, raw) in enumerate(rows):
+    for index, (day, memo, cents, ref, raw, deposit_memo) in enumerate(rows):
         key = "id:" + ref if ref else f"batch:{batch}:{index}"
         prior = db.execute("""
-            SELECT posted_on, memo, cents, bank_text FROM bank_lines WHERE account = ? AND source_key = ?
+            SELECT posted_on, memo, cents, bank_text, deposit_memo FROM bank_lines WHERE account = ? AND source_key = ?
         """, (account, key)).fetchone()
         if prior is not None:
-            if tuple(prior) != (day, memo, cents, raw):
+            if tuple(prior) != (day, memo, cents, raw, deposit_memo):
                 raise ValueError("An existing transaction id has different details. Check the file and account.")
             continue
         db.execute("""
-            INSERT INTO bank_lines(account, source_key, posted_on, memo, cents, bank_text) VALUES (?, ?, ?, ?, ?, ?)
-        """, (account, key, day, memo, cents, raw))
+            INSERT INTO bank_lines(account, source_key, posted_on, memo, cents, bank_text, deposit_memo)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (account, key, day, memo, cents, raw, deposit_memo))
         added += 1
     if added:
         db.row_factory = sqlite3.Row
@@ -179,7 +198,7 @@ def queue(db):
     """One row per bank entry. Only a pair reviewed together shares a decision."""
     db.row_factory = sqlite3.Row
     lines = [dict(row) for row in db.execute("""
-        SELECT l.id, l.account, l.posted_on, l.memo, l.bank_text, l.source_key, l.cents, l.decision_id,
+        SELECT l.id, l.account, l.posted_on, l.memo, l.bank_text, l.deposit_memo, l.source_key, l.cents, l.decision_id,
                CASE WHEN dep.id IS NOT NULL THEN 'payment' ELSE d.kind END AS kind,
                d.target, d.matched_transfer, d.income_description, dep.id AS deposit_id, dep.payment_id,
                dep.later_payment_on, dep.direct_account, rep.decision_id AS repayment_id,

@@ -78,6 +78,7 @@
       </label>
       <p>Use YYYY-MM-DD dates and signed dollar amounts. Money out is negative. For cards use negative charges and positive refunds and payments. Use bank IDs to recognize rows across overlapping files.</p>
       <p>With a description, id and bank_text are optional. A blank description needs a unique id and, for money out, the original bank_text. These rows always wait for review.</p>
+      <p>For standalone income, include deposit_memo and id to keep a separate journal memo. An empty cell leaves the memo blank. Omit the column to use the bank description. Leave the cell empty for money out.</p>
       <p>Up to 1,000 rows or 256 KB per file. Enabled automatic rules can post new rows with bank IDs. Other rows wait for review.</p>
       <p class="error" role="alert" hidden></p>
       <footer>
