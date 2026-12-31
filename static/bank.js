@@ -242,7 +242,7 @@ function choice(kind, id, title, hint, repayment = false, account = "") {
     updatePostingFields();
     $("#create-fields").hidden = $("#payee").disabled = kind !== "create" && kind !== "refund";
     $("#category-field").hidden = $("#category").disabled = kind !== "create";
-    $("#expense-fields").hidden = $("#expense-description").disabled = kind !== "create";
+    $("#expense-fields").hidden = $("#expense-memo").disabled = $("#expense-description").disabled = kind !== "create";
     $("#apply").textContent = { match: "Match expense", transfer: "Link transfer", create: "Create expense",
       record_card_credit: "Record card credit", link_card_credit: "Record and match credit",
       record_transfer: "Record transfer", record_repayment: "Record repayment", match_transfer: "Match transfer",
@@ -325,7 +325,8 @@ async function showReview(row, near = false) {
   updatePostingFields();
   $("#warning").hidden = $("#create-fields").hidden = $("#apply").disabled = true;
   $("#payee").disabled = $("#category").disabled = true;
-  $("#expense-fields").hidden = $("#expense-description").disabled = true;
+  $("#expense-fields").hidden = $("#expense-memo").disabled = $("#expense-description").disabled = true;
+  $("#expense-memo").value = row.memo;
   $("#payee").value = "";
   $("#apply").textContent = "Confirm";
   $("#reason").textContent = "Checking for matches…";
@@ -535,6 +536,9 @@ $("#review-form").onsubmit = event => {
   if (body.kind === "create" || body.kind === "refund") body.payee = $("#payee").value;
   if (body.kind === "create") {
     body.category = $("#category").value;
+    if ($("#expense-memo").value !== active.memo.replace(/\r\n?/g, "\n")) {
+      body.expense_memo = $("#expense-memo").value;
+    }
     body.expense_description = $("#expense-description").value;
     if (active.suggested_rule_id && body.category === active.suggested) {
       body.category_rule_id = active.suggested_rule_id;

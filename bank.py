@@ -532,7 +532,8 @@ def decide(db, fields):
         dollars, cents = divmod(-line["cents"], 100)
         purchase = {
             "paid_on": line["posted_on"], "amount": f"{dollars}.{cents:02d}",
-            "payee": fields.get("payee"), "category": fields.get("category"), "description": line["memo"],
+            "payee": fields.get("payee"), "category": fields.get("category"),
+            "description": fields.get("expense_memo", line["memo"]),
         }
         description = fields.get("expense_description", "")
         if description != "":
