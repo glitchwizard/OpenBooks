@@ -429,6 +429,38 @@ class BankReviewTests(LocalServer):
         row, = self.lines()
         self.assertEqual((row["memo"], row["bank_text"], row["kind"]), ("", "Counter sale", None))
 
+    def test_bank_creation_preserves_purchase_memo_separately_from_description_and_item(self):
+        data = ("date,description,amount,id,bank_text\n2024-02-12,Shop,-12,a,Raw one\n"
+                "2024-02-13,Store,-18,b,Raw two\n2024-02-14,Kiosk,-5,c,Raw three")
+        self.upload(data)
+        for key, memo, item in [(1, "", "Cards"), (2, "Reprint", "Posters"), (3, "x" * 2000, "Paper")]:
+            self.decide(key, "create", payee="Press", category="Office supplies",
+                        expense_memo=memo, expense_description=item)
+        self.api("POST", dict(vendor="Press", amount="18", paid_on="2024-02-13"), path="/api/receipts/add")
+        self.api("POST", dict(id=1, kind="match", expense_id=2), path="/api/receipts/link")
+        self.restore_bank_copy()
+        self.assertEqual(self.upload(data), {"added": 0, "skipped": 3})
+        purchases = {row["id"]: row for row in self.api("GET")["expenses"]}
+        self.assertEqual([purchases[i]["description"] for i in (1, 2, 3)], ["", "Reprint", "x" * 2000])
+        self.assertEqual(purchases[1]["items"], [dict(description="Cards", cents=1200)])
+        linked, = self.api("GET", path="/api/receipts")["receipts"]
+        self.assertEqual((linked["description"], linked["items"]), ("Reprint", [dict(description="Posters", cents=1800)]))
+        self.assertEqual((linked["bank_entry"]["memo"], linked["bank_entry"]["bank_text"]), ("Store", "Raw two"))
+        self.assertEqual(self.api("GET")["totals"], {"2024-02": 3500})
+        self.undo(1)
+        row, = [r for r in self.lines() if r["id"] == 1]
+        self.assertEqual((row["memo"], row["bank_text"], row["kind"]), ("Shop", "Raw one", None))
+        self.decide(1, "create", payee="", category="Office supplies")
+        replacement, = [r for r in self.api("GET")["expenses"] if not r["payee"]]
+        self.assertEqual(replacement["description"], "Shop")
+
+    def test_invalid_expense_memo_keeps_bank_row_pending(self):
+        self.upload("date,description,amount\n2024-02-29,Shop,-10")
+        for value in (None, False, 3, "bad\x00note", "x" * 2001):
+            self.decide(1, "create", payee="", category="Other", expense_memo=value, status=400)
+        self.assertFalse(self.api("GET")["expenses"])
+        self.assertIsNone(self.lines()[0]["kind"])
+
     def test_optional_bank_creation_line_uses_item_validation_and_the_full_debit(self):
         self.upload("date,description,amount\n2024-02-29,Store,-12\n2024-02-29,Shop,-8")
         ids = {line["memo"]: line["id"] for line in self.lines()}

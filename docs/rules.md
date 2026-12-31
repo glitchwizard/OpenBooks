@@ -60,6 +60,12 @@ Save a category rule for the description `Cafe` on Checking with the category Me
 
 Choosing another category leaves the decision manual with no rule attached. If the rule changes while review is open, refresh before accepting the suggestion. OpenBooks leaves earlier decisions without recorded rule details as they were.
 
+## Give a new purchase its own memo
+
+In **Bank review**, choose **Create a new expense**. The **Expense memo** starts with the bank description. Keep it, clear it or enter a note for the purchase. Use **Expense line description** for the item you bought.
+
+For example, a $12 debit from “Print shop” can have a blank expense memo and one $12 item called “Cards”. The original bank description and bank text stay on the bank entry. Matching a purchase you already recorded keeps its existing description.
+
 ## Keep the deposit memo separate
 
 For standalone income, use the optional `deposit_memo` column when the journal memo differs from the bank description. Include a stable `id` for each credit. This example leaves the first memo empty and records “Separate note” on the second deposit.

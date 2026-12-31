@@ -113,9 +113,16 @@
       <div id="create-fields" hidden>
         <label>Payee (optional)<input id="payee" maxlength="100" placeholder="Leave blank if unknown"></label>
         <label id="category-field">Category<select id="category" required><option value="">Select a category</option></select></label>
-        <label id="expense-fields" hidden>Expense line description (optional)
-          <textarea id="expense-description" rows="2" disabled placeholder="Up to 2,000 characters"></textarea>
-        </label>
+        <div id="expense-fields" hidden>
+          <label>Expense memo (optional)
+            <textarea id="expense-memo" rows="2" disabled placeholder="Leave blank for no memo"
+                      aria-describedby="expense-memo-help"></textarea>
+          </label>
+          <small id="expense-memo-help">Changing this memo leaves the bank description intact.</small>
+          <label>Expense line description (optional)
+            <textarea id="expense-description" rows="2" disabled placeholder="Up to 2,000 characters"></textarea>
+          </label>
+        </div>
       </div>
       <p class="error" role="alert" hidden></p>
       <footer>
